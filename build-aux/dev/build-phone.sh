@@ -213,7 +213,18 @@ cp -a lib/*.so* \$S/lib/
 tar -czf - -C \$S .
 rm -rf \$S
 EOF
-    PHONE_STDIN="$tmp/prefix.tar.gz" phone "mkdir -p $PREFIX && rm -f $PREFIX/bin/paper-plane $PREFIX/lib/*.so* && tar -xzf - -C $PREFIX"
+    # Upload first, resumably (the link to the phone can be slow and lossy),
+    # and replace the installed files only once the whole archive is there
+    # and its checksum matches: a broken transfer must leave the old build.
+    local sum n
+    sum=$(shasum -a 256 "$tmp/prefix.tar.gz" | cut -d' ' -f1)
+    for n in $(seq 1 "${PHONE_TRIES:-40}"); do
+        rsync --partial --inplace --timeout=40 -e "${PHONE_SSH% *}" \
+            "$tmp/prefix.tar.gz" "${PHONE_SSH##* }:/tmp/pp-prefix.tar.gz" && break
+        echo "upload interrupted, retry $n" >&2
+        sleep 8
+    done
+    phone "set -e; [ \"\$(sha256sum /tmp/pp-prefix.tar.gz | cut -d' ' -f1)\" = $sum ]; mkdir -p $PREFIX; rm -f $PREFIX/bin/paper-plane $PREFIX/lib/*.so*; tar -xzf /tmp/pp-prefix.tar.gz -C $PREFIX; rm /tmp/pp-prefix.tar.gz"
     cat > "$tmp/install.sh" <<EOF
 set -eu
 P=$PREFIX
