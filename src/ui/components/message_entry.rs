@@ -710,9 +710,9 @@ impl MessageEntry {
         buffer.insert(
             &mut start_iter,
             &format!(
-                "{}{} ",
+                "{}/{} ",
                 if needs_space { " " } else { "" },
-                &format!("/{}", command.trim_start_matches('/'))
+                command.trim_start_matches('/')
             ),
         );
         buffer.end_user_action();
