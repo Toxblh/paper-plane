@@ -9,7 +9,7 @@ use shumate::prelude::*;
 use crate::ui;
 
 // The golden ratio
-const PHI: f64 = 1.6180339887;
+const PHI: f64 = std::f64::consts::GOLDEN_RATIO;
 const MIN_HEIGHT: i32 = 150;
 const MAX_HEIGHT: i32 = 225;
 const MIN_WIDTH: i32 = (MIN_HEIGHT as f64 * PHI) as i32;
