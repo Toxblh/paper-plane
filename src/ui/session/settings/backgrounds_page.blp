@@ -1,0 +1,39 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsBackgroundsPage : Adw.NavigationPage {
+  title: _("Chat Background");
+  tag: "backgrounds";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup {
+        Adw.ComboRow theme_row {
+          title: _("Background For");
+
+          model: StringList {
+            strings [
+              _("Light Theme"),
+              _("Dark Theme"),
+            ]
+          };
+        }
+
+        Adw.ButtonRow reset_row {
+          title: _("Use the Default Background");
+        }
+      }
+
+      Adw.PreferencesGroup backgrounds_group {
+        title: _("Installed Backgrounds");
+
+        Adw.ActionRow placeholder_row {
+          title: _("Loading…");
+        }
+      }
+    };
+  };
+}

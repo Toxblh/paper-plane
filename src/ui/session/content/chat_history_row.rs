@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
@@ -5,8 +6,12 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use glib::clone;
+use gtk::gio;
 use gtk::glib;
 
+use super::message_merge::Merge;
+use super::message_merge::MergeFingerprint;
+use super::message_merge::chat_message_merge;
 use crate::model;
 use crate::strings;
 use crate::ui;
@@ -15,10 +20,13 @@ use crate::utils;
 mod imp {
     use super::*;
 
-    #[derive(Debug, Default)]
+    #[derive(Debug)]
     pub(crate) struct ChatHistoryRow {
         /// An `ChatHistoryItem` or `SponsoredMessage`
         pub(super) item: RefCell<Option<glib::Object>>,
+        /// The list position of `item`, bound from the `GtkListItem`; it gives the
+        /// neighbours (run grouping) and the list end (bottom inset) without a scan.
+        pub(super) position: Cell<u32>,
         /// The live spacer widget while this row is bound to a spacer item.
         pub(super) spacer: RefCell<Option<ChatSpacer>>,
         /// `notify::slack` connection: the item it was attached to (weakly)
@@ -28,6 +36,17 @@ mod imp {
         /// never be handed to another instance's `disconnect`.
         pub(super) spacer_handler:
             RefCell<Option<(glib::WeakRef<model::ChatHistoryItem>, glib::SignalHandlerId)>>,
+    }
+
+    impl Default for ChatHistoryRow {
+        fn default() -> Self {
+            Self {
+                item: Default::default(),
+                position: Cell::new(gtk::INVALID_LIST_POSITION),
+                spacer: Default::default(),
+                spacer_handler: Default::default(),
+            }
+        }
     }
 
     #[glib::object_subclass]
@@ -45,6 +64,10 @@ mod imp {
                     glib::ParamSpecObject::builder::<glib::Object>("item")
                         .explicit_notify()
                         .build(),
+                    glib::ParamSpecUInt::builder("position")
+                        .default_value(gtk::INVALID_LIST_POSITION)
+                        .explicit_notify()
+                        .build(),
                 ]
             })
         }
@@ -54,6 +77,7 @@ mod imp {
 
             match pspec.name() {
                 "item" => obj.set_item(value.get().unwrap()),
+                "position" => obj.set_position(value.get().unwrap()),
                 _ => unimplemented!(),
             }
         }
@@ -63,6 +87,7 @@ mod imp {
 
             match pspec.name() {
                 "item" => obj.item().to_value(),
+                "position" => self.position.get().to_value(),
                 _ => unimplemented!(),
             }
         }
@@ -72,6 +97,7 @@ mod imp {
         fn map(&self) {
             self.parent_map();
             self.obj().apply_message_grouping();
+            self.obj().apply_bottom_inset();
             self.obj().update_selection_visual();
         }
 
@@ -129,25 +155,7 @@ impl ChatHistoryRow {
                                 event_row.set_label(&strings::message_content(message));
                                 event_row.set_minithumbnail(data.photo.minithumbnail.as_ref());
                             }
-                            MessageExpiredPhoto
-                            | MessageExpiredVideo
-                            | MessageCall(_)
-                            | MessageBasicGroupChatCreate(_)
-                            | MessageSupergroupChatCreate(_)
-                            | MessageChatChangeTitle(_)
-                            | MessageChatDeletePhoto
-                            | MessageChatAddMembers(_)
-                            | MessageChatJoinByLink
-                            | MessageChatJoinByRequest
-                            | MessageChatDeleteMember(_)
-                            | MessagePinMessage(_)
-                            | MessageScreenshotTaken
-                            | MessageGameScore(_)
-                            | MessageContactRegistered
-                            | MessageForumTopicCreated(_)
-                            | MessageForumTopicEdited(_)
-                            | MessageForumTopicIsClosedToggled(_)
-                            | MessageForumTopicIsHiddenToggled(_) => {
+                            ref content if is_service_content(content) => {
                                 let event_row = self.get_or_create_event_row();
                                 // tdesktop: the actor's name is a link to
                                 // their profile.
@@ -160,6 +168,7 @@ impl ChatHistoryRow {
                                     ),
                                     None => event_row.set_label(&text),
                                 }
+                                event_row.set_action(service_action(message, content));
                             }
                             _ => {
                                 self.set_comments_suppressed(false);
@@ -198,10 +207,12 @@ impl ChatHistoryRow {
 
                         let child = self.get_or_create_event_row();
                         child.set_label(&date);
+                        child.add_css_class("day-divider");
                     }
                     model::ChatHistoryItemType::UnreadDivider(_) => {
                         let child = self.get_or_create_event_row();
                         child.set_label(&gettext("Unread messages"));
+                        child.add_css_class("unread-divider");
                     }
                 }
             } else if let Some(sponsored_message) = item.downcast_ref::<model::SponsoredMessage>() {
@@ -224,7 +235,51 @@ impl ChatHistoryRow {
         self.notify("item");
 
         self.apply_message_grouping();
+        self.apply_bottom_inset();
         self.update_selection_visual();
+    }
+
+    fn set_position(&self, position: u32) {
+        if self.imp().position.replace(position) == position {
+            return;
+        }
+        self.notify("position");
+
+        // The neighbours changed with the position (an insert or removal above).
+        self.apply_message_grouping();
+        self.apply_bottom_inset();
+    }
+
+    /// The list this row is shown in and the row's position there, or `None` while
+    /// the two disagree: `item` and `position` are bound one after the other, and a
+    /// refresh can run between a model change and the list item's rebind. The setter
+    /// of whichever lands last recomputes with a consistent pair, so callers leave
+    /// the row untouched meanwhile.
+    fn list_position(&self, chat_history: &ui::ChatHistory) -> Option<(gio::ListModel, u32)> {
+        let list = chat_history.list_model()?;
+        let item = self.item()?;
+        let position = self.imp().position.get();
+        (position != gtk::INVALID_LIST_POSITION && list.item(position).as_ref() == Some(&item))
+            .then_some((list, position))
+    }
+
+    /// Keeps the newest row clear of the composer that floats over the list: the last
+    /// row of the list carries the composer's height as its bottom margin.
+    pub(crate) fn apply_bottom_inset(&self) {
+        let Some(chat_history) = utils::ancestor::<_, ui::ChatHistory>(self) else {
+            return;
+        };
+        let Some((list, position)) = self.list_position(&chat_history) else {
+            return;
+        };
+        let inset = if position + 1 == list.n_items() {
+            chat_history.bottom_inset()
+        } else {
+            0
+        };
+        if self.margin_bottom() != inset {
+            self.set_margin_bottom(inset);
+        }
     }
 
     /// Reflects multi-select state on this row: a subtle accent tint when selected, plus
@@ -280,13 +335,27 @@ impl ChatHistoryRow {
         let Some(item) = self.item().and_downcast::<model::ChatHistoryItem>() else {
             return;
         };
-        if item.message().is_none() {
+        let Some(fingerprint) = merge_fingerprint(&item) else {
             return;
-        }
-        let (is_start, is_end) = utils::ancestor::<_, ui::ChatHistory>(self)
-            .and_then(|chat_history| chat_history.history_model())
-            .map(|model| model.group_flags(&item))
-            .unwrap_or((true, true));
+        };
+        let Some((list, position)) = utils::ancestor::<_, ui::ChatHistory>(self)
+            .and_then(|chat_history| self.list_position(&chat_history))
+        else {
+            return;
+        };
+        let neighbour = |position: Option<u32>| {
+            position
+                .and_then(|position| list.item(position))
+                .and_downcast::<model::ChatHistoryItem>()
+                .and_then(|item| merge_fingerprint(&item))
+        };
+        // The view runs oldest (top) to newest (bottom).
+        let above = neighbour(position.checked_sub(1));
+        let below = neighbour(position.checked_add(1));
+        let is_start =
+            above.is_none_or(|above| chat_message_merge(&above, &fingerprint) == Merge::None);
+        let is_end =
+            below.is_none_or(|below| chat_message_merge(&fingerprint, &below) == Merge::None);
         child.apply_grouping(is_start, is_end);
     }
 
@@ -338,13 +407,15 @@ impl ChatHistoryRow {
         spacer.set_slack(item.slack());
     }
 
-    /// Toggles the comments bar on this row's (possibly reused) message content.
+    /// Toggles the comments bar on this row's (possibly reused) message row.
     /// Recycled rows carry the previous item's state into the next bind, so the
     /// flag is set *before* rebinding for plain messages and after for anchors
-    /// (the bind itself would otherwise show the bar on the thread anchor).
+    /// (the bind itself would otherwise show the bar on the thread anchor). The
+    /// message row keeps the flag and applies it to its content, which it may
+    /// swap for a pooled widget on any bind.
     fn set_comments_suppressed(&self, suppressed: bool) {
-        if let Some(bar) = utils::descendant::<_, ui::MessageCommentsBar>(self) {
-            bar.set_suppressed(suppressed);
+        if let Some(row) = self.child().and_downcast::<ui::MessageRow>() {
+            row.set_comments_suppressed(suppressed);
         }
     }
 
@@ -353,6 +424,9 @@ impl ChatHistoryRow {
             // Reset per-reuse state so a recycled row can't keep a previous item's
             // thumbnail (e.g. a "changed the group photo" event recycled into a divider).
             child.set_minithumbnail(None);
+            child.set_action(None);
+            child.remove_css_class("day-divider");
+            child.remove_css_class("unread-divider");
             child
         } else {
             let child = ui::EventRow::new();
@@ -360,6 +434,154 @@ impl ChatHistoryRow {
             child
         }
     }
+}
+
+/// What a click on a service line opens, as a `session.*` action and its
+/// target: the receipt of a payment, the details of a finished giveaway.
+fn service_action(
+    message: &model::Message,
+    content: &tdlib::enums::MessageContent,
+) -> Option<(&'static str, glib::Variant)> {
+    use tdlib::enums::MessageContent::*;
+
+    let chat_id = message.chat_().id();
+    match content {
+        MessagePaymentSuccessful(_) => Some((
+            "session.show-payment-receipt",
+            (chat_id, message.id()).to_variant(),
+        )),
+        MessageGiveawayCompleted(data) if data.giveaway_message_id != 0 => Some((
+            "session.show-giveaway-info",
+            (chat_id, data.giveaway_message_id).to_variant(),
+        )),
+        _ => None,
+    }
+}
+
+/// Messages shown as a centred event line instead of a card. They also end a
+/// same-author run on both sides.
+fn is_service_content(content: &tdlib::enums::MessageContent) -> bool {
+    use tdlib::enums::MessageContent::*;
+
+    // Exhaustive on purpose: a TDLib upgrade that adds content must decide here
+    // whether it is an event line or a bubble.
+    match content {
+        MessageChatChangePhoto(_)
+        | MessageExpiredPhoto
+        | MessageExpiredVideo
+        | MessageExpiredVideoNote
+        | MessageExpiredVoiceNote
+        | MessageCall(_)
+        | MessageGroupCall(_)
+        | MessageVideoChatScheduled(_)
+        | MessageVideoChatStarted(_)
+        | MessageVideoChatEnded(_)
+        | MessageInviteVideoChatParticipants(_)
+        | MessagePollOptionAdded(_)
+        | MessagePollOptionDeleted(_)
+        | MessageBasicGroupChatCreate(_)
+        | MessageSupergroupChatCreate(_)
+        | MessageChatChangeTitle(_)
+        | MessageChatDeletePhoto
+        | MessageChatOwnerLeft(_)
+        | MessageChatOwnerChanged(_)
+        | MessageChatHasProtectedContentToggled(_)
+        | MessageChatHasProtectedContentDisableRequested(_)
+        | MessageChatAddMembers(_)
+        | MessageChatJoinByLink
+        | MessageChatJoinByRequest
+        | MessageChatDeleteMember(_)
+        | MessageChatAddedToCommunity(_)
+        | MessageChatRemovedFromCommunity
+        | MessageChatUpgradeTo(_)
+        | MessageChatUpgradeFrom(_)
+        | MessagePinMessage(_)
+        | MessageScreenshotTaken
+        | MessageChatSetBackground(_)
+        | MessageChatSetTheme(_)
+        | MessageChatSetMessageAutoDeleteTime(_)
+        | MessageChatBoost(_)
+        | MessageForumTopicCreated(_)
+        | MessageForumTopicEdited(_)
+        | MessageForumTopicIsClosedToggled(_)
+        | MessageForumTopicIsHiddenToggled(_)
+        | MessageSuggestProfilePhoto(_)
+        | MessageSuggestBirthdate(_)
+        | MessageCustomServiceAction(_)
+        | MessageGameScore(_)
+        | MessageManagedBotCreated(_)
+        | MessagePaymentSuccessful(_)
+        | MessagePaymentSuccessfulBot(_)
+        | MessagePaymentRefunded(_)
+        | MessageGiftedPremium(_)
+        | MessagePremiumGiftCode(_)
+        | MessageGiveawayCreated(_)
+        | MessageGiveawayCompleted(_)
+        | MessageGiftedStars(_)
+        | MessageGiftedTon(_)
+        | MessageGiveawayPrizeStars(_)
+        | MessageGift(_)
+        | MessageUpgradedGift(_)
+        | MessageRefundedUpgradedGift(_)
+        | MessageUpgradedGiftPurchaseOffer(_)
+        | MessageUpgradedGiftPurchaseOfferRejected(_)
+        | MessagePaidMessagesRefunded(_)
+        | MessagePaidMessagePriceChanged(_)
+        | MessageDirectMessagePriceChanged(_)
+        | MessageChecklistTasksDone(_)
+        | MessageChecklistTasksAdded(_)
+        | MessageSuggestedPostApprovalFailed(_)
+        | MessageSuggestedPostApproved(_)
+        | MessageSuggestedPostDeclined(_)
+        | MessageSuggestedPostPaid(_)
+        | MessageSuggestedPostRefunded(_)
+        | MessageContactRegistered
+        | MessageUsersShared(_)
+        | MessageChatShared(_)
+        | MessageBotWriteAccessAllowed(_)
+        | MessageWebAppDataSent(_)
+        | MessagePassportDataSent(_)
+        | MessageProximityAlertTriggered(_) => true,
+        // Content with a widget of its own in the message bubble (see
+        // `message_row::Row::update_content`).
+        MessageText(_)
+        | MessageRichMessage(_)
+        | MessageAnimation(_)
+        | MessageAudio(_)
+        | MessageDocument(_)
+        | MessagePaidMedia(_)
+        | MessagePhoto(_)
+        | MessageSticker(_)
+        | MessageVideo(_)
+        | MessageVideoNote(_)
+        | MessageVoiceNote(_)
+        | MessageLiveLocation(_)
+        | MessageLocation(_)
+        | MessageVenue(_)
+        | MessageContact(_)
+        | MessageAnimatedEmoji(_)
+        | MessageDice(_)
+        | MessageGame(_)
+        | MessagePoll(_)
+        | MessageStakeDice(_)
+        | MessageStory(_)
+        | MessageChecklist(_)
+        | MessageInvoice(_)
+        | MessageGiveaway(_)
+        | MessageGiveawayWinners(_)
+        | MessageUnsupported => false,
+    }
+}
+
+/// The merge projection of a history item: its message, or an album's primary
+/// one. Dividers, the spacer and the thread anchor have none, so nothing merges
+/// with or across them.
+fn merge_fingerprint(item: &model::ChatHistoryItem) -> Option<MergeFingerprint> {
+    let message = item.message()?;
+    Some(MergeFingerprint::new(
+        message,
+        is_service_content(&message.content().0),
+    ))
 }
 
 /// Invisible bottom-fill row: reports zero minimum height and `slack` as its

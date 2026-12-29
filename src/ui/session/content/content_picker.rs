@@ -22,6 +22,7 @@ use crate::utils;
 mod cache;
 mod emoji;
 mod rail;
+mod sticker_sets;
 
 use self::cache::*;
 use self::emoji::*;
@@ -94,6 +95,10 @@ mod imp {
         pub(super) sticker_page: TemplateChild<gtk::ScrolledWindow>,
         #[template_child]
         pub(super) gif_page: TemplateChild<gtk::ScrolledWindow>,
+        #[template_child]
+        pub(super) gif_overlay: TemplateChild<gtk::Overlay>,
+        #[template_child]
+        pub(super) gif_empty: TemplateChild<adw::StatusPage>,
         #[template_child]
         pub(super) emoji_list: TemplateChild<gtk::ListView>,
         #[template_child]
@@ -211,6 +216,14 @@ mod imp {
     impl WidgetImpl for ContentPicker {
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             self.parent_size_allocate(width, height, baseline);
+            self.obj().queue_reflow();
+        }
+
+        fn map(&self) {
+            self.parent_map();
+            // The allocation override above does not fire reliably with the
+            // template's layout manager; make sure the columns match the
+            // panel at least whenever it comes on screen.
             self.obj().queue_reflow();
         }
     }
@@ -605,7 +618,115 @@ impl ContentPicker {
         }
         let row = gtk::Box::builder().margin_start(12).margin_end(12).build();
         row.append(&preview);
+        // Secondary click or long press on a sticker: its context menu. The
+        // favourites section removes through its ✕ badge instead.
+        if removal != StickerRemoval::Favorite {
+            self.install_sticker_context_menu(&row, &preview, stickers);
+        }
         row
+    }
+
+    /// The context menu of the stickers of one picker row: "Add to
+    /// Favorites" (`addFavoriteSticker`). The row widget paints its cells
+    /// itself, so the sticker is found from the pointer position.
+    fn install_sticker_context_menu(
+        &self,
+        row: &gtk::Box,
+        preview: &ui::StickerPickerRow,
+        stickers: &[tdlib::types::Sticker],
+    ) {
+        let stickers: std::rc::Rc<[tdlib::types::Sticker]> = stickers.into();
+        let show = std::rc::Rc::new(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            preview,
+            move |x: f64, y: f64| {
+                // Same hit test as the row's own (`cell_at`).
+                let cell = preview.width() as f64 / obj.sticker_columns().max(1) as f64;
+                if cell <= 0.0 {
+                    return;
+                }
+                let Some(sticker) = stickers.get((x / cell).floor().max(0.0) as usize) else {
+                    return;
+                };
+                let file_id = sticker.sticker.id;
+                let button = gtk::Button::builder()
+                    .label(gettext("Add to Favorites"))
+                    .css_classes(["flat"])
+                    .build();
+                let popover = gtk::Popover::builder()
+                    .child(&button)
+                    .has_arrow(false)
+                    .pointing_to(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1))
+                    .build();
+                popover.set_parent(&preview);
+                popover.connect_closed(|popover| {
+                    // Unparent once the close animation is done with it.
+                    let popover = popover.clone();
+                    glib::idle_add_local_once(move || popover.unparent());
+                });
+                button.connect_clicked(clone!(
+                    #[weak]
+                    obj,
+                    #[weak]
+                    popover,
+                    move |_| {
+                        popover.popdown();
+                        obj.add_favorite_sticker(file_id);
+                    }
+                ));
+                popover.popup();
+            }
+        ));
+
+        let secondary = gtk::GestureClick::builder()
+            .button(gtk::gdk::BUTTON_SECONDARY)
+            .build();
+        secondary.connect_pressed(clone!(
+            #[strong]
+            show,
+            move |gesture, _, x, y| {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                show(x, y);
+            }
+        ));
+        row.add_controller(secondary);
+
+        let long_press = gtk::GestureLongPress::builder().touch_only(true).build();
+        long_press.connect_pressed(clone!(
+            #[strong]
+            show,
+            move |gesture, x, y| {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                show(x, y);
+            }
+        ));
+        row.add_controller(long_press);
+    }
+
+    fn add_favorite_sticker(&self, file_id: i32) {
+        let Some(session) = self.imp().session.upgrade() else {
+            return;
+        };
+        let client_id = session.client_().id();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let input = tdlib::enums::InputFile::Id(tdlib::types::InputFileId { id: file_id });
+                match tdlib::functions::add_favorite_sticker(input, client_id).await {
+                    Ok(()) => {
+                        utils::show_toast(&obj, gettext("Sticker added to Favorites"));
+                        obj.refresh();
+                    }
+                    Err(e) => {
+                        log::warn!("addFavoriteSticker failed: {e:?}");
+                        utils::show_toast(&obj, e.message);
+                    }
+                }
+            }
+        ));
     }
 
     /// Removes a sticker from the "Recently Used" or "Favorites" list (the ✕ badge on a
@@ -650,15 +771,25 @@ impl ContentPicker {
         }
     }
 
+    /// The width a picker list has, or will get: its own once allocated,
+    /// else the panel's (a page of the stack that was never shown has none,
+    /// and chunking at the default column count then squeezes the cells into
+    /// each other on a narrow panel).
+    fn list_width(&self, list: &gtk::ListView) -> i32 {
+        match list.width() {
+            width if width > 0 => width,
+            _ => self.width(),
+        }
+    }
+
     /// The column count that would fit the current panel width.
     fn sticker_columns_target(&self) -> usize {
-        let width = self.imp().sticker_list.width();
+        let width = self.list_width(&self.imp().sticker_list);
         if width <= 0 {
             return self.sticker_columns();
         }
-        (((width - 24).max(ui::StickerPickerRow::CELL_SIZE) / ui::StickerPickerRow::CELL_SIZE)
-            as usize)
-            .max(3)
+        // 24 px of row margins; the cells then share the row's whole width.
+        ui::StickerPickerRow::columns_for_width(width - 24)
     }
 
     /// The custom-emoji column count currently applied (or the default until the first
@@ -673,7 +804,7 @@ impl ContentPicker {
     /// The custom-emoji column count that would fit the current panel width. Floored to 4
     /// to match the standard-emoji FlowBox's `min-children-per-line`.
     fn emoji_columns_target(&self) -> usize {
-        let width = self.imp().emoji_list.width();
+        let width = self.list_width(&self.imp().emoji_list);
         if width <= 0 {
             return self.emoji_columns();
         }
@@ -769,10 +900,44 @@ impl ContentPicker {
         self.imp().gif_model.set(model).unwrap();
 
         let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-            item.set_child(Some(&ui::GifCell::new()));
-        });
+        factory.connect_setup(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, item| {
+                let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+                let cell = ui::GifCell::new();
+
+                // Secondary click / long press: remove the GIF from the saved ones.
+                let open_menu = clone!(
+                    #[weak]
+                    obj,
+                    #[weak]
+                    item,
+                    #[weak]
+                    cell,
+                    move |x: f64, y: f64| obj.show_gif_menu(&cell, item.position() as usize, x, y)
+                );
+                let secondary = gtk::GestureClick::builder()
+                    .button(gtk::gdk::BUTTON_SECONDARY)
+                    .build();
+                secondary.connect_pressed({
+                    let open_menu = open_menu.clone();
+                    move |gesture, _, x, y| {
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+                        open_menu(x, y);
+                    }
+                });
+                cell.add_controller(secondary);
+                let long_press = gtk::GestureLongPress::builder().touch_only(true).build();
+                long_press.connect_pressed(move |gesture, x, y| {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    open_menu(x, y);
+                });
+                cell.add_controller(long_press);
+
+                item.set_child(Some(&cell));
+            }
+        ));
         factory.connect_bind(clone!(
             #[weak(rename_to = obj)]
             self,
@@ -820,6 +985,71 @@ impl ContentPicker {
             ));
     }
 
+    /// The context menu of a saved GIF in the grid: "Remove from Saved GIFs"
+    /// (`removeSavedAnimation`), anchored at the pointer inside `cell`.
+    fn show_gif_menu(&self, cell: &ui::GifCell, index: usize, x: f64, y: f64) {
+        let Some(animation) = self.imp().animations.borrow().get(index).cloned() else {
+            return;
+        };
+        let Some(session) = self.imp().session.upgrade() else {
+            return;
+        };
+        let client_id = session.client_().id();
+
+        let button = gtk::Button::with_label(&gettext("Remove from Saved GIFs"));
+        button.add_css_class("flat");
+        let popover = gtk::Popover::builder().child(&button).build();
+        popover.add_css_class("menu");
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.set_parent(cell);
+        popover.connect_closed(|popover| {
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || popover.unparent());
+        });
+
+        button.connect_clicked(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            popover,
+            move |_| {
+                popover.popdown();
+                let file_id = animation.animation.id;
+                utils::spawn(clone!(
+                    #[weak]
+                    obj,
+                    async move {
+                        let input =
+                            tdlib::enums::InputFile::Id(tdlib::types::InputFileId { id: file_id });
+                        match tdlib::functions::remove_saved_animation(input, client_id).await {
+                            // Reload from TDLib so the grid matches the saved list.
+                            Ok(()) => obj.load_gif_content(),
+                            Err(e) => log::warn!("Failed to remove a saved GIF: {}", e.message),
+                        }
+                    }
+                ));
+            }
+        ));
+        popover.popup();
+    }
+
+    /// Opens the sticker sets management dialog; the sticker page reloads when
+    /// it closes after a change.
+    fn show_sticker_sets(&self) {
+        let Some(session) = self.imp().session.upgrade() else {
+            return;
+        };
+        sticker_sets::present(
+            self,
+            &session,
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move || obj.load_sticker_content()
+            ),
+        );
+    }
+
     /// Name of the currently selected tab (`"emoji"`, `"stickers"`, or `"gifs"`).
     fn active_tab(&self) -> Option<glib::GString> {
         self.imp().tabs.active_name()
@@ -847,9 +1077,12 @@ impl ContentPicker {
         let child: gtk::Widget = match page {
             PickerPage::Emoji => imp.emoji_page.get().upcast(),
             PickerPage::Stickers => imp.sticker_page.get().upcast(),
-            PickerPage::Gifs => imp.gif_page.get().upcast(),
+            PickerPage::Gifs => imp.gif_overlay.get().upcast(),
         };
         imp.content_stack.set_visible_child(&child);
+        // A page that was never shown has no width yet; settle its column
+        // count from the panel before its content is chunked.
+        self.apply_reflow();
         self.rebuild_rail(page);
         match page {
             PickerPage::Emoji => {}
@@ -1136,6 +1369,17 @@ impl ContentPicker {
                 }
             }
             PickerPage::Stickers => {
+                // Entry point to the sticker sets management dialog.
+                let manage = gtk::Button::from_icon_name("emblem-system-symbolic");
+                manage.set_tooltip_text(Some(&gettext("Manage Sticker Sets")));
+                manage.add_css_class("flat");
+                manage.connect_clicked(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_| obj.show_sticker_sets()
+                ));
+                self.imp().navigation_rail.append(&manage);
+
                 for (icon, label) in [
                     ("starred-symbolic", "Favorites"),
                     ("document-open-recent-symbolic", "Recently Used"),
@@ -1963,6 +2207,7 @@ impl ContentPicker {
             .collect();
         *self.imp().animations.borrow_mut() = animations;
         self.gif_model().splice(0, 0, &rows);
+        self.imp().gif_empty.set_visible(animation_count == 0);
         log::info!(
             target: "paper_plane::content_picker",
             "GIF model populated; count={} elapsed={:?}",

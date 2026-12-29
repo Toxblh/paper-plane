@@ -18,6 +18,7 @@ template $PaplSidebarRow {
 
   $PaplSidebarAvatar sidebar_avatar {
     item: bind template.item as <$ChatListItem>.chat;
+    stories-clickable: true;
   }
 
   Box {
@@ -64,11 +65,9 @@ template $PaplSidebarRow {
             use-markup: true;
           }
 
-          Picture forum_chip_1_emoji {
+          Image forum_chip_1_emoji {
             visible: false;
-            can-shrink: true;
-            width-request: 16;
-            height-request: 16;
+            pixel-size: 16;
           }
 
           Label forum_chip_1_name {
@@ -86,11 +85,9 @@ template $PaplSidebarRow {
             use-markup: true;
           }
 
-          Picture forum_chip_2_emoji {
+          Image forum_chip_2_emoji {
             visible: false;
-            can-shrink: true;
-            width-request: 16;
-            height-request: 16;
+            pixel-size: 16;
           }
 
           Label forum_chip_2_name {
@@ -112,18 +109,22 @@ template $PaplSidebarRow {
         Label subtitle_prefix_label {
           ellipsize: end;
           xalign: 0;
+          valign: start;
 
           styles ["small-body"]
         }
 
         $PaplSidebarMiniThumbnail minithumbnail {
           visible: "False";
-          valign: "center";
+          valign: "start";
         }
 
         Box typing_indicator {
           visible: false;
-          valign: center;
+          valign: start;
+
+          // Centred on the first of the preview's two lines.
+          margin-top: 7;
 
           styles ["typing-dots"]
 
@@ -140,16 +141,36 @@ template $PaplSidebarRow {
           }
         }
 
+        // Two lines of preview; the row keeps the same height for short ones.
         Inscription subtitle_label {
           hexpand: true;
           text-overflow: ellipsize_end;
-          valign: center;
+          wrap-mode: word_char;
+          min-lines: 2;
+          nat-lines: 2;
+          yalign: 0;
+          valign: start;
 
           styles ["small-body"]
         }
       }
 
+      Label unread_reaction_icon {
+        visible: false;
+        halign: center;
+        valign: center;
+        justify: center;
+        label: "♥";
+        tooltip-text: _("Unread reactions");
+
+        styles [
+          "unread-mention-count",
+        ]
+      }
+
       Stack status_stack {
+        valign: start;
+
         Image pin_icon {
           halign: center;
           valign: center;

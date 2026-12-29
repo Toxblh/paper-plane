@@ -84,13 +84,33 @@ impl ChatType {
     }
 }
 
+/// The bar TDLib wants shown at the top of the chat (`chat.action_bar`).
+#[derive(Clone, Debug, PartialEq, glib::Boxed)]
+#[boxed_type(name = "BoxedChatActionBar", nullable)]
+pub(crate) struct BoxedChatActionBar(pub(crate) tdlib::enums::ChatActionBar);
+
+/// The identity messages are sent under (`chat.message_sender_id`).
+#[derive(Clone, Debug, PartialEq, glib::Boxed)]
+#[boxed_type(name = "BoxedChatMessageSender", nullable)]
+pub(crate) struct BoxedChatMessageSender(pub(crate) tdlib::enums::MessageSender);
+
+#[derive(Clone, Debug, PartialEq, glib::Boxed)]
+#[boxed_type(name = "BoxedChatBackground", nullable)]
+pub(crate) struct BoxedChatBackground(pub(crate) tdlib::types::ChatBackground);
+
+#[derive(Clone, Debug, PartialEq, glib::Boxed)]
+#[boxed_type(name = "BoxedChatTheme", nullable)]
+pub(crate) struct BoxedChatTheme(pub(crate) tdlib::enums::ChatTheme);
+
 mod imp {
     use super::*;
 
     #[derive(Debug, Properties, Default)]
     #[properties(wrapper_type = super::Chat)]
     pub(crate) struct Chat {
-        pub(super) messages: RefCell<HashMap<i64, model::Message>>,
+        /// Every message of this chat that something still shows or refers
+        /// to, by id. The entries are weak: see [`super::WeakTable`].
+        pub(super) messages: RefCell<super::WeakTable<model::Message>>,
         #[property(get, set, construct_only)]
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         #[property(get, set, construct_only)]
@@ -121,6 +141,10 @@ mod imp {
         pub(super) unread_mention_count: Cell<i32>,
         #[property(get)]
         pub(super) unread_count: Cell<i32>,
+        /// Number of messages with unread reactions (`updateChatUnreadReactionCount`,
+        /// `updateMessageUnreadReactions`); drives the heart badge of the chat row.
+        #[property(get)]
+        pub(super) unread_reaction_count: Cell<i32>,
         #[property(get)]
         pub(super) draft_message: RefCell<Option<model::BoxedDraftMessage>>,
         #[property(get)]
@@ -141,6 +165,31 @@ mod imp {
         /// opens that Web App instead of the command list.
         #[property(get = Self::bot_menu_button, nullable)]
         pub(super) bot_menu_button: RefCell<Option<model::BoxedBotMenuButton>>,
+        /// Message whose reply markup (bot keyboard or force-reply) is the chat's
+        /// default one; 0 if none (`updateChatReplyMarkup`).
+        #[property(get)]
+        pub(super) reply_markup_message_id: Cell<MessageId>,
+        /// Whether the chat has scheduled messages (`updateChatHasScheduledMessages`).
+        #[property(get)]
+        pub(super) has_scheduled_messages: Cell<bool>,
+        /// The bar for new and unknown chats (`updateChatActionBar`); `None`
+        /// when TDLib wants no bar.
+        #[property(get, nullable)]
+        pub(super) action_bar: RefCell<Option<BoxedChatActionBar>>,
+        /// Who the user writes as in this chat (`updateChatMessageSender`);
+        /// `None` when the chat has no choice of sender.
+        #[property(get, nullable)]
+        pub(super) message_sender_id: RefCell<Option<BoxedChatMessageSender>>,
+        /// Auto-delete (or secret chat self-destruct) timer in seconds, 0 when
+        /// off (`updateChatMessageAutoDeleteTime`).
+        #[property(get)]
+        pub(super) message_auto_delete_time: Cell<i32>,
+        /// The background set for this chat (`updateChatBackground`).
+        #[property(get, nullable)]
+        pub(super) background: RefCell<Option<BoxedChatBackground>>,
+        /// The theme set for this chat (`updateChatTheme`).
+        #[property(get, nullable)]
+        pub(super) theme: RefCell<Option<BoxedChatTheme>>,
     }
 
     #[glib::object_subclass]
@@ -228,6 +277,7 @@ impl Chat {
         );
         imp.unread_mention_count.set(td_chat.unread_mention_count);
         imp.unread_count.set(td_chat.unread_count);
+        imp.unread_reaction_count.set(td_chat.unread_reaction_count);
         imp.draft_message
             .replace(td_chat.draft_message.map(model::BoxedDraftMessage));
         imp.notification_settings
@@ -238,6 +288,19 @@ impl Chat {
             .replace(model::BoxedChatPermissions(td_chat.permissions));
         imp.available_reactions
             .replace(Some(td_chat.available_reactions));
+        imp.reply_markup_message_id
+            .set(td_chat.reply_markup_message_id);
+        imp.has_scheduled_messages
+            .set(td_chat.has_scheduled_messages);
+        imp.action_bar
+            .replace(td_chat.action_bar.map(BoxedChatActionBar));
+        imp.message_sender_id
+            .replace(td_chat.message_sender_id.map(BoxedChatMessageSender));
+        imp.message_auto_delete_time
+            .set(td_chat.message_auto_delete_time);
+        imp.background
+            .replace(td_chat.background.map(BoxedChatBackground));
+        imp.theme.replace(td_chat.theme.map(BoxedChatTheme));
 
         obj
     }
@@ -282,11 +345,19 @@ impl Chat {
         );
         self.set_unread_mention_count(td_chat.unread_mention_count);
         self.set_unread_count(td_chat.unread_count);
+        self.set_unread_reaction_count(td_chat.unread_reaction_count);
         self.set_draft_message(td_chat.draft_message.map(model::BoxedDraftMessage));
         self.set_notification_settings(model::BoxedChatNotificationSettings(
             td_chat.notification_settings,
         ));
         self.set_permissions(model::BoxedChatPermissions(td_chat.permissions));
+        self.set_reply_markup_message_id(td_chat.reply_markup_message_id);
+        self.set_has_scheduled_messages(td_chat.has_scheduled_messages);
+        self.set_action_bar(td_chat.action_bar);
+        self.set_message_sender_id(td_chat.message_sender_id);
+        self.set_message_auto_delete_time(td_chat.message_auto_delete_time);
+        self.set_background(td_chat.background);
+        self.set_theme(td_chat.theme);
         self.imp()
             .available_reactions
             .replace(Some(td_chat.available_reactions));
@@ -348,7 +419,7 @@ impl Chat {
                     let deleted_messages: Vec<model::Message> = data
                         .message_ids
                         .into_iter()
-                        .filter_map(|id| messages.remove(&id))
+                        .filter_map(|id| messages.remove(id))
                         .collect();
 
                     drop(messages);
@@ -367,6 +438,11 @@ impl Chat {
                     message.handle_update(update);
                 }
             }
+            MessageContentOpened(ref data) => {
+                if let Some(message) = self.message(data.message_id) {
+                    message.handle_update(update);
+                }
+            }
             MessageIsPinned(ref data) => {
                 if let Some(message) = self.message(data.message_id) {
                     message.handle_update(update);
@@ -378,23 +454,12 @@ impl Chat {
                 }
             }
             MessageSendSucceeded(data) => {
-                let message_id = data.message.id;
-                let old_message = imp.messages.borrow_mut().remove(&data.old_message_id);
-                if let Some(message) = old_message.as_ref() {
-                    self.emit_by_name::<()>("deleted-message", &[message]);
-                }
-
-                let message = if let Some(message) = self.message(message_id).or(old_message) {
-                    message.update_from_td_message(data.message);
-                    imp.messages
-                        .borrow_mut()
-                        .insert(message_id, message.clone());
-                    message
-                } else {
-                    self.upsert_message(data.message)
-                };
-                self.emit_by_name::<()>("new-message", &[&message]);
+                self.replace_sent_message(data.message, data.old_message_id)
             }
+            // A failed send swaps the temporary id too; the message stays in
+            // the history with `messageSendingStateFailed`, which the bubble
+            // shows as an error mark with "Resend" / "Delete" in its menu.
+            MessageSendFailed(data) => self.replace_sent_message(data.message, data.old_message_id),
             NewMessage(data) => {
                 let message = self.upsert_message(data.message);
                 self.emit_by_name::<()>("new-message", &[&message]);
@@ -402,8 +467,52 @@ impl Chat {
             MessageMentionRead(update) => {
                 self.set_unread_mention_count(update.unread_mention_count)
             }
+            ChatUnreadReactionCount(update) => {
+                self.set_unread_reaction_count(update.unread_reaction_count)
+            }
+            MessageUnreadReactions(update) => {
+                self.set_unread_reaction_count(update.unread_reaction_count)
+            }
+            ChatReplyMarkup(update) => self.set_reply_markup_message_id(
+                update
+                    .reply_markup_message
+                    .map(|message| message.id)
+                    .unwrap_or_default(),
+            ),
+            ChatHasScheduledMessages(update) => {
+                self.set_has_scheduled_messages(update.has_scheduled_messages)
+            }
+            ChatActionBar(update) => self.set_action_bar(update.action_bar),
+            ChatMessageSender(update) => self.set_message_sender_id(update.message_sender_id),
+            ChatMessageAutoDeleteTime(update) => {
+                self.set_message_auto_delete_time(update.message_auto_delete_time)
+            }
+            ChatBackground(update) => self.set_background(update.background),
+            ChatTheme(update) => self.set_theme(update.theme),
             _ => {}
         }
+    }
+
+    /// Finishes an optimistic send (`updateMessageSendSucceeded` /
+    /// `updateMessageSendFailed`): TDLib replaces the temporary message id by
+    /// the final one, so the model re-keys the same object and the history
+    /// re-inserts it at its final position.
+    fn replace_sent_message(&self, td_message: tdlib::types::Message, old_message_id: i64) {
+        let imp = self.imp();
+        let message_id = td_message.id;
+        let old_message = imp.messages.borrow_mut().remove(old_message_id);
+        if let Some(message) = old_message.as_ref() {
+            self.emit_by_name::<()>("deleted-message", &[message]);
+        }
+
+        let message = if let Some(message) = self.message(message_id).or(old_message) {
+            message.update_from_td_message(td_message);
+            imp.messages.borrow_mut().insert(message_id, &message);
+            message
+        } else {
+            self.upsert_message(td_message)
+        };
+        self.emit_by_name::<()>("new-message", &[&message]);
     }
 
     weak_getter!(session_, session, model::ClientStateSession);
@@ -507,6 +616,19 @@ impl Chat {
         self.notify_unread_count()
     }
 
+    fn set_unread_reaction_count(&self, unread_reaction_count: i32) {
+        if self.unread_reaction_count() == unread_reaction_count {
+            return;
+        }
+        self.imp().unread_reaction_count.set(unread_reaction_count);
+        self.notify_unread_reaction_count();
+    }
+
+    /// Marks every reaction in the chat as read (`readAllChatReactions`).
+    pub(crate) async fn read_all_reactions(&self) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::read_all_chat_reactions(self.id(), self.session_().client_().id()).await
+    }
+
     fn set_view_as_topics(&self, view_as_topics: bool) {
         if self.view_as_topics() == view_as_topics {
             return;
@@ -590,6 +712,30 @@ impl Chat {
             _ => session.group_chats_notification_settings(),
         };
         resolve_muted(&self.notification_settings().0, &scope.0)
+    }
+
+    /// Mutes the chat for `seconds` (0 unmutes), keeping every other
+    /// notification setting. Unmuting falls back to the scope default when
+    /// that default is itself unmuted, so the chat follows later changes of
+    /// the default again (the official clients do the same).
+    pub(crate) async fn set_mute_for(&self, seconds: i32) -> Result<(), tdlib::types::Error> {
+        let session = self.session_();
+        let scope = match self.chat_type() {
+            model::ChatType::Private(_) | model::ChatType::Secret(_) => {
+                session.private_chats_notification_settings()
+            }
+            model::ChatType::Supergroup(ref supergroup) if supergroup.is_channel() => {
+                session.channel_chats_notification_settings()
+            }
+            _ => session.group_chats_notification_settings(),
+        };
+        let settings = with_mute_for(self.notification_settings().0, scope.0.mute_for, seconds);
+        tdlib::functions::set_chat_notification_settings(
+            self.id(),
+            settings,
+            session.client_().id(),
+        )
+        .await
     }
 
     pub(crate) fn is_own_chat(&self) -> bool {
@@ -701,6 +847,112 @@ impl Chat {
         }
     }
 
+    fn set_reply_markup_message_id(&self, message_id: MessageId) {
+        if self.reply_markup_message_id() == message_id {
+            return;
+        }
+        self.imp().reply_markup_message_id.set(message_id);
+        self.notify_reply_markup_message_id();
+    }
+
+    fn set_has_scheduled_messages(&self, has_scheduled_messages: bool) {
+        if self.has_scheduled_messages() == has_scheduled_messages {
+            return;
+        }
+        self.imp()
+            .has_scheduled_messages
+            .set(has_scheduled_messages);
+        self.notify_has_scheduled_messages();
+    }
+
+    fn set_action_bar(&self, action_bar: Option<tdlib::enums::ChatActionBar>) {
+        let action_bar = action_bar.map(BoxedChatActionBar);
+        if *self.imp().action_bar.borrow() == action_bar {
+            return;
+        }
+        self.imp().action_bar.replace(action_bar);
+        self.notify_action_bar();
+    }
+
+    fn set_message_sender_id(&self, sender: Option<tdlib::enums::MessageSender>) {
+        let sender = sender.map(BoxedChatMessageSender);
+        if *self.imp().message_sender_id.borrow() == sender {
+            return;
+        }
+        self.imp().message_sender_id.replace(sender);
+        self.notify_message_sender_id();
+    }
+
+    fn set_message_auto_delete_time(&self, seconds: i32) {
+        if self.message_auto_delete_time() == seconds {
+            return;
+        }
+        self.imp().message_auto_delete_time.set(seconds);
+        self.notify_message_auto_delete_time();
+    }
+
+    fn set_background(&self, background: Option<tdlib::types::ChatBackground>) {
+        let background = background.map(BoxedChatBackground);
+        if *self.imp().background.borrow() == background {
+            return;
+        }
+        self.imp().background.replace(background);
+        self.notify_background();
+    }
+
+    fn set_theme(&self, theme: Option<tdlib::enums::ChatTheme>) {
+        let theme = theme.map(BoxedChatTheme);
+        if *self.imp().theme.borrow() == theme {
+            return;
+        }
+        self.imp().theme.replace(theme);
+        self.notify_theme();
+    }
+
+    /// Dismisses the chat's action bar (`removeChatActionBar`); TDLib answers
+    /// with `updateChatActionBar`.
+    pub(crate) async fn remove_action_bar(&self) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::remove_chat_action_bar(self.id(), self.session_().client_().id()).await
+    }
+
+    /// The identities the user may write as here (`getChatAvailableMessageSenders`).
+    pub(crate) async fn available_message_senders(
+        &self,
+    ) -> Result<Vec<tdlib::types::ChatMessageSender>, tdlib::types::Error> {
+        let tdlib::enums::ChatMessageSenders::ChatMessageSenders(data) =
+            tdlib::functions::get_chat_available_message_senders(
+                self.id(),
+                self.session_().client_().id(),
+            )
+            .await?;
+        Ok(data.senders)
+    }
+
+    /// Fetches the message `message_id` of this chat replies to
+    /// (`getRepliedMessage`): works for origins in other chats and for
+    /// messages the client has not loaded.
+    pub(crate) async fn fetch_replied_message(
+        &self,
+        message_id: MessageId,
+    ) -> Result<model::Message, tdlib::types::Error> {
+        let session = self.session_();
+        let tdlib::enums::Message::Message(message) =
+            tdlib::functions::get_replied_message(self.id(), message_id, session.client_().id())
+                .await?;
+        session.ensure_sender_chats(std::iter::once(&message)).await;
+        let chat = if message.chat_id == self.id() {
+            self.clone()
+        } else {
+            session
+                .try_chat(message.chat_id)
+                .ok_or_else(|| tdlib::types::Error {
+                    code: 404,
+                    message: "Chat of the replied message is unknown".to_owned(),
+                })?
+        };
+        Ok(chat.upsert_message(message))
+    }
+
     fn set_permissions(&self, permissions: model::BoxedChatPermissions) {
         if self.permissions() == permissions {
             return;
@@ -733,9 +985,19 @@ impl Chat {
         })
     }
 
-    /// Returns the `Message` of the specified id, if present in the cache.
+    /// Returns the `Message` of the specified id, if it is alive: shown by a
+    /// history window, the chat's last message, or held by a row (a reply
+    /// header, a pinned bar). A message nothing refers to any more is gone
+    /// from here too; [`Self::fetch_message`] brings it back from TDLib.
     pub(crate) fn message(&self, id: MessageId) -> Option<model::Message> {
-        self.imp().messages.borrow().get(&id).cloned()
+        self.imp().messages.borrow().get(id)
+    }
+
+    /// Forgets the ids of messages that have been freed. Called when a
+    /// history window goes away (the chat was closed); the table also does
+    /// it on its own as it grows. Returns how many ids were dropped.
+    pub(crate) fn prune_messages(&self) -> usize {
+        self.imp().messages.borrow_mut().prune()
     }
 
     pub(crate) fn upsert_message(&self, td_message: tdlib::types::Message) -> model::Message {
@@ -746,7 +1008,7 @@ impl Chat {
         }
 
         let message = model::Message::new(self, td_message);
-        self.imp().messages.borrow_mut().insert(id, message.clone());
+        self.imp().messages.borrow_mut().insert(id, &message);
         message
     }
 
@@ -975,6 +1237,68 @@ impl Chat {
 /// Whether a chat is muted, given its own notification settings and the session's
 /// scope default for its chat type. When the chat defers to the default the scope
 /// decides; otherwise the chat's own `mute_for` does.
+/// The smallest table size at which freed entries are swept.
+const WEAK_TABLE_MIN_SWEEP: usize = 64;
+
+/// An id → object index that does not keep its objects alive.
+///
+/// `Chat` used to own every message it had ever seen, so a session's memory
+/// grew with every page scrolled through and never shrank (about 1–3 KiB per
+/// message). Now the owners are the things that show a message: the history
+/// window (bounded, and dropped when the chat is closed), the chat's
+/// `last_message`, and rows holding a reply or pinned target. When the last
+/// of them lets go the message is freed; an update for it then finds nothing
+/// to update, which is right, since nothing shows it.
+///
+/// A freed message leaves a dead entry behind. They are swept when the table
+/// has doubled since the last sweep (amortised O(1) per insert) and on
+/// [`Self::prune`].
+#[derive(Debug)]
+pub(crate) struct WeakTable<T: glib::prelude::ObjectType> {
+    entries: HashMap<i64, glib::WeakRef<T>>,
+    sweep_at: usize,
+}
+
+impl<T: glib::prelude::ObjectType> Default for WeakTable<T> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            sweep_at: WEAK_TABLE_MIN_SWEEP,
+        }
+    }
+}
+
+impl<T: glib::prelude::ObjectType> WeakTable<T> {
+    fn get(&self, id: i64) -> Option<T> {
+        self.entries.get(&id).and_then(glib::WeakRef::upgrade)
+    }
+
+    fn insert(&mut self, id: i64, object: &T) {
+        if self.entries.len() >= self.sweep_at {
+            self.prune();
+        }
+        self.entries.insert(id, object.downgrade());
+    }
+
+    /// Forgets `id`; returns its object when that is still alive.
+    fn remove(&mut self, id: i64) -> Option<T> {
+        self.entries.remove(&id).and_then(|weak| weak.upgrade())
+    }
+
+    /// Sweeps the entries whose object has been freed; returns how many.
+    fn prune(&mut self) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|_, weak| weak.upgrade().is_some());
+        self.sweep_at = (self.entries.len() * 2).max(WEAK_TABLE_MIN_SWEEP);
+        before - self.entries.len()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 fn resolve_muted(
     settings: &tdlib::types::ChatNotificationSettings,
     scope: &tdlib::types::ScopeNotificationSettings,
@@ -984,6 +1308,19 @@ fn resolve_muted(
     } else {
         settings.mute_for > 0
     }
+}
+
+/// `settings` with the mute period replaced: a positive `seconds` mutes
+/// explicitly; 0 unmutes, deferring to the scope default when that default
+/// (`scope_mute_for`) is unmuted and overriding it otherwise.
+fn with_mute_for(
+    mut settings: tdlib::types::ChatNotificationSettings,
+    scope_mute_for: i32,
+    seconds: i32,
+) -> tdlib::types::ChatNotificationSettings {
+    settings.mute_for = seconds.max(0);
+    settings.use_default_mute_for = seconds <= 0 && scope_mute_for == 0;
+    settings
 }
 
 /// Group commands must name their bot: a bare `/start` in a multi-bot group
@@ -1039,6 +1376,8 @@ mod tests {
     use tdlib::types::ChatNotificationSettings;
     use tdlib::types::ScopeNotificationSettings;
 
+    use super::WEAK_TABLE_MIN_SWEEP;
+    use super::WeakTable;
     use super::merge_bot_commands;
     use super::resolve_muted;
 
@@ -1093,6 +1432,25 @@ mod tests {
     }
 
     #[test]
+    fn muting_overrides_the_scope_default() {
+        let muted = super::with_mute_for(chat_settings(true, 0), 0, 3600);
+        assert!(!muted.use_default_mute_for);
+        assert_eq!(muted.mute_for, 3600);
+        assert!(resolve_muted(&muted, &scope_settings(0)));
+    }
+
+    #[test]
+    fn unmuting_follows_an_unmuted_scope_and_overrides_a_muted_one() {
+        let unmuted = super::with_mute_for(chat_settings(false, 3600), 0, 0);
+        assert!(unmuted.use_default_mute_for);
+        assert!(!resolve_muted(&unmuted, &scope_settings(0)));
+
+        let unmuted = super::with_mute_for(chat_settings(true, 0), 10, 0);
+        assert!(!unmuted.use_default_mute_for);
+        assert!(!resolve_muted(&unmuted, &scope_settings(10)));
+    }
+
+    #[test]
     fn defers_to_scope_when_use_default() {
         assert!(resolve_muted(&chat_settings(true, 0), &scope_settings(10)));
         assert!(!resolve_muted(&chat_settings(true, 0), &scope_settings(0)));
@@ -1105,5 +1463,75 @@ mod tests {
             &chat_settings(false, 0),
             &scope_settings(10)
         ));
+    }
+
+    fn object() -> gtk::glib::Object {
+        gtk::glib::Object::new::<gtk::glib::Object>()
+    }
+
+    #[test]
+    fn weak_table_does_not_keep_its_objects_alive() {
+        let mut table = WeakTable::<gtk::glib::Object>::default();
+        let shown = object();
+        table.insert(1, &shown);
+        {
+            let scrolled_away = object();
+            table.insert(2, &scrolled_away);
+            assert_eq!(table.get(2).as_ref(), Some(&scrolled_away));
+        }
+        // Still shown: the very same object. No longer shown: gone.
+        assert_eq!(table.get(1).as_ref(), Some(&shown));
+        assert_eq!(table.get(2), None);
+        assert_eq!(table.get(3), None);
+    }
+
+    #[test]
+    fn weak_table_prune_drops_only_dead_entries() {
+        let mut table = WeakTable::<gtk::glib::Object>::default();
+        let kept: Vec<_> = (0..5).map(|_| object()).collect();
+        for (id, object) in kept.iter().enumerate() {
+            table.insert(id as i64, object);
+        }
+        for id in 100..150 {
+            table.insert(id, &object());
+        }
+        assert_eq!(table.len(), 55);
+        assert_eq!(table.prune(), 50);
+        assert_eq!(table.len(), 5);
+        assert!((0..5).all(|id| table.get(id).is_some()));
+    }
+
+    #[test]
+    fn weak_table_stays_bounded_while_pages_scroll_through() {
+        // Ten thousand messages pass through; a window of 50 stays alive.
+        let mut table = WeakTable::<gtk::glib::Object>::default();
+        let mut window = std::collections::VecDeque::new();
+        for id in 0..10_000 {
+            let message = object();
+            table.insert(id, &message);
+            window.push_back(message);
+            if window.len() > 50 {
+                window.pop_front();
+            }
+            assert!(
+                table.len() <= (2 * 51).max(WEAK_TABLE_MIN_SWEEP) + 1,
+                "table grew to {} at message {id}",
+                table.len()
+            );
+        }
+        table.prune();
+        assert_eq!(table.len(), 50);
+    }
+
+    #[test]
+    fn weak_table_remove_returns_the_live_object() {
+        let mut table = WeakTable::<gtk::glib::Object>::default();
+        let message = object();
+        table.insert(7, &message);
+        assert_eq!(table.remove(7).as_ref(), Some(&message));
+        assert_eq!(table.remove(7), None);
+        table.insert(8, &object());
+        assert_eq!(table.remove(8), None);
+        assert_eq!(table.len(), 0);
     }
 }

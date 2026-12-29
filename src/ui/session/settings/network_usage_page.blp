@@ -1,0 +1,29 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsNetworkUsagePage : Adw.NavigationPage {
+  title: _("Network Usage");
+  tag: "network-usage";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup usage_group {
+        Adw.ActionRow total_row {
+          title: _("Total");
+          subtitle: _("Loading…");
+        }
+      }
+
+      Adw.PreferencesGroup {
+        Adw.ButtonRow reset_row {
+          styles ["destructive-action"]
+
+          title: _("Reset Statistics");
+        }
+      }
+    };
+  };
+}

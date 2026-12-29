@@ -1,8 +1,5 @@
 using Gtk 4.0;
 
-template $PaplMessageRow {
-  GestureClick {
-    button: 1;
-    released => $on_released() swapped;
-  }
-}
+// The row builds its children and its (four) gestures in code: see
+// `Row::setup_gestures` in `mod.rs`.
+template $PaplMessageRow {}

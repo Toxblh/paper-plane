@@ -47,7 +47,7 @@ mod imp {
         #[template_child]
         pub(super) icon_fallback: TemplateChild<gtk::Label>,
         #[template_child]
-        pub(super) icon_emoji: TemplateChild<gtk::Picture>,
+        pub(super) icon_emoji: TemplateChild<gtk::Image>,
         #[template_child]
         pub(super) name_label: TemplateChild<gtk::Label>,
         #[template_child]
@@ -141,6 +141,19 @@ mod imp {
                 move |_, _, x, y| row.show_menu(x, y)
             ));
             obj.add_controller(right_click);
+
+            // The same menu by a long press, for touchscreens; claimed, so
+            // lifting the finger does not also open the topic.
+            let long_press = gtk::GestureLongPress::builder().touch_only(true).build();
+            long_press.connect_pressed(clone!(
+                #[weak(rename_to = row)]
+                obj,
+                move |gesture, x, y| {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    row.show_menu(x, y);
+                }
+            ));
+            obj.add_controller(long_press);
         }
 
         fn dispose(&self) {

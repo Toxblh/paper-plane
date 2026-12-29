@@ -72,6 +72,69 @@ fn forum_topic_accepts(window_topic: i32, message_topic: Option<i32>) -> bool {
 const SPACER_TAIL_ITEMS: usize = 1;
 const THREAD_TAIL_ITEMS: usize = 2;
 
+/// The window is cut back once paging has grown it past this many items
+/// (messages, albums and dividers)...
+const WINDOW_MAX_ITEMS: usize = 400;
+/// ...to this many messages at the end being read. The 100 in between are
+/// hysteresis, so a trim happens once per several pages, not on each. The cut
+/// end is at least 300 messages (tens of screens) away from the viewport,
+/// which sits at the end that has just been paged in.
+const WINDOW_KEEP_MESSAGES: usize = 300;
+
+/// What a storage slot is, as far as trimming cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    /// A message or an album.
+    Message,
+    DayDivider,
+    /// The unread divider.
+    Other,
+}
+
+/// Plans dropping the oldest part of a window. `slots` is the storage,
+/// newest first, ending in `tail` synthetic items that stay. The newest
+/// `keep` messages are retained; returns the storage range `(start, count)`
+/// to remove and whether a day divider has to take its place: the oldest
+/// retained message must keep a date above it, exactly like the top of a
+/// window whose older pages were never loaded, so that paging up again
+/// continues from a familiar state. `None` when there is nothing to drop.
+fn plan_trim_oldest(slots: &[Slot], tail: usize, keep: usize) -> Option<(usize, usize, bool)> {
+    let end = slots.len().checked_sub(tail)?;
+    if keep == 0 {
+        return None;
+    }
+    let mut messages = 0;
+    let last_kept = slots[..end].iter().position(|slot| {
+        messages += usize::from(*slot == Slot::Message);
+        messages == keep
+    })?;
+    let mut start = last_kept + 1;
+    // The divider right above the oldest retained message is its own day's.
+    let has_divider = slots[..end].get(start) == Some(&Slot::DayDivider);
+    if has_divider {
+        start += 1;
+    }
+    let count = end - start;
+    (count > 0).then_some((start, count, !has_divider))
+}
+
+/// Plans dropping the newest part of a window: the oldest `keep` messages
+/// are retained. Returns how many storage items to remove from the front;
+/// what remains starts with a message, as a jumped-to window does. `None`
+/// when there is nothing to drop.
+fn plan_trim_newest(slots: &[Slot], tail: usize, keep: usize) -> Option<usize> {
+    let end = slots.len().checked_sub(tail)?;
+    if keep == 0 {
+        return None;
+    }
+    let mut messages = 0;
+    let count = slots[..end].iter().rposition(|slot| {
+        messages += usize::from(*slot == Slot::Message);
+        messages == keep
+    })?;
+    (count > 0).then_some(count)
+}
+
 mod imp {
     use super::*;
 
@@ -132,6 +195,15 @@ mod imp {
                 if let Some(handler) = self.deleted_message_handler.take() {
                     chat.disconnect(handler);
                 }
+                // This window was what kept its messages alive (the chat only
+                // indexes them). Once it is gone — and the rows that showed it
+                // have let go — sweep the freed ids out of the chat's index.
+                let chat = chat.downgrade();
+                glib::idle_add_local_once(move || {
+                    if let Some(chat) = chat.upgrade() {
+                        chat.prune_messages();
+                    }
+                });
             }
         }
     }
@@ -156,15 +228,6 @@ mod imp {
                 .cloned()
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum GroupIdentity {
-    ForwardUser(i64),
-    ForwardChat(i64),
-    ForwardName(String),
-    SenderUser(i64),
-    SenderChat(i64),
 }
 
 glib::wrapper! {
@@ -417,7 +480,105 @@ impl ChatHistoryModel {
         imp.empty_page_retries.set(0);
 
         self.append(messages);
+        // Reading upwards: what falls out is the newest end, far below.
+        if self.is_over_window() {
+            self.trim_newest(WINDOW_KEEP_MESSAGES);
+        }
         Ok(true)
+    }
+
+    fn slots(&self) -> Vec<Slot> {
+        self.imp()
+            .list
+            .borrow()
+            .iter()
+            .map(|item| match item.type_() {
+                model::ChatHistoryItemType::Message(_) | model::ChatHistoryItemType::Album(_) => {
+                    Slot::Message
+                }
+                model::ChatHistoryItemType::DayDivider(_) => Slot::DayDivider,
+                model::ChatHistoryItemType::UnreadDivider(_)
+                | model::ChatHistoryItemType::ThreadAnchor(_)
+                | model::ChatHistoryItemType::ThreadIntro
+                | model::ChatHistoryItemType::Spacer => Slot::Other,
+            })
+            .collect()
+    }
+
+    /// Whether paging has grown the window past [`WINDOW_MAX_ITEMS`].
+    fn is_over_window(&self) -> bool {
+        self.imp().list.borrow().len() > WINDOW_MAX_ITEMS + self.tail_len()
+    }
+
+    /// Drops everything older than the newest `keep` messages and reports it
+    /// to the view as one removal at the top (plus the date divider that now
+    /// heads the window). The dropped range is loaded again by
+    /// [`Self::load_older_messages`], which pages from the oldest message
+    /// left. Returns the number of items removed.
+    ///
+    /// The window does this on its own while newer pages are appended after a
+    /// jump; a view may also call it when it knows the reader is at the
+    /// bottom (for example when the window is hidden).
+    pub(crate) fn trim_oldest(&self, keep: usize) -> u32 {
+        let imp = self.imp();
+        let Some((start, count, needs_divider)) =
+            plan_trim_oldest(&self.slots(), self.tail_len(), keep)
+        else {
+            return 0;
+        };
+
+        // The removed items are dropped after the borrow ends: freeing a
+        // message can run arbitrary dispose code.
+        let (old_len, removed, added) = {
+            let mut list = imp.list.borrow_mut();
+            let old_len = list.len();
+            let removed: Vec<model::ChatHistoryItem> = list.drain(start..start + count).collect();
+            let divider = needs_divider
+                .then(|| list[start - 1].message_timestamp())
+                .flatten()
+                .map(model::ChatHistoryItem::for_day_divider);
+            let added = u32::from(divider.is_some());
+            if let Some(divider) = divider {
+                list.insert(start, divider);
+            }
+            (old_len, removed, added)
+        };
+        // The history is not exhausted any more: there is something above.
+        imp.empty_page_retries.set(0);
+
+        let position = view_emit_position(old_len, start, count) as u32;
+        self.upcast_ref::<gio::ListModel>()
+            .items_changed(position, count as u32, added);
+        drop(removed);
+        count as u32
+    }
+
+    /// Drops everything newer than the oldest `keep` messages and reports it
+    /// to the view as one removal at the bottom. The window then no longer
+    /// reaches the chat's newest message — the same state as after jumping
+    /// to an old message — so new messages stop being appended and
+    /// [`Self::load_newer_messages`] (or [`Self::reload_to_newest`]) closes
+    /// the gap when the reader comes back down. Returns the number of items
+    /// removed.
+    pub(crate) fn trim_newest(&self, keep: usize) -> u32 {
+        let imp = self.imp();
+        let Some(count) = plan_trim_newest(&self.slots(), self.tail_len(), keep) else {
+            return 0;
+        };
+
+        let (old_len, removed) = {
+            let mut list = imp.list.borrow_mut();
+            let old_len = list.len();
+            let removed: Vec<model::ChatHistoryItem> = list.drain(..count).collect();
+            (old_len, removed)
+        };
+        imp.newest_loaded.set(false);
+
+        let position = view_emit_position(old_len, 0, count) as u32;
+        self.upcast_ref::<gio::ListModel>()
+            .items_changed(position, count as u32, 0);
+        drop(removed);
+        count as u32
     }
 
     /// Whether the loaded window includes the chat's newest message (i.e. no gap below).
@@ -505,6 +666,10 @@ impl ChatHistoryModel {
         });
         imp.newest_loaded.set(reached_newest);
         self.prepend(messages);
+        // Reading downwards: what falls out is the oldest end, far above.
+        if self.is_over_window() {
+            self.trim_oldest(WINDOW_KEEP_MESSAGES);
+        }
         Ok(!reached_newest)
     }
 
@@ -584,61 +749,6 @@ impl ChatHistoryModel {
         let position = view_emit_position(old_len, position as usize, removed as usize) as u32;
         self.upcast_ref::<gio::ListModel>()
             .items_changed(position, removed, added);
-    }
-
-    /// For a message `item`, reports whether it is the first (topmost) and/or last
-    /// (bottommost) message of a run of consecutive messages from the same sender, so
-    /// the row can suppress the repeated avatar/name and tighten the shared corners.
-    /// Non-message items and unknown items are treated as standalone `(true, true)`.
-    /// The identity a message row is attributed to for grouping: in chats
-    /// whose bubbles carry the *forwarder's* avatar (Saved Messages, the
-    /// Replies chat, other private chats) consecutive forwards from different
-    /// people must not merge into one run — tdesktop starts a new group and
-    /// shows a new avatar per forwarder. Everywhere else it is the sender.
-    /// Kept in sync with the avatar rule in `MessageRow::set_message`.
-    fn group_identity(message: &model::Message) -> GroupIdentity {
-        if let Some(origin) = message.attributed_forward_origin() {
-            match origin {
-                model::MessageForwardOrigin::User(user) => {
-                    return GroupIdentity::ForwardUser(user.id());
-                }
-                model::MessageForwardOrigin::Chat { chat, .. }
-                | model::MessageForwardOrigin::Channel { chat, .. } => {
-                    return GroupIdentity::ForwardChat(chat.id());
-                }
-                model::MessageForwardOrigin::HiddenUser { sender_name }
-                | model::MessageForwardOrigin::MessageImport { sender_name } => {
-                    return GroupIdentity::ForwardName(sender_name.to_string());
-                }
-            }
-        }
-        match message.sender() {
-            model::MessageSender::User(user) => GroupIdentity::SenderUser(user.id()),
-            model::MessageSender::Chat(chat) => GroupIdentity::SenderChat(chat.id()),
-        }
-    }
-
-    pub(crate) fn group_flags(&self, item: &model::ChatHistoryItem) -> (bool, bool) {
-        let list = self.imp().list.borrow();
-        let Some(index) = list.iter().position(|candidate| candidate == item) else {
-            return (true, true);
-        };
-        let Some(message) = list[index].message() else {
-            return (true, true);
-        };
-        let groups_with = |other: Option<&model::ChatHistoryItem>| {
-            other
-                .and_then(model::ChatHistoryItem::message)
-                .is_some_and(|other| {
-                    other.is_outgoing() == message.is_outgoing()
-                        && Self::group_identity(other) == Self::group_identity(message)
-                })
-        };
-        // The list runs newest (index 0) to oldest, so the visually-above (older)
-        // neighbour is at index + 1 and the visually-below (newer) one at index - 1.
-        let is_start = !groups_with(list.get(index + 1));
-        let is_end = !groups_with(index.checked_sub(1).and_then(|i| list.get(i)));
-        (is_start, is_end)
     }
 
     /// For a selected message `item`, reports whether it is the first (topmost) and/or
@@ -1199,10 +1309,13 @@ mod tests {
     use gtk::glib;
 
     use super::GENERAL_TOPIC_ID;
+    use super::Slot;
     use super::album_group_ranges;
     use super::day_divider_offsets;
     use super::emit_range;
     use super::forum_topic_accepts;
+    use super::plan_trim_newest;
+    use super::plan_trim_oldest;
     use super::remove_trailing_day_divider;
     use super::view_emit_position;
     use crate::model;
@@ -1303,5 +1416,134 @@ mod tests {
         // General (id 1) also owns messages with no topic_id at all.
         assert!(forum_topic_accepts(GENERAL_TOPIC_ID, None));
         assert!(forum_topic_accepts(GENERAL_TOPIC_ID, Some(1)));
+    }
+
+    const M: Slot = Slot::Message;
+    const D: Slot = Slot::DayDivider;
+    const O: Slot = Slot::Other;
+
+    /// Applies a trim of the oldest end the way the model does, and returns
+    /// the storage with the `(position, removed, added)` reported to the view.
+    fn apply_trim_oldest(
+        slots: &[Slot],
+        tail: usize,
+        keep: usize,
+    ) -> Option<(Vec<Slot>, (usize, usize, usize))> {
+        let (start, count, needs_divider) = plan_trim_oldest(slots, tail, keep)?;
+        let mut list = slots.to_vec();
+        list.drain(start..start + count);
+        if needs_divider {
+            list.insert(start, D);
+        }
+        let position = view_emit_position(slots.len(), start, count);
+        Some((list, (position, count, usize::from(needs_divider))))
+    }
+
+    fn messages(slots: &[Slot]) -> usize {
+        slots.iter().filter(|slot| **slot == M).count()
+    }
+
+    #[test]
+    fn trimming_the_oldest_end_keeps_the_newest_messages_and_the_tail() {
+        // Newest first; two days; the spacer is the tail.
+        let slots = [M, M, M, D, M, M, D, O];
+        let (list, change) = apply_trim_oldest(&slots, 1, 2).unwrap();
+        // The oldest retained message gets its date; the spacer stays last.
+        assert_eq!(list, [M, M, D, O]);
+        // One removal right below the tail (view position = tail length).
+        assert_eq!(change, (1, 5, 1));
+        assert_eq!(slots.len() - change.1 + change.2, list.len());
+    }
+
+    #[test]
+    fn trimming_the_oldest_end_reuses_the_day_divider_already_in_place() {
+        let slots = [M, M, M, D, M, M, D, O];
+        let (list, change) = apply_trim_oldest(&slots, 1, 3).unwrap();
+        assert_eq!(list, [M, M, M, D, O]);
+        assert_eq!(change, (1, 3, 0));
+    }
+
+    #[test]
+    fn trimming_the_oldest_end_takes_a_stray_unread_divider_along() {
+        let slots = [M, M, O, M, D, O];
+        let (list, change) = apply_trim_oldest(&slots, 1, 2).unwrap();
+        assert_eq!(list, [M, M, D, O]);
+        assert_eq!(change, (1, 3, 1));
+    }
+
+    #[test]
+    fn a_window_within_the_limit_is_left_alone() {
+        let slots = [M, M, D, O];
+        assert_eq!(plan_trim_oldest(&slots, 1, 2), None);
+        assert_eq!(plan_trim_oldest(&slots, 1, 5), None);
+        assert_eq!(plan_trim_oldest(&slots, 1, 0), None);
+        assert_eq!(plan_trim_newest(&slots, 1, 2), None);
+        assert_eq!(plan_trim_newest(&slots, 1, 5), None);
+        assert_eq!(plan_trim_newest(&slots, 1, 0), None);
+        // Only synthetic items, or fewer items than the tail claims.
+        assert_eq!(plan_trim_oldest(&[O], 1, 1), None);
+        assert_eq!(plan_trim_newest(&[O], 3, 1), None);
+    }
+
+    #[test]
+    fn the_thread_tail_is_never_trimmed() {
+        // Spacer, intro and anchor at the oldest end.
+        let slots = [M, M, M, D, O, O, O];
+        let (list, change) = apply_trim_oldest(&slots, 3, 1).unwrap();
+        assert_eq!(list, [M, D, O, O, O]);
+        assert_eq!(change, (3, 3, 1));
+        assert_eq!(plan_trim_newest(&slots, 3, 1), Some(2));
+    }
+
+    #[test]
+    fn trimming_the_newest_end_leaves_a_message_in_front() {
+        // The divider at index 2 dates the two newest messages: it goes with
+        // them, the remaining window starts with a message.
+        let slots = [M, M, D, M, M, D, O];
+        let count = plan_trim_newest(&slots, 1, 2).unwrap();
+        assert_eq!(count, 3);
+        let list = &slots[count..];
+        assert_eq!(list, [M, M, D, O]);
+        // Reported as one removal at the bottom of the view.
+        assert_eq!(view_emit_position(slots.len(), 0, count), list.len());
+    }
+
+    #[test]
+    fn trims_keep_exactly_the_requested_messages_and_a_valid_change() {
+        // Every mix of days over a long window, both ends, all keep sizes.
+        for day_length in 1..6usize {
+            let mut slots = Vec::new();
+            for index in 0..40usize {
+                slots.push(M);
+                if (index + 1) % day_length == 0 {
+                    slots.push(D);
+                }
+            }
+            if slots.last() != Some(&D) {
+                slots.push(D);
+            }
+            slots.push(O);
+            let total = messages(&slots);
+
+            for keep in 1..total {
+                let (list, (position, removed, added)) =
+                    apply_trim_oldest(&slots, 1, keep).unwrap();
+                assert_eq!(messages(&list), keep);
+                // The change describes the storage exactly.
+                assert_eq!(slots.len() - removed + added, list.len());
+                assert!(position + removed <= slots.len());
+                // The kept (newest) part is untouched, the tail is in place,
+                // and a date heads the window.
+                assert_eq!(list[..keep], slots[..keep]);
+                assert_eq!(list.last(), Some(&O));
+                assert_eq!(list[list.len() - 2], D);
+                assert_eq!(list[list.len() - 3], M);
+
+                let count = plan_trim_newest(&slots, 1, keep).unwrap();
+                let list = &slots[count..];
+                assert_eq!(messages(list), keep);
+                assert_eq!(list[0], M);
+            }
+        }
     }
 }

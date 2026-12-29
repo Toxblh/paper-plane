@@ -17,15 +17,34 @@ template $PaplMessageVideo : $PaplMessageBase {
         styles ["osd-indicator"]
       }
 
+      // Plays the video muted in place (downloading it first); while it
+      // downloads the same button cancels.
       [overlay]
-      Image play_button {
+      Button play_button {
         visible: false;
         halign: center;
         valign: center;
         icon-name: "media-playback-start-symbolic";
-        pixel-size: 48;
+        tooltip-text: _("Play");
 
-        styles ["osd"]
+        styles [
+          "osd",
+          "circular",
+          "video-play-button",
+        ]
+      }
+
+      // Download progress, then playback position of the inline video.
+      [overlay]
+      ProgressBar progress_bar {
+        visible: false;
+        valign: end;
+        can-target: false;
+
+        styles [
+          "osd",
+          "video-progress",
+        ]
       }
     };
   }

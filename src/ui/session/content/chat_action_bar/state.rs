@@ -5,6 +5,8 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
 use super::ChatActionBar;
+use super::panel;
+use super::sending::effective_permissions;
 use crate::model;
 use crate::strings;
 use crate::types::MessageId;
@@ -51,6 +53,9 @@ impl ChatActionBar {
         let generation = imp.state_change_generation.get().wrapping_add(1);
         imp.state_change_generation.set(generation);
 
+        // A quote belongs to the reply it was picked for.
+        imp.reply_quote.replace(None);
+
         if let ChatActionBarState::Editing(_) = imp.state.get() {
             self.imp().message_entry.set_formatted_text(None);
         }
@@ -81,13 +86,16 @@ impl ChatActionBar {
 
         self.update_top_bar();
         self.update_send_button();
+        // Editing changes which panel is due (it hides the bot keyboard and
+        // keeps the entry where new messages are not allowed).
+        self.update_stack_page();
 
         if let ChatActionBarState::Editing(message_id) = state {
             self.load_message_to_edit(message_id, generation);
         }
     }
 
-    fn update_top_bar(&self) {
+    pub(super) fn update_top_bar(&self) {
         use ChatActionBarState::*;
         let imp = self.imp();
 
@@ -101,8 +109,12 @@ impl ChatActionBar {
                 if let Some(message) = self.chat().and_then(|c| c.message(message_id)) {
                     imp.top_bar_title_label
                         .set_text(Some(&strings::message_sender(&message.sender(), true)));
-                    imp.top_bar_message_label
-                        .set_text(Some(&strings::message_content(&message)));
+                    // A quoting reply previews the quoted fragment.
+                    let preview = match imp.reply_quote.borrow().as_ref() {
+                        Some(quote) => format!("“{}”", quote.text.text),
+                        None => strings::message_content(&message),
+                    };
+                    imp.top_bar_message_label.set_text(Some(&preview));
                 } else {
                     imp.top_bar_title_label.set_text(Some(&gettext("Unknown")));
                     imp.top_bar_message_label
@@ -131,51 +143,60 @@ impl ChatActionBar {
         }
     }
 
-    fn update_send_button(&self) {
+    /// Shows the button that fits the state: send, save (edit) or the
+    /// microphone (see `panel::send_button_kind`).
+    pub(super) fn update_send_button(&self) {
         let imp = self.imp();
-        match imp.state.get() {
-            ChatActionBarState::Editing(_) => {
-                imp.send_message_button.set_icon_name("done-symbolic");
-            }
-            _ => {
-                imp.send_message_button.set_icon_name("go-up-symbolic");
-            }
+        let text_is_blank = !imp
+            .message_entry
+            .formatted_text()
+            .is_some_and(|text| text.0.text.contains(|c: char| !c.is_whitespace()));
+        let editing = matches!(imp.state.get(), ChatActionBarState::Editing(_));
+        let recording = self.is_recording();
+        let can_send_voice_notes = self
+            .chat()
+            .is_some_and(|chat| effective_permissions(&chat).can_send_voice_notes);
+
+        let kind =
+            panel::send_button_kind(text_is_blank, editing, recording, can_send_voice_notes);
+        let record = kind == panel::SendButtonKind::Record;
+        imp.record_button.set_visible(record);
+        imp.send_message_button.set_visible(!record);
+        imp.send_message_button
+            .set_icon_name(if kind == panel::SendButtonKind::Save {
+                "done-symbolic"
+            } else {
+                "go-up-symbolic"
+            });
+        if recording {
+            imp.record_button.set_icon_name("go-up-symbolic");
+            imp.record_button
+                .set_tooltip_text(Some(&gettext("Send Voice Message")));
+        } else {
+            imp.record_button
+                .set_icon_name("audio-input-microphone-symbolic");
+            imp.record_button
+                .set_tooltip_text(Some(&gettext("Record Voice Message")));
         }
     }
 
     fn load_message_to_edit(&self, id: MessageId, generation: u64) {
-        if let Some(chat) = self.chat() {
-            let client_id = chat.session_().client_().id();
+        if let Some(chat) = self.chat()
+            && let Some(message) = chat.message(id)
+        {
+            let text = match message.content().0 {
+                tdlib::enums::MessageContent::MessageText(data) => Some(data.text),
+                other => super::super::captioned_media_caption(&other).cloned(),
+            };
 
-            if let Some(message) = chat.message(id) {
-                let text = match message.content().0 {
-                    tdlib::enums::MessageContent::MessageText(data) => Some(data.text),
-                    other => super::super::captioned_media_caption(&other).cloned(),
-                };
-
-                if let Some(text) = text {
-                    utils::spawn(clone!(
-                        #[weak(rename_to = obj)]
-                        self,
-                        async move {
-                            match tdlib::functions::get_markdown_text(text, client_id).await {
-                                Ok(tdlib::enums::FormattedText::FormattedText(markdown_text)) => {
-                                    if obj.imp().state_change_generation.get() != generation
-                                        || obj.imp().state.get() != ChatActionBarState::Editing(id)
-                                    {
-                                        return;
-                                    }
-                                    obj.imp().message_entry.set_formatted_text(Some(
-                                        model::BoxedFormattedText(markdown_text),
-                                    ));
-                                }
-                                Err(e) => {
-                                    log::warn!("Failed to load message text for editing: {e:?}")
-                                }
-                            }
-                        }
-                    ));
-                }
+            // The entities come back as formatting in the entry (bold as
+            // bold, links as links), so no Markdown round trip is needed.
+            if let Some(text) = text
+                && imp_generation_matches(self, id, generation)
+            {
+                self.imp()
+                    .message_entry
+                    .set_formatted_text(Some(model::BoxedFormattedText(text)));
             }
         }
     }
@@ -184,4 +205,11 @@ impl ChatActionBar {
         self.set_state(ChatActionBarState::Composing);
         self.imp().message_entry.set_formatted_text(None);
     }
+}
+
+/// Whether the bar is still editing `id` in the state change `generation`.
+fn imp_generation_matches(obj: &ChatActionBar, id: MessageId, generation: u64) -> bool {
+    let imp = obj.imp();
+    imp.state_change_generation.get() == generation
+        && imp.state.get() == ChatActionBarState::Editing(id)
 }

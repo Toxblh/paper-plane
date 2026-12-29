@@ -309,11 +309,64 @@ fn main() -> std::io::Result<()> {
 
     let definitions = load_tl("tl/api.tl")?;
 
+    let mut generated = Vec::new();
+    generate_rust_code(
+        &mut generated,
+        &definitions,
+        cfg!(feature = "bots-only-api"),
+    )?;
+    let generated = decode_responses_off_thread(
+        String::from_utf8(generated).expect("the generated code is not valid UTF-8"),
+    );
+
     let mut file = BufWriter::new(File::create(Path::new(&out_dir).join("generated.rs"))?);
-
-    generate_rust_code(&mut file, &definitions, cfg!(feature = "bots-only-api"))?;
-
+    file.write_all(generated.as_bytes())?;
     file.flush()?;
 
     Ok(())
+}
+
+/// Rewrites the tail of every generated request function.
+///
+/// `tdlib-rs-gen` emits functions that take the response as a
+/// `serde_json::Value` and turn it into the result type on the calling (UI)
+/// thread. This crate's `send_request` instead decodes the response on the
+/// receiver thread, straight from TDLib's text, and returns the typed result,
+/// so the generated tail is replaced by a plain call. The result type is
+/// inferred from the function signature.
+///
+/// Panics when the generator's output no longer has the expected shape, so a
+/// generator upgrade cannot silently bring the old path back.
+fn decode_responses_off_thread(generated: String) -> String {
+    const SEND: &str = "        let response = send_request(client_id, request).await;\n";
+    const ERROR_CHECK: &str = concat!(
+        "        if response[\"@type\"] == \"error\" {\n",
+        "            return Err(serde_json::from_value(response).unwrap())\n",
+        "        }\n",
+    );
+    const TYPED_TAIL: &str = "        Ok(serde_json::from_value(response).unwrap())\n";
+    const UNIT_TAIL: &str = "        Ok(())\n";
+
+    let calls = generated.matches(SEND).count();
+    let typed = [SEND, ERROR_CHECK, TYPED_TAIL].concat();
+    let unit = [SEND, ERROR_CHECK, UNIT_TAIL].concat();
+    let typed_calls = generated.matches(&typed).count();
+    let unit_calls = generated.matches(&unit).count();
+    assert!(
+        calls > 0 && calls == typed_calls + unit_calls,
+        "tdlib-rs-gen output changed: {calls} requests, but only {typed_calls} typed and \
+         {unit_calls} unit response tails were recognised"
+    );
+
+    let generated = generated
+        .replace(&typed, "        send_request(client_id, request).await\n")
+        .replace(
+            &unit,
+            "        crate::send_request_unit(client_id, request).await\n",
+        );
+    assert!(
+        !generated.contains("serde_json::from_value(response)"),
+        "tdlib-rs-gen output still decodes a response on the calling thread"
+    );
+    generated
 }

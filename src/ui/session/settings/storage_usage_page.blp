@@ -1,0 +1,62 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsStorageUsagePage : Adw.NavigationPage {
+  title: _("Storage Usage");
+  tag: "storage-usage";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup {
+        description: _("Media stays in the Telegram cloud and can be downloaded again after it was removed from this device. Keep Media removes what was not opened for the chosen time.");
+
+        Adw.ActionRow total_row {
+          title: _("Used by Cached Media");
+
+          [suffix]
+          Label total_label {
+            styles ["dim-label"]
+
+            label: _("Calculating…");
+          }
+        }
+
+        // No subtitle: on a phone it takes the width of the value, which is
+        // then cut ("Fo…"). What the row does is said in the group below.
+        Adw.ComboRow keep_media_row {
+          title: _("Keep Media");
+
+          model: StringList {
+            strings [
+              _("3 days"),
+              _("1 week"),
+              _("1 month"),
+              _("Forever"),
+            ]
+          };
+        }
+      }
+
+      Adw.PreferencesGroup types_group {
+        title: _("Clear by Type");
+      }
+
+      Adw.PreferencesGroup {
+        Adw.ButtonRow clear_row {
+          styles ["destructive-action"]
+
+          title: _("Clear Selected");
+          sensitive: false;
+        }
+      }
+
+      Adw.PreferencesGroup chats_group {
+        title: _("By Chat");
+        visible: false;
+      }
+    };
+  };
+}

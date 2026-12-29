@@ -4,8 +4,67 @@ using Adw 1;
 menu primary_menu {
   section {
     item {
+      custom: "theme";
+    }
+  }
+
+  section {
+    item {
+      label: _("New _Group");
+      action: "session.new-group";
+    }
+
+    item {
+      label: _("New C_hannel");
+      action: "session.new-channel";
+    }
+
+    item {
+      label: _("New _Secret Chat");
+      action: "session.new-secret-chat";
+    }
+
+    item {
+      label: _("New S_tory");
+      action: "session.post-story";
+    }
+  }
+
+  section {
+    item {
       label: _("_Contacts");
       action: "session.show-contacts";
+    }
+
+    item {
+      label: _("Ca_lls");
+      action: "session.show-calls";
+    }
+
+    item {
+      label: _("Saved _Messages");
+      action: "session.show-saved-messages";
+    }
+
+    item {
+      label: _("My Sto_ries");
+      action: "session.show-story-archive";
+    }
+
+    item {
+      label: _("_Edit Profile");
+      action: "session.edit-profile";
+    }
+  }
+
+  // Filled in code (`Sidebar::fill_premium_section`): the Stars entry shows
+  // the current balance.
+  section premium_section {}
+
+  section {
+    item {
+      label: _("Open Link from Clip_board");
+      action: "app.paste-link";
     }
   }
 
@@ -23,6 +82,13 @@ menu primary_menu {
     item {
       label: _("_About Paper Plane");
       action: "app.about";
+    }
+  }
+
+  section {
+    item {
+      label: _("_Quit");
+      action: "app.quit";
     }
   }
 }
@@ -66,81 +132,113 @@ template $PaplSidebar: Widget {
               ]
             }
 
-            title-widget: Stack title_stack {
+            // The connection state replaces the title while TDLib is not
+            // connected ("Waiting for network…", "Connecting…", "Updating…").
+            title-widget: Stack header_title_stack {
               hhomogeneous: false;
+              transition-type: crossfade;
 
               StackPage {
-                name: "chats-label";
+                name: "connection";
 
-                child: Label {
-                  label: _("Chats");
+                child: Box {
+                  halign: center;
+                  spacing: 6;
 
-                  styles [
-                    "title",
-                  ]
+                  Adw.Spinner {
+                    valign: center;
+                  }
+
+                  Label connection_label {
+                    ellipsize: end;
+
+                    styles [
+                      "title",
+                    ]
+                  }
                 };
               }
 
               StackPage {
-                name: "archive-button";
+                name: "title";
 
-                child: Button {
-                  action-name: "sidebar.show-archived-chats";
+                child: Stack title_stack {
+                  hhomogeneous: false;
 
-                  Box {
-                    orientation: vertical;
-                    valign: center;
+                  StackPage {
+                    name: "chats-label";
 
-                    Box {
-                      halign: center;
-                      valign: center;
-                      spacing: 3;
+                    child: Label {
+                      label: _("Chats");
 
-                      Label {
-                        label: _("Chats");
-                        ellipsize: end;
-                      }
-                    }
-
-                    Box {
-                      halign: center;
-                      valign: center;
-                      spacing: 3;
-
-                      Label {
-                        label: _("Archive");
-                        ellipsize: end;
-
-                        styles [
-                          "caption",
-                          "dim-label",
-                        ]
-                      }
-
-                      Label archive_unread_label {
-                        label: "6";
-                        valign: center;
-
-                        styles [
-                          "unread-label",
-                        ]
-                      }
-
-                      Image {
-                        icon-name: "arrow1-right-symbolic";
-                        margin-start: 3;
-
-                        styles [
-                          "dim-label",
-                        ]
-                      }
-                    }
+                      styles [
+                        "title",
+                      ]
+                    };
                   }
 
-                  styles [
-                    "flat",
-                    "two-line-window-title",
-                  ]
+                  StackPage {
+                    name: "archive-button";
+
+                    child: Button {
+                      action-name: "sidebar.show-archived-chats";
+
+                      Box {
+                        orientation: vertical;
+                        valign: center;
+
+                        Box {
+                          halign: center;
+                          valign: center;
+                          spacing: 3;
+
+                          Label {
+                            label: _("Chats");
+                            ellipsize: end;
+                          }
+                        }
+
+                        Box {
+                          halign: center;
+                          valign: center;
+                          spacing: 3;
+
+                          Label {
+                            label: _("Archive");
+                            ellipsize: end;
+
+                            styles [
+                              "caption",
+                              "dim-label",
+                            ]
+                          }
+
+                          Label archive_unread_label {
+                            label: "6";
+                            valign: center;
+
+                            styles [
+                              "unread-label",
+                            ]
+                          }
+
+                          Image {
+                            icon-name: "arrow1-right-symbolic";
+                            margin-start: 3;
+
+                            styles [
+                              "dim-label",
+                            ]
+                          }
+                        }
+                      }
+
+                      styles [
+                        "flat",
+                        "two-line-window-title",
+                      ]
+                    };
+                  }
                 };
               }
             };
@@ -148,7 +246,58 @@ template $PaplSidebar: Widget {
             [end]
             MenuButton {
               icon-name: "open-menu-symbolic";
-              menu-model: primary_menu;
+
+              popover: PopoverMenu {
+                menu-model: primary_menu;
+
+                // System / light / dark, bound to the `color-scheme` setting through
+                // the `theme.color-scheme` action (see Sidebar::constructed).
+                [theme]
+                Box {
+                  css-name: "themeselector";
+                  halign: center;
+                  spacing: 18;
+
+                  CheckButton {
+                    styles ["theme-selector", "follow"]
+
+                    focus-on-click: false;
+                    action-name: "theme.color-scheme";
+                    action-target: "'default'";
+                    tooltip-text: _("Follow System");
+
+                    accessibility {
+                      label: _("Follow System");
+                    }
+                  }
+
+                  CheckButton {
+                    styles ["theme-selector", "light"]
+
+                    focus-on-click: false;
+                    action-name: "theme.color-scheme";
+                    action-target: "'light'";
+                    tooltip-text: _("Light");
+
+                    accessibility {
+                      label: _("Light");
+                    }
+                  }
+
+                  CheckButton {
+                    styles ["theme-selector", "dark"]
+
+                    focus-on-click: false;
+                    action-name: "theme.color-scheme";
+                    action-target: "'dark'";
+                    tooltip-text: _("Dark");
+
+                    accessibility {
+                      label: _("Dark");
+                    }
+                  }
+                }
+              };
             }
 
             [start]
@@ -168,6 +317,13 @@ template $PaplSidebar: Widget {
           $PaplSnow snow {
             sensitive: false;
           }
+        }
+
+        // Stories strip (ui/session/stories/strip.rs); hides itself when empty.
+        [top]
+        $PaplStoriesStrip {
+          session: bind template.session;
+          compact: bind template.compact;
         }
 
         [top]

@@ -795,7 +795,6 @@ dependencies = [
 [[package]]
 name = "gtk-rlottie"
 version = "0.11.0"
-source = "git+https://github.com/Yach0/gtk-rlottie-rs.git?tag=v0.11.0#2f1c30b2ae862498ff35e86f8ae630e82e56f4a2"
 dependencies = [
  "async-channel",
  "flate2",

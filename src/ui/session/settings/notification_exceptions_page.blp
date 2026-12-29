@@ -1,0 +1,34 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsNotificationExceptionsPage : Adw.NavigationPage {
+  title: _("Exceptions");
+  tag: "notification-exceptions";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup exceptions_group {
+        description: _("Chats whose notification settings differ from the default for this kind of chat.");
+
+        Adw.ActionRow placeholder_row {
+          title: _("Loading…");
+        }
+      }
+
+      Adw.PreferencesGroup {
+        // An empty group still draws its (empty) card: hide it with its row.
+        visible: bind remove_all_row.visible;
+
+        Adw.ButtonRow remove_all_row {
+          styles ["destructive-action"]
+
+          title: _("Remove All Exceptions");
+          visible: false;
+        }
+      }
+    };
+  };
+}

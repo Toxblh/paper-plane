@@ -30,6 +30,10 @@ mod imp {
         /// True for forum supergroups (topic-based chats).
         #[property(get)]
         pub(super) is_forum: Cell<bool>,
+        /// Full info, cached once requested and kept current by
+        /// `updateSupergroupFullInfo`.
+        #[property(get)]
+        pub(super) full_info: RefCell<Option<model::BoxedSupergroupFullInfo>>,
     }
 
     #[glib::object_subclass]
@@ -94,6 +98,17 @@ impl Supergroup {
             .property("id", id)
             .property("is-channel", is_channel)
             .build()
+    }
+
+    /// Caches the full info delivered by `getSupergroupFullInfo` or
+    /// `updateSupergroupFullInfo`.
+    pub(crate) fn set_full_info(&self, full_info: tdlib::types::SupergroupFullInfo) {
+        let full_info = Some(model::BoxedSupergroupFullInfo(full_info));
+        if *self.imp().full_info.borrow() == full_info {
+            return;
+        }
+        self.imp().full_info.replace(full_info);
+        self.notify_full_info();
     }
 
     fn set_username(&self, username: String) {

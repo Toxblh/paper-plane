@@ -1,22 +1,20 @@
 using Gtk 4.0;
 using Adw 1;
 
-template $PaplSendMediaWindow : Adw.Window {
-  default-width: 500;
-  default-height: 500;
-  modal: true;
-  title: _("Send Image");
+// A dialog, not a window: on a phone it is a bottom sheet that fits the
+// screen and has a close button; a separate toplevel could be neither (no
+// window buttons under Phosh, and it could not get narrower than its options).
+template $PaplSendMediaDialog : Adw.Dialog {
+  content-width: 500;
+  content-height: 560;
+  title: _("Send Files");
 
-  EventControllerKey {
-    key-pressed => $on_key_pressed() swapped;
-  }
-
-  content: Adw.ToastOverlay toast_overlay {
+  child: Adw.ToastOverlay toast_overlay {
 
      Adw.ToolbarView {
 
       [top]
-      HeaderBar {}
+      Adw.HeaderBar {}
 
       Overlay {
         // Single file: one big preview. Several files: the same album grid
@@ -30,12 +28,19 @@ template $PaplSendMediaWindow : Adw.Window {
             visible: false;
           }
 
-          Grid preview_grid {
-            halign: center;
-            valign: center;
-            row-spacing: 2;
-            column-spacing: 2;
+          // An album of ten is five rows of 140: taller than a phone.
+          ScrolledWindow preview_scroller {
+            vexpand: true;
             visible: false;
+            hscrollbar-policy: never;
+            propagate-natural-height: true;
+
+            Grid preview_grid {
+              halign: center;
+              valign: center;
+              row-spacing: 2;
+              column-spacing: 2;
+            }
           }
         }
 
@@ -51,6 +56,40 @@ template $PaplSendMediaWindow : Adw.Window {
         }
       }
 
+      // The options wrap onto more lines when the sheet is narrower than the
+      // three of them in a row (448 px in English).
+      [bottom]
+      Adw.Clamp {
+
+        Adw.WrapBox {
+          styles ["send-media-options"]
+
+          align: 0.5;
+          child-spacing: 12;
+          line-spacing: 2;
+          margin-start: 6;
+          margin-end: 6;
+          margin-top: 6;
+
+          CheckButton compress_check {
+            label: _("Co_mpress");
+            use-underline: true;
+            tooltip-text: _("Send photos and videos as media; otherwise as files");
+            active: true;
+          }
+
+          CheckButton caption_above_check {
+            label: _("Caption _Above");
+            use-underline: true;
+          }
+
+          CheckButton spoiler_check {
+            label: _("Hide with _Spoiler");
+            use-underline: true;
+          }
+        }
+      }
+
       [bottom]
       Adw.Clamp {
 
@@ -62,7 +101,17 @@ template $PaplSendMediaWindow : Adw.Window {
             placeholder-text: _("Caption");
           }
 
-          Adw.SplitButton {
+          // Characters left before `message_caption_length_max`; shown near
+          // the limit, negative (and red) over it.
+          Label caption_counter_label {
+            visible: false;
+            valign: end;
+            margin-bottom: 9;
+
+            styles ["caption", "numeric", "dim-label"]
+          }
+
+          Adw.SplitButton send_button {
             styles ["small-pill", "suggested-action"]
 
             action-name: "send-media-window.send-message";
@@ -80,5 +129,15 @@ menu more_options_menu {
   item {
     label: _("Send as _File");
     action: "send-media-window.send-as-file";
+  }
+
+  item {
+    label: _("Send Without _Sound");
+    action: "send-media-window.send-silently";
+  }
+
+  item {
+    label: _("S_chedule…");
+    action: "send-media-window.send-scheduled";
   }
 }

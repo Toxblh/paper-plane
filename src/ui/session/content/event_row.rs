@@ -20,6 +20,9 @@ mod imp {
         pub(super) thumbnail: TemplateChild<gtk::Picture>,
         /// Whose profile a tapped sender-name link opens (0 = no link).
         pub(super) link_user_id: std::cell::Cell<i64>,
+        /// What a click on the line itself activates (a payment's receipt,
+        /// a giveaway's details): action name and target.
+        pub(super) action: std::cell::RefCell<Option<(&'static str, glib::Variant)>>,
     }
 
     #[glib::object_subclass]
@@ -53,6 +56,27 @@ mod imp {
                 }
                 glib::Propagation::Stop
             });
+
+            let click = gtk::GestureClick::builder().button(1).build();
+            let weak = self.obj().downgrade();
+            click.connect_released(move |gesture, _, _, _| {
+                let Some(row) = weak.upgrade() else {
+                    return;
+                };
+                let imp = row.imp();
+                // A click on the sender's name opens their profile instead.
+                if imp.label.current_uri().is_some() {
+                    return;
+                }
+                let Some((name, target)) = imp.action.borrow().clone() else {
+                    return;
+                };
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                if let Err(e) = row.activate_action(name, Some(&target)) {
+                    log::warn!("Failed to activate {name}: {e}");
+                }
+            });
+            self.obj().add_controller(click);
         }
 
         fn properties() -> &'static [glib::ParamSpec] {
@@ -107,6 +131,19 @@ impl EventRow {
     pub(crate) fn set_label(&self, label: &str) {
         self.imp().link_user_id.set(0);
         self.imp().label.set_label(label);
+    }
+
+    /// Makes the whole line clickable: a click activates `action` (name and
+    /// target). `None` makes it plain again.
+    pub(crate) fn set_action(&self, action: Option<(&'static str, glib::Variant)>) {
+        if action.is_some() {
+            self.set_cursor_from_name(Some("pointer"));
+            self.add_css_class("activatable");
+        } else {
+            self.set_cursor_from_name(None);
+            self.remove_css_class("activatable");
+        }
+        self.imp().action.replace(action);
     }
 
     /// Renders `text` with the sender's display name as a link that opens

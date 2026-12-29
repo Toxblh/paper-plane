@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use glib::Properties;
 use gtk::glib;
@@ -30,6 +31,10 @@ mod imp {
         /// built for it plays its emoji animation once. Consumed (cleared) on first
         /// read by the chip. Not a GObject property — purely a one-shot render hint.
         pub(super) should_animate: Cell<bool>,
+        /// The most recent reactors (`messageReaction.recent_sender_ids`), newest
+        /// first. Only filled by TDLib where the chat exposes who reacted (private
+        /// chats and small groups); the chip shows their avatars instead of a count.
+        pub(super) recent_senders: RefCell<Vec<tdlib::enums::MessageSender>>,
     }
 
     #[glib::object_subclass]
@@ -65,6 +70,9 @@ impl From<&tdlib::types::MessageReaction> for MessageReaction {
         obj.imp()
             .reaction_type
             .replace(Some(model::BoxedReactionType(reaction.r#type.clone())));
+        obj.imp()
+            .recent_senders
+            .replace(reaction.recent_sender_ids.clone());
         obj
     }
 }
@@ -97,6 +105,15 @@ impl MessageReaction {
         self.imp().should_animate.replace(false)
     }
 
+    /// The recent reactors to draw as avatars on the chip, capped to
+    /// [`MAX_CHIP_AVATARS`]. Empty when the chip should show its count instead
+    /// (see [`chip_avatar_count`]).
+    pub(crate) fn chip_senders(&self) -> Vec<tdlib::enums::MessageSender> {
+        let senders = self.imp().recent_senders.borrow();
+        let shown = chip_avatar_count(self.total_count(), senders.len());
+        senders.iter().take(shown).cloned().collect()
+    }
+
     pub(crate) fn reaction_type_(&self) -> tdlib::enums::ReactionType {
         self.imp()
             .reaction_type
@@ -117,15 +134,107 @@ pub(crate) fn reaction_type_key(reaction_type: &tdlib::enums::ReactionType) -> S
     }
 }
 
-/// Returns the label to display for a reaction chip. Standard emoji reactions
-/// carry the emoji directly; paid reactions show a star; custom-emoji reactions
-/// fall back to a neutral glyph until the sticker is resolved.
+/// At most this many reactor avatars are drawn on a chip.
+const MAX_CHIP_AVATARS: usize = 3;
+
+/// How many reactor avatars a chip shows in place of its count. The official
+/// clients draw avatars only while every reactor fits (up to three) and the
+/// server sent them all; otherwise the chip falls back to the number.
+fn chip_avatar_count(total_count: i32, recent_senders: usize) -> usize {
+    if total_count <= 0 || total_count as usize > MAX_CHIP_AVATARS {
+        return 0;
+    }
+    if recent_senders < total_count as usize {
+        return 0;
+    }
+    total_count as usize
+}
+
+thread_local! {
+    /// Custom-emoji stickers already resolved through `getCustomEmojiStickers`,
+    /// keyed by `(client id, custom emoji id)`. Reaction custom emoji are a small
+    /// and heavily repeated set, so each id costs one round-trip per run.
+    static CUSTOM_EMOJI_STICKERS: RefCell<HashMap<(i32, i64), tdlib::types::Sticker>> =
+        RefCell::new(HashMap::new());
+}
+
+/// The already-resolved sticker of a custom emoji, if any.
+fn cached_custom_emoji_sticker(
+    client_id: i32,
+    custom_emoji_id: i64,
+) -> Option<tdlib::types::Sticker> {
+    CUSTOM_EMOJI_STICKERS.with(|cache| cache.borrow().get(&(client_id, custom_emoji_id)).cloned())
+}
+
+/// Resolves a custom emoji id to its sticker (`getCustomEmojiStickers`), using
+/// and filling the per-client cache.
+pub(crate) async fn resolve_custom_emoji_sticker(
+    client_id: i32,
+    custom_emoji_id: i64,
+) -> Option<tdlib::types::Sticker> {
+    if let Some(sticker) = cached_custom_emoji_sticker(client_id, custom_emoji_id) {
+        return Some(sticker);
+    }
+    match tdlib::functions::get_custom_emoji_stickers(vec![custom_emoji_id], client_id).await {
+        Ok(tdlib::enums::Stickers::Stickers(result)) => {
+            let sticker = result.stickers.into_iter().next()?;
+            CUSTOM_EMOJI_STICKERS.with(|cache| {
+                cache
+                    .borrow_mut()
+                    .insert((client_id, custom_emoji_id), sticker.clone())
+            });
+            Some(sticker)
+        }
+        Err(e) => {
+            log::debug!(
+                "Failed to resolve custom emoji {custom_emoji_id}: {}",
+                e.message
+            );
+            None
+        }
+    }
+}
+
+/// Returns the textual label of a reaction: the emoji itself for standard
+/// reactions, a star for paid ones. A custom emoji is drawn as a sticker by the
+/// chip (see [`resolve_custom_emoji_sticker`]); its label is only the textual
+/// fallback (accessibility, tooltips) and is a neutral glyph because the
+/// sticker's own emoji is not known before it is resolved.
 fn reaction_label(reaction_type: &tdlib::enums::ReactionType) -> String {
     match reaction_type {
         tdlib::enums::ReactionType::Emoji(data) => data.emoji.clone(),
         tdlib::enums::ReactionType::Paid => "⭐".to_string(),
-        // TODO: resolve custom_emoji_id -> Sticker via getCustomEmojiStickers
-        // and render it animated in the chip.
         tdlib::enums::ReactionType::CustomEmoji(_) => "🙂".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avatars_only_when_every_reactor_fits() {
+        assert_eq!(chip_avatar_count(1, 1), 1);
+        assert_eq!(chip_avatar_count(3, 3), 3);
+        // More reactors than avatars: show the number.
+        assert_eq!(chip_avatar_count(4, 3), 0);
+        // The server did not send every reactor (channels, big groups).
+        assert_eq!(chip_avatar_count(2, 0), 0);
+        assert_eq!(chip_avatar_count(2, 1), 0);
+        assert_eq!(chip_avatar_count(0, 0), 0);
+    }
+
+    #[test]
+    fn reaction_keys_are_distinct_per_kind() {
+        let emoji = tdlib::enums::ReactionType::Emoji(tdlib::types::ReactionTypeEmoji {
+            emoji: "👍".into(),
+        });
+        let custom =
+            tdlib::enums::ReactionType::CustomEmoji(tdlib::types::ReactionTypeCustomEmoji {
+                custom_emoji_id: 42,
+            });
+        assert_eq!(reaction_type_key(&emoji), "e:👍");
+        assert_eq!(reaction_type_key(&custom), "c:42");
+        assert_eq!(reaction_type_key(&tdlib::enums::ReactionType::Paid), "paid");
     }
 }

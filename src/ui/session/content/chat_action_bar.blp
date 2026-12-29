@@ -4,9 +4,13 @@ using Adw 1;
 template $PaplChatActionBar  {
   layout-manager: BoxLayout {};
 
+  styles ["chat-composer"]
+
   Revealer top_bar_revealer {
     child: Box {
-      styles ["toolbar"]
+      styles ["composer-context"]
+
+      spacing: 6;
 
       Image top_bar_image {
         styles ["accent"]
@@ -48,7 +52,65 @@ template $PaplChatActionBar  {
         styles ["circular"]
 
         action-name: "chat-action-bar.cancel-action";
-        icon-name: "big-x";
+        icon-name: "big-x-symbolic";
+      }
+    };
+  }
+
+  Revealer link_preview_revealer {
+    child: Box {
+      styles ["composer-context"]
+
+      spacing: 6;
+
+      Image {
+        styles ["accent"]
+
+        icon-name: "chain-link-symbolic";
+        width-request: 34;
+      }
+
+      Separator {
+        styles ["opaque-accent"]
+
+        width-request: 2;
+        margin-end: 1;
+      }
+
+      Box {
+        orientation: vertical;
+        hexpand: true;
+        valign: center;
+
+        Inscription link_preview_title_label {
+          styles [
+            "heading",
+            "small-body",
+            "accent"
+          ]
+
+          text-overflow: ellipsize_end;
+        }
+
+        Inscription link_preview_description_label {
+          text-overflow: ellipsize_end;
+        }
+      }
+
+      MenuButton {
+        styles ["circular", "flat"]
+
+        icon-name: "view-more-symbolic";
+        tooltip-text: _("Link Preview Options");
+        menu-model: link_preview_menu;
+      }
+
+      Button {
+        styles ["circular"]
+
+        action-name: "chat-action-bar.dismiss-link-preview";
+        icon-name: "big-x-symbolic";
+        tooltip-text: _("Remove Link Preview");
       }
     };
   }
@@ -57,44 +119,183 @@ template $PaplChatActionBar  {
     StackPage {
         name: "entry";
         child: Box {
-          styles ["toolbar"]
+          orientation: vertical;
 
-          Button select_file_button {
-            styles ["circular"]
+          // Stickers for the single emoji in the entry (`getStickers`).
+          Revealer sticker_suggestions_revealer {
+            reveal-child: false;
 
-            valign: end;
-            action-name: "chat-action-bar.select-file";
-            icon-name: "mail-attachment-symbolic";
+            child: ScrolledWindow sticker_suggestions_scroller {
+              styles ["sticker-suggestions"]
+
+              vscrollbar-policy: never;
+              hscrollbar-policy: external;
+              height-request: 72;
+            };
           }
 
-          Button menu_button {
-            styles ["circular"]
+          Box {
+            styles ["composer-row"]
 
-            valign: end;
-            action-name: "chat-action-bar.bot-menu";
-            icon-name: "open-menu-symbolic";
-            tooltip-text: _("Bot Menu");
-            visible: false;
+            // Who the message is sent as, when the chat offers a choice.
+            Button send_as_button {
+              styles ["circular", "flat", "send-as-button"]
+
+              valign: end;
+              visible: false;
+              action-name: "chat-action-bar.send-as";
+              tooltip-text: _("Send Message As…");
+
+              child: $PaplAvatar send_as_avatar {
+                size: 28;
+              };
+            }
+
+            Stack input_stack {
+              hexpand: true;
+              hhomogeneous: true;
+              vhomogeneous: false;
+              transition-type: crossfade;
+
+              StackPage {
+                name: "text";
+                child: Box {
+                  spacing: 8;
+
+                  Button select_file_button {
+                    styles ["circular", "composer-chip"]
+
+                    valign: end;
+                    action-name: "chat-action-bar.attach-menu";
+                    icon-name: "mail-attachment-symbolic";
+                    tooltip-text: _("Attach");
+                  }
+
+                  Button menu_button {
+                    styles ["circular", "composer-chip"]
+
+                    valign: end;
+                    action-name: "chat-action-bar.bot-menu";
+                    icon-name: "open-menu-symbolic";
+                    tooltip-text: _("Bot Menu");
+                    visible: false;
+                  }
+
+                  Button scheduled_button {
+                    styles ["circular", "composer-chip"]
+
+                    valign: end;
+                    action-name: "chat-action-bar.show-scheduled";
+                    icon-name: "alarm-symbolic";
+                    tooltip-text: _("Scheduled Messages");
+                    visible: false;
+                  }
+
+                  $PaplMessageEntry message_entry {
+                    placeholder-text: _("Message");
+                    hexpand: true;
+                    chat: bind template.chat;
+                  }
+
+                  ToggleButton keyboard_button {
+                    styles ["circular", "composer-chip"]
+
+                    valign: end;
+                    icon-name: "input-keyboard-symbolic";
+                    tooltip-text: _("Bot Keyboard");
+                    visible: false;
+                  }
+                };
+              }
+
+              StackPage {
+                name: "recording";
+                child: Box {
+                  spacing: 8;
+
+                  Button {
+                    styles ["circular", "composer-chip"]
+
+                    valign: end;
+                    action-name: "chat-action-bar.cancel-recording";
+                    icon-name: "user-trash-symbolic";
+                    tooltip-text: _("Discard Recording");
+                  }
+
+                  Box {
+                    styles ["composer-recording"]
+
+                    hexpand: true;
+                    spacing: 8;
+
+                    Image {
+                      styles ["error"]
+
+                      icon-name: "media-record-symbolic";
+                    }
+
+                    Label recording_time_label {
+                      styles ["numeric"]
+
+                      label: "0:00,0";
+                    }
+
+                    LevelBar recording_level {
+                      hexpand: true;
+                      valign: center;
+                      min-value: 0;
+                      max-value: 1;
+                    }
+
+                    Label recording_hint_label {
+                      styles ["dim-label", "caption"]
+
+                      ellipsize: end;
+                    }
+                  }
+                };
+              }
+            }
+
+            Button record_button {
+              styles ["circular", "suggested-action", "composer-chip"]
+
+              valign: end;
+              icon-name: "audio-input-microphone-symbolic";
+              tooltip-text: _("Record Voice Message");
+              visible: false;
+            }
+
+            Button send_message_button {
+              styles ["circular", "suggested-action", "composer-chip"]
+
+              valign: end;
+              action-name: "chat-action-bar.send-message";
+              icon-name: "go-up-symbolic";
+            }
           }
 
-          $PaplMessageEntry message_entry {
-            placeholder-text: _("Message");
-            hexpand: true;
-            chat: bind template.chat;
-          }
+          Revealer bot_keyboard_revealer {
+            child: ScrolledWindow {
+              styles ["composer-keyboard"]
 
-          Button send_message_button {
-            styles ["circular", "suggested-action"]
+              hscrollbar-policy: never;
+              propagate-natural-height: true;
+              max-content-height: 220;
 
-            valign: end;
-            action-name: "chat-action-bar.send-message";
-            icon-name: "go-up-symbolic";
+              child: Box bot_keyboard_box {
+                orientation: vertical;
+                spacing: 6;
+              };
+            };
           }
         };
     }
     StackPage {
       name: "restricted";
       child: Label restriction_label {
+        styles ["composer-notice"]
+
         wrap: true;
         wrap-mode: word_char;
         justify: center;
@@ -103,6 +304,8 @@ template $PaplChatActionBar  {
     StackPage {
       name: "topic-closed";
       child: Label {
+        styles ["composer-notice"]
+
         wrap: true;
         wrap-mode: word_char;
         justify: center;
@@ -172,5 +375,84 @@ template $PaplChatActionBar  {
         };
       };
     }
+  }
+}
+
+menu link_preview_menu {
+  section {
+    item {
+      label: _("Show _Above Text");
+      action: "chat-action-bar.link-preview-above";
+    }
+  }
+
+  section {
+    item {
+      label: _("_Automatic Media Size");
+      action: "chat-action-bar.link-preview-media";
+      target: "auto";
+    }
+
+    item {
+      label: _("_Small Media");
+      action: "chat-action-bar.link-preview-media";
+      target: "small";
+    }
+
+    item {
+      label: _("_Large Media");
+      action: "chat-action-bar.link-preview-media";
+      target: "large";
+    }
+  }
+}
+
+menu attach_menu {
+  item {
+    label: _("_Photo or Video");
+    action: "chat-action-bar.attach-media";
+  }
+
+  item {
+    label: _("_File");
+    action: "chat-action-bar.attach-file";
+  }
+
+  item {
+    label: _("P_oll");
+    action: "chat-action-bar.create-poll";
+  }
+
+  item {
+    label: _("_Location");
+    action: "chat-action-bar.send-location";
+  }
+
+  item {
+    label: _("_Contact");
+    action: "chat-action-bar.send-contact";
+  }
+
+  item {
+    label: _("C_hecklist");
+    action: "chat-action-bar.create-checklist";
+  }
+}
+
+menu send_options_menu {
+  item {
+    label: _("Send _Without Sound");
+    action: "chat-action-bar.send-silently";
+  }
+
+  item {
+    label: _("_Schedule Message");
+    action: "chat-action-bar.send-scheduled";
+  }
+
+  item {
+    label: _("Send When _Online");
+    action: "chat-action-bar.send-when-online";
+    hidden-when: "action-disabled";
   }
 }

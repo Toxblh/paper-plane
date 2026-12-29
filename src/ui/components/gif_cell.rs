@@ -124,6 +124,14 @@ mod imp {
                 move |_| obj.stop_playback()
             ));
             obj.add_controller(motion);
+
+            // A window nobody looks at any more (covered, locked screen)
+            // gets no leave event: stop the hovered GIF from here.
+            ui::activity::bind_animate(&*obj, |obj, animate| {
+                if !animate {
+                    obj.stop_playback();
+                }
+            });
         }
 
         fn dispose(&self) {
@@ -279,7 +287,7 @@ impl GifCell {
     /// Begin muted looped playback of the hovered cell's full animation.
     fn start_playback(&self) {
         let imp = self.imp();
-        if !self.is_mapped() {
+        if !ui::activity::should_animate(self) {
             return;
         }
         imp.wants_play.set(true);

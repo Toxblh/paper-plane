@@ -1,41 +1,71 @@
 using Gtk 4.0;
+using Adw 1;
 
 template $PaplMessageVoiceNote: $PaplMessageBase {
   layout-manager: BinLayout {};
 
   $PaplMessageBubble message_bubble {
     prefix: Box {
-      spacing: 8;
+      orientation: vertical;
+      spacing: 6;
 
-      styles [
-        "voice-note",
-      ]
-
-      Button play_button {
-        valign: center;
-        icon-name: "media-playback-start-symbolic";
+      Box voice_note_row {
+        spacing: 8;
 
         styles [
-          "circular",
+          "voice-note",
         ]
+
+        Button play_button {
+          valign: center;
+          icon-name: "media-playback-start-symbolic";
+          tooltip-text: _("Play");
+
+          styles [
+            "circular",
+          ]
+        }
+
+        Box {
+          orientation: vertical;
+          valign: center;
+          hexpand: true;
+          spacing: 2;
+
+          DrawingArea waveform {
+            hexpand: true;
+            content-height: 24;
+            width-request: 140;
+          }
+
+          Box {
+            spacing: 4;
+
+            Label duration_label {
+              xalign: 0;
+
+              styles [
+                "numeric",
+                "caption",
+              ]
+            }
+
+            Box unlistened_dot {
+              visible: false;
+              valign: center;
+              width-request: 6;
+              height-request: 6;
+
+              styles [
+                "voice-unlistened-dot",
+              ]
+            }
+          }
+        }
       }
 
-      DrawingArea waveform {
-        valign: center;
-        hexpand: true;
-        content-height: 24;
-        width-request: 120;
-      }
-
-      Label duration_label {
-        valign: center;
-        xalign: 0;
-
-        styles [
-          "numeric",
-          "caption",
-        ]
-      }
+      // The recognised speech (`recognizeSpeech`), filled from code.
+      Adw.Bin transcript_slot {}
     };
   }
 }

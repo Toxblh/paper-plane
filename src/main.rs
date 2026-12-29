@@ -2,6 +2,7 @@
 
 mod application;
 mod automation;
+mod demo;
 mod ui;
 #[rustfmt::skip]
 #[allow(clippy::all)]
@@ -33,6 +34,11 @@ pub(crate) static APPLICATION_OPTS: OnceLock<ApplicationOptions> = OnceLock::new
 pub(crate) static TEMP_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 fn main() -> glib::ExitCode {
+    // Before any client exists: the mock replaces TDLib for the whole process.
+    if demo::is_enabled() {
+        demo::install();
+    }
+
     let app = setup_cli(Application::default());
 
     // Command line handling
@@ -149,7 +155,15 @@ pub(crate) struct ApplicationOptions {
 impl Default for ApplicationOptions {
     fn default() -> Self {
         Self {
-            data_dir: glib::user_data_dir().join("paper-plane"),
+            // A development build must never open the database of an installed
+            // release client: TDLib locks the directory (the second client then
+            // cannot even show the login form) and a newer TDLib would migrate
+            // the other client's database.
+            data_dir: glib::user_data_dir().join(if config::PROFILE == "Devel" {
+                "paper-plane-devel"
+            } else {
+                "paper-plane"
+            }),
             test_dc: Default::default(),
             client_id: config::TG_API_ID,
             client_secret: Cow::Borrowed(config::TG_API_HASH),

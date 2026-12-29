@@ -2,7 +2,23 @@
   filter: opacity(0.4);
 }
 
-/* The bubble outline (including its high-contrast border) is drawn in code. */
+/* Cards, the composer input and its chips get a visible outline instead of
+   relying on their soft shadows. */
+messagebubble,
+.low-gfx messagebubble,
+.pinned-messages-panel,
+.chat-composer .message-entry > overlay > entry,
+.scrolled-up .chat-composer .message-entry > overlay > entry,
+.chat-composer button.composer-chip,
+.chat-composer button.small-pill,
+.chat-composer .composer-context,
+.chat-composer .composer-notice {
+  box-shadow: 0 0 0 1px @borders;
+}
+
+.event-row.day-divider {
+  color: alpha(@window_fg_color, 0.9);
+}
 
 messagesticker > overlay > messageindicators {
   box-shadow: 0 0 0 1px @borders;

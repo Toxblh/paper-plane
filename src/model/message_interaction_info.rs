@@ -29,6 +29,10 @@ mod imp {
         /// Rust-side only, not a GObject property.
         pub(super) recent_repliers: RefCell<Vec<tdlib::enums::MessageSender>>,
         pub(super) reactions: OnceCell<gio::ListStore>,
+        /// Whether the reactions are tags (`messageReactions.are_tags`, true
+        /// in Saved Messages) and shown without counters.
+        #[property(get)]
+        pub(super) are_tags: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -188,10 +192,20 @@ impl MessageInteractionInfo {
             })
             .unwrap_or_default();
 
+        // Set before the splice below: the chips are rebuilt by it and read
+        // the flag.
+        let are_tags = interaction_info
+            .and_then(|info| info.reactions.as_ref())
+            .is_some_and(|reactions| reactions.are_tags);
+        let tags_changed = self.imp().are_tags.replace(are_tags) != are_tags;
+        if tags_changed {
+            self.notify_are_tags();
+        }
+
         // Skip the splice when nothing changed, so an optimistic (still-animating)
         // chip survives an identical server confirmation instead of being rebuilt
         // static mid-animation. Also spares a full rebuild on view-count-only updates.
-        if reactions_unchanged(&reactions, &new) {
+        if !tags_changed && reactions_unchanged(&reactions, &new) {
             return;
         }
 
@@ -208,8 +222,9 @@ impl MessageInteractionInfo {
     }
 }
 
-/// Whether the current reaction chips already match `new` by identity, count, and
-/// chosen state — in which case a re-splice would only churn the widgets.
+/// Whether the current reaction chips already match `new` by identity, count,
+/// chosen state and the reactors drawn on the chip — in which case a re-splice
+/// would only churn the widgets.
 fn reactions_unchanged(store: &gio::ListStore, new: &[model::MessageReaction]) -> bool {
     if store.n_items() as usize != new.len() {
         return false;
@@ -223,6 +238,7 @@ fn reactions_unchanged(store: &gio::ListStore, new: &[model::MessageReaction]) -
                     == model::reaction_type_key(&new_reaction.reaction_type_())
                     && current.total_count() == new_reaction.total_count()
                     && current.is_chosen() == new_reaction.is_chosen()
+                    && current.chip_senders() == new_reaction.chip_senders()
             })
     })
 }

@@ -33,6 +33,43 @@ Adw.ShortcutsDialog shortcuts_dialog {
       title: C_("shortcut window", "Search Chats");
       accelerator: "<ctrl><shift>f";
     }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Focus Search");
+      subtitle: C_("shortcut window", "Outside the message field");
+      accelerator: "<ctrl>k";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Previous Chat");
+      accelerator: "<alt>Up";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Next Chat");
+      accelerator: "<alt>Down";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Switch to Folder");
+      accelerator: "<ctrl>1...9";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Mute or Unmute Chat");
+      subtitle: C_("shortcut window", "Outside the message field");
+      accelerator: "<ctrl><shift>m";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Open Link from Clipboard");
+      accelerator: "<ctrl><shift>l";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Close Chat");
+      accelerator: "Escape";
+    }
   }
 
   Adw.ShortcutsSection {
@@ -41,6 +78,64 @@ Adw.ShortcutsDialog shortcuts_dialog {
     Adw.ShortcutsItem {
       title: C_("shortcut window", "Send Photo from Clipboard");
       accelerator: "<ctrl>v";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Edit Last Message");
+      accelerator: "Up";
+    }
+  }
+
+  // Handled by the message entry (`MessageEntry::format_shortcut`). Ctrl+K
+  // and Ctrl+Shift+M are also application accelerators ("Focus Search",
+  // "Mute or Unmute Chat"); the formatting meaning wins while the message
+  // field has the focus (`focused_message_entry` in application.rs).
+  Adw.ShortcutsSection {
+    title: C_("shortcut window", "Text Formatting");
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Bold");
+      accelerator: "<ctrl>b";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Italic");
+      accelerator: "<ctrl>i";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Underline");
+      accelerator: "<ctrl>u";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Strikethrough");
+      accelerator: "<ctrl><shift>x";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Monospace");
+      accelerator: "<ctrl><shift>m";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Spoiler");
+      accelerator: "<ctrl><shift>p";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Quote");
+      accelerator: "<ctrl><shift>period";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Insert Link");
+      accelerator: "<ctrl>k <ctrl><shift>k";
+    }
+
+    Adw.ShortcutsItem {
+      title: C_("shortcut window", "Clear Formatting");
+      accelerator: "<ctrl><shift>n";
     }
   }
 }

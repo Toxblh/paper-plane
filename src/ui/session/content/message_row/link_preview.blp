@@ -1,0 +1,121 @@
+using Gtk 4.0;
+using Gdk 4.0;
+using Adw 1;
+
+template $PaplMessageLinkPreview : Adw.Bin {
+  styles ["link-preview"]
+
+  cursor: Gdk.Cursor {
+    name: "pointer";
+  };
+
+  GestureClick {
+    button: 1;
+
+    released => $on_released() swapped;
+  }
+
+  Box {
+    orientation: vertical;
+    spacing: 4;
+
+    Box {
+      spacing: 8;
+
+      Box {
+        orientation: vertical;
+        spacing: 2;
+        hexpand: true;
+
+        Label site_label {
+          styles ["caption-heading", "link-preview-site"]
+
+          xalign: 0;
+          ellipsize: end;
+        }
+
+        Label title_label {
+          styles ["heading"]
+
+          xalign: 0;
+          wrap: true;
+          wrap-mode: word_char;
+          lines: 2;
+          ellipsize: end;
+        }
+
+        Label description_label {
+          xalign: 0;
+          wrap: true;
+          wrap-mode: word_char;
+          lines: 5;
+          ellipsize: end;
+        }
+      }
+
+      // The sizer fixes the size; the picture is an overlay child, so a
+      // large texture cannot grow the card.
+      Overlay small_overlay {
+        styles ["link-preview-picture"]
+
+        visible: false;
+        valign: start;
+        overflow: hidden;
+
+        Adw.Bin {
+          width-request: 56;
+          height-request: 56;
+        }
+
+        [overlay]
+        Picture small_picture {
+          content-fit: cover;
+          can-shrink: true;
+        }
+      }
+    }
+
+    Overlay large_overlay {
+      styles ["link-preview-picture"]
+
+      visible: false;
+      overflow: hidden;
+
+      Adw.Bin large_sizer {
+        height-request: 120;
+      }
+
+      [overlay]
+      Picture large_picture {
+        content-fit: cover;
+        can-shrink: true;
+      }
+
+      [overlay]
+      Label badge_label {
+        styles ["link-preview-badge"]
+
+        visible: false;
+        halign: start;
+        valign: start;
+        margin-start: 6;
+        margin-top: 6;
+      }
+    }
+
+    Label action_label {
+      styles ["link-preview-action"]
+
+      visible: false;
+      hexpand: true;
+    }
+
+    Button instant_view_button {
+      styles ["inline-keyboard-button"]
+
+      visible: false;
+      label: _("Instant View");
+      clicked => $on_instant_view_clicked() swapped;
+    }
+  }
+}

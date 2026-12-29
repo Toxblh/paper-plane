@@ -1,14 +1,12 @@
-use std::cell::RefCell;
-
 use gettextrs::gettext;
 use glib::clone;
-use glib::closure;
 use gtk::CompositeTemplate;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
 use crate::model;
+use crate::strings;
 use crate::ui;
 use crate::utils;
 
@@ -19,7 +17,8 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/text.ui")]
     #[properties(wrapper_type = super::MessageText)]
     pub(crate) struct MessageText {
-        pub(super) bindings: RefCell<Vec<gtk::ExpressionWatch>>,
+        /// The `notify::content` connection to the bound message.
+        pub(super) handler: super::super::base::MessageHandler,
         #[property(get, set = Self::set_message, explicit_notify)]
         pub(super) message: glib::WeakRef<glib::Object>,
         #[template_child]
@@ -81,43 +80,33 @@ impl ui::MessageBaseExt for MessageText {
             return;
         }
 
-        let mut bindings = imp.bindings.borrow_mut();
-
-        while let Some(binding) = bindings.pop() {
-            binding.unwatch();
-        }
+        imp.handler.disconnect();
 
         if let Some(message) = message.downcast_ref::<model::Message>() {
             imp.message_bubble.update_from_message(message, false);
 
             // Render the content as rich text (blocks, spoilers, custom emoji) rather
-            // than a flat markup string: once now, and again whenever it changes (a
-            // watch, unlike a bind, does not fire at creation).
+            // than a flat markup string: once now, and again whenever it changes
+            // (one plain notify handler, no expression chain per row).
             apply_rich_text(&imp.message_bubble, message);
-            let text_binding = model::Message::this_expression("content").watch(
-                Some(message),
+            let handler = message.connect_notify_local(
+                Some("content"),
                 clone!(
                     #[weak(rename_to = bubble)]
                     imp.message_bubble,
-                    #[weak]
-                    message,
-                    move || apply_rich_text(&bubble, &message)
+                    move |message, _| apply_rich_text(&bubble, message)
                 ),
             );
-            bindings.push(text_binding);
+            imp.handler.set(message, handler);
         } else if let Some(sponsored_message) = message.downcast_ref::<model::SponsoredMessage>() {
             imp.message_bubble
                 .update_from_sponsored_message(sponsored_message);
+            // The bubble may be recycled from a text message with a preview.
+            imp.message_bubble.set_link_preview(None);
 
-            // Set content label expression
-            let text_binding = model::SponsoredMessage::this_expression("content")
-                .chain_closure::<String>(closure!(
-                    |_: model::SponsoredMessage, content: model::BoxedMessageContent| {
-                        format_message_content_text(content.0)
-                    }
-                ))
-                .bind(&*imp.message_bubble, "label", Some(sponsored_message));
-            bindings.push(text_binding);
+            // An advertisement's text does not change once it is shown.
+            imp.message_bubble
+                .set_label(format_message_content_text(sponsored_message.content().0));
         } else {
             unreachable!("Unexpected message type: {:?}", message);
         }
@@ -131,11 +120,33 @@ fn apply_rich_text(bubble: &ui::MessageBubble, message: &model::Message) {
     match message.content().0 {
         tdlib::enums::MessageContent::MessageText(content) => {
             bubble.set_formatted_text(&content.text, message);
+            let session = message.chat_().session_();
+            bubble.set_link_preview(
+                content
+                    .link_preview
+                    .as_ref()
+                    .map(|preview| (preview, &session)),
+            );
         }
         tdlib::enums::MessageContent::MessageRichMessage(content) => {
             bubble.set_rich_blocks(&content.message, message);
+            bubble.set_link_preview(None);
         }
-        _ => bubble.set_label(unsupported_notice()),
+        tdlib::enums::MessageContent::MessageUnsupported => {
+            bubble.set_label(unsupported_notice());
+            bubble.set_link_preview(None);
+        }
+        // Everything else with a text bubble is routed here on purpose by
+        // `Row::update_content` (which is exhaustive): service content shown as
+        // a bubble (a thread anchor) reads as its service line, never as
+        // "not supported".
+        _ => {
+            bubble.set_label(format!(
+                "<i>{}</i>",
+                glib::markup_escape_text(&strings::message_content(message))
+            ));
+            bubble.set_link_preview(None);
+        }
     }
 }
 

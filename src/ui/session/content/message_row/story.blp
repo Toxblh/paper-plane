@@ -1,0 +1,76 @@
+using Gtk 4.0;
+using Gdk 4.0;
+using Adw 1;
+
+template $PaplMessageStory : $PaplMessageBase {
+  layout-manager: BinLayout {};
+
+  $PaplMessageBubble message_bubble {
+    styles ["story"]
+
+    prefix: Box {
+      styles ["content-card"]
+
+      spacing: 10;
+
+      cursor: Gdk.Cursor {
+        name: "pointer";
+      };
+
+      GestureClick {
+        button: 1;
+
+        released => $on_released() swapped;
+      }
+
+      // The sizer fixes the size; the picture is an overlay child, so a
+      // large texture cannot grow the card.
+      Overlay {
+        styles ["content-card-picture", "story-picture"]
+
+        overflow: hidden;
+
+        Adw.Bin {
+          width-request: 72;
+          height-request: 128;
+        }
+
+        [overlay]
+        Picture picture {
+          content-fit: cover;
+          can-shrink: true;
+        }
+      }
+
+      Box {
+        orientation: vertical;
+        valign: center;
+        spacing: 2;
+        margin-bottom: 18;
+
+        Label kind_label {
+          styles ["caption-heading", "link-preview-site"]
+
+          xalign: 0;
+        }
+
+        Label poster_label {
+          styles ["heading"]
+
+          xalign: 0;
+          ellipsize: end;
+          max-width-chars: 24;
+        }
+
+        Label status_label {
+          styles ["dim-label", "caption"]
+
+          xalign: 0;
+          wrap: true;
+          wrap-mode: word_char;
+          max-width-chars: 24;
+        }
+      }
+    };
+  }
+}

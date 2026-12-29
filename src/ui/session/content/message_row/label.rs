@@ -30,6 +30,9 @@ const INDICATORS_SPACING: i32 = 6;
 const EMOJI_TEXTURE_SIZE: i32 = 64;
 /// Duration of the spoiler reveal animation, in microseconds.
 const REVEAL_DURATION: f64 = 350_000.0;
+/// How often the dust over a hidden spoiler is redrawn. It drifts slowly, so
+/// 20 frames a second look the same as 60 and cost a third.
+const SPOILER_TWINKLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
 thread_local! {
     /// Messages whose spoilers were revealed this session, so a revealed spoiler stays
@@ -59,9 +62,21 @@ mod imp {
         pub(super) spoilers_revealed: Cell<bool>,
         /// A running reveal animation: start frame time (µs) and the click point.
         pub(super) reveal_anim: Cell<Option<(i64, f32, f32)>>,
+        /// Frame-clock ticker of the reveal animation (350 ms at full rate).
         pub(super) spoiler_tick: RefCell<Option<gtk::TickCallbackId>>,
+        /// The slow redraw timer of the dust over a hidden spoiler.
+        pub(super) spoiler_timer: RefCell<Option<glib::SourceId>>,
+        /// The toplevel whose `suspended` state pauses the dust while mapped.
+        pub(super) suspended_watch:
+            RefCell<Option<(glib::WeakRef<gtk::Window>, glib::SignalHandlerId)>>,
+        /// The spoiler rectangles for the current text and allocation; laid
+        /// out again only after either changes.
+        pub(super) spoiler_rects: RefCell<Option<Vec<graphene::Rect>>>,
         pub(super) emoji_textures: RefCell<HashMap<i64, gdk::Texture>>,
         pub(super) emoji_generation: Cell<u64>,
+        /// The click gesture of spoilers and inline code, attached only while
+        /// the text has either (see `update_click_gesture`).
+        pub(super) click: RefCell<Option<gtk::GestureClick>>,
         #[template_child]
         pub(super) label: TemplateChild<gtk::Label>,
     }
@@ -130,36 +145,10 @@ mod imp {
                 glib::Propagation::Proceed,
                 move |_, uri| obj.handle_link(uri)
             ));
-
-            // Spoiler reveal and inline-code copy. Capture phase so the selectable
-            // label's own caret handling doesn't swallow the press.
-            let click = gtk::GestureClick::new();
-            click.set_propagation_phase(gtk::PropagationPhase::Capture);
-            click.connect_pressed(clone!(
-                #[weak]
-                obj,
-                move |gesture, _, x, y| {
-                    if obj.reveal_spoiler_at(x, y) {
-                        gesture.set_state(gtk::EventSequenceState::Claimed);
-                    }
-                }
-            ));
-            click.connect_released(clone!(
-                #[weak]
-                obj,
-                move |gesture, n_press, x, y| {
-                    if n_press == 1 && obj.copy_code_at(x, y) {
-                        gesture.set_state(gtk::EventSequenceState::Claimed);
-                    }
-                }
-            ));
-            obj.add_controller(click);
         }
 
         fn dispose(&self) {
-            if let Some(tick) = self.spoiler_tick.take() {
-                tick.remove();
-            }
+            self.obj().stop_spoiler_work();
             self.label.unparent();
             if let Some(indicators) = self.indicators.take() {
                 indicators.unparent();
@@ -207,6 +196,7 @@ mod imp {
         }
 
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            self.spoiler_rects.take();
             self.label.allocate(width, height, baseline, None);
             if let Some(indicators) = self.indicators.borrow().as_ref() {
                 indicators.allocate(width, height, baseline, None);
@@ -233,9 +223,7 @@ mod imp {
 
         fn unmap(&self) {
             self.parent_unmap();
-            if let Some(tick) = self.spoiler_tick.take() {
-                tick.remove();
-            }
+            self.obj().stop_spoiler_work();
         }
     }
 }
@@ -252,9 +240,123 @@ impl Default for MessageLabel {
     }
 }
 
+/// The CSS class of a plain `gtk::Label` that holds message text outside a
+/// [`MessageLabel`] (a code block, a voice transcription, a contact's phone
+/// number): "Select Text" makes these selectable together with the message
+/// labels.
+pub(crate) const SELECTABLE_TEXT_CLASS: &str = "message-selectable-text";
+
+fn set_label_selectable(label: &gtk::Label, selectable: bool) {
+    if label.is_selectable() == selectable {
+        return;
+    }
+    if !selectable {
+        // Drop the selection first, so the label doesn't keep the primary
+        // clipboard for text that can no longer be seen as selected.
+        label.select_region(0, 0);
+    }
+    label.set_selectable(selectable);
+}
+
+/// The labels under `root` that carry message text: the label of every
+/// [`MessageLabel`] and the plain labels marked [`SELECTABLE_TEXT_CLASS`].
+fn text_labels(root: &gtk::Widget) -> Vec<gtk::Label> {
+    let mut labels = Vec::new();
+    utils::for_each_descendant::<_, gtk::Label>(root, &mut |label| {
+        let message_text = label
+            .parent()
+            .is_some_and(|parent| parent.is::<MessageLabel>())
+            || label.has_css_class(SELECTABLE_TEXT_CLASS);
+        if message_text && label.is_visible() {
+            labels.push(label.clone());
+        }
+    });
+    labels
+}
+
+/// Turns caret selection of all message text under `root` on or off. With
+/// `select_all` the whole text starts selected (touch: there is no pointer to
+/// start a selection with), and the first label takes the keyboard focus so
+/// that Ctrl+C copies. Returns whether there was a label.
+pub(crate) fn set_tree_text_selectable(
+    root: &gtk::Widget,
+    selectable: bool,
+    select_all: bool,
+) -> bool {
+    let labels = text_labels(root);
+    for (index, label) in labels.iter().enumerate() {
+        set_label_selectable(label, selectable);
+        if selectable {
+            if select_all {
+                label.select_region(0, -1);
+            }
+            if index == 0 {
+                label.grab_focus();
+                if !select_all {
+                    // Taking the focus selects everything by default.
+                    label.select_region(0, 0);
+                }
+            }
+        }
+    }
+    !labels.is_empty()
+}
+
+/// Whether there is message text under `root` that "Select Text" could make
+/// selectable.
+pub(crate) fn tree_has_text(root: &gtk::Widget) -> bool {
+    text_labels(root)
+        .iter()
+        .any(|label| !label.text().trim().is_empty())
+}
+
 impl MessageLabel {
     pub(crate) fn new() -> Self {
         glib::Object::new()
+    }
+
+    /// Spoiler reveal and inline-code copy need a click gesture; plain text —
+    /// nearly every message — does not, and carries none. Capture phase so a
+    /// selectable label's own caret handling doesn't swallow the press.
+    fn update_click_gesture(&self) {
+        let imp = self.imp();
+        let needed = imp
+            .rich
+            .borrow()
+            .as_ref()
+            .is_some_and(|rich| !rich.spoilers.is_empty() || !rich.codes.is_empty());
+        if needed == imp.click.borrow().is_some() {
+            return;
+        }
+        if !needed {
+            if let Some(click) = imp.click.take() {
+                self.remove_controller(&click);
+            }
+            return;
+        }
+
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        click.connect_pressed(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |gesture, _, x, y| {
+                if obj.reveal_spoiler_at(x, y) {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                }
+            }
+        ));
+        click.connect_released(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |gesture, n_press, x, y| {
+                if n_press == 1 && obj.copy_code_at(x, y) {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                }
+            }
+        ));
+        self.add_controller(click.clone());
+        imp.click.replace(Some(click));
     }
 
     fn update_label_attributes(&self, indicators_size: &gtk::Requisition) {
@@ -308,6 +410,7 @@ impl MessageLabel {
 
     fn update_label(&self) {
         let imp = self.imp();
+        imp.spoiler_rects.take();
         let text = imp.text.borrow();
         if let Some(indicators) = imp.indicators.borrow().as_ref() {
             if !self.is_opposite_text_direction() {
@@ -351,6 +454,7 @@ impl MessageLabel {
         imp.emoji_generation.set(imp.emoji_generation.get() + 1);
         imp.emoji_textures.borrow_mut().clear();
         self.update_spoiler_ticker();
+        self.update_click_gesture();
 
         let old = imp.text.replace(label);
         if old != *imp.text.borrow() {
@@ -386,6 +490,7 @@ impl MessageLabel {
 
         let markup = inline.markup.clone();
         imp.rich.replace(Some(inline));
+        self.update_click_gesture();
 
         let old = imp.text.replace(markup);
         if old != *imp.text.borrow() {
@@ -405,15 +510,6 @@ impl MessageLabel {
 
     pub(crate) fn add_label_class(&self, class: &str) {
         self.imp().label.add_css_class(class);
-    }
-
-    /// Toggles caret text selection. Disabled while the chat is in multi-select mode, so
-    /// clicks toggle message selection instead of placing a text cursor.
-    pub(crate) fn set_text_selectable(&self, selectable: bool) {
-        let label = &self.imp().label;
-        if label.is_selectable() != selectable {
-            label.set_selectable(selectable);
-        }
     }
 
     pub(crate) fn indicators(&self) -> Option<ui::MessageIndicators> {
@@ -473,6 +569,9 @@ impl MessageLabel {
                 return glib::Propagation::Proceed;
             };
             ui::ProxyEditor::for_link(&window, &session.client_(), &link);
+        } else if utils::ancestor::<_, ui::Session>(self).is_some_and(|s| s.open_link(uri)) {
+            // Telegram links resolve in-app; web links pass TDLib's
+            // external-link check before reaching the browser.
         } else {
             return glib::Propagation::Proceed;
         }
@@ -681,7 +780,8 @@ impl MessageLabel {
     /// Draws custom emoji into their reserved boxes and the animated spoiler overlay.
     fn snapshot_rich(&self, snapshot: &gtk::Snapshot) {
         let imp = self.imp();
-        let Some(rich) = imp.rich.borrow().clone() else {
+        let rich_ref = imp.rich.borrow();
+        let Some(rich) = rich_ref.as_ref() else {
             return;
         };
 
@@ -745,7 +845,7 @@ impl MessageLabel {
             #[allow(deprecated)]
             let cover = style
                 .lookup_color(if outgoing {
-                    "accent_bg_color"
+                    "message_bubble_own_bg"
                 } else {
                     "message_bubble_bg"
                 })
@@ -753,11 +853,18 @@ impl MessageLabel {
             #[allow(deprecated)]
             let particle = style.color();
 
-            let rects: Vec<graphene::Rect> = rich
-                .spoilers
-                .iter()
-                .flat_map(|&(s, e)| self.range_rects(s, e))
-                .collect();
+            // Pango is asked only after the text or the allocation changed
+            // (both drop the cache), not on every frame.
+            if imp.spoiler_rects.borrow().is_none() {
+                let rects: Vec<graphene::Rect> = rich
+                    .spoilers
+                    .iter()
+                    .flat_map(|&(s, e)| self.range_rects(s, e))
+                    .collect();
+                imp.spoiler_rects.replace(Some(rects));
+            }
+            let rects_ref = imp.spoiler_rects.borrow();
+            let rects: &[graphene::Rect] = rects_ref.as_deref().unwrap_or_default();
 
             // The expanding reveal circle, sized to cover the farthest overlay corner.
             let circle = click.map(|(cx, cy)| {
@@ -776,20 +883,33 @@ impl MessageLabel {
                 (cx, cy, max_dist * progress)
             });
 
-            let builder = gsk::PathBuilder::new();
-            for rect in &rects {
-                builder.add_rounded_rect(&gsk::RoundedRect::from_rect(*rect, 4.0));
+            match circle {
+                // At rest (every frame a hidden spoiler is on screen): plain
+                // rounded rectangles, which the renderer draws without
+                // rasterising a path.
+                None => {
+                    for rect in rects {
+                        snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(*rect, 4.0));
+                        snapshot.append_color(&cover, rect);
+                        snapshot.pop();
+                    }
+                }
+                // The 350 ms reveal: the cover with the circle cut out.
+                Some((cx, cy, r)) => {
+                    let builder = gsk::PathBuilder::new();
+                    for rect in rects {
+                        builder.add_rounded_rect(&gsk::RoundedRect::from_rect(*rect, 4.0));
+                    }
+                    builder.add_circle(&graphene::Point::new(cx, cy), r);
+                    snapshot.append_fill(&builder.to_path(), gsk::FillRule::EvenOdd, &cover);
+                }
             }
-            if let Some((cx, cy, r)) = circle {
-                builder.add_circle(&graphene::Point::new(cx, cy), r);
-            }
-            snapshot.append_fill(&builder.to_path(), gsk::FillRule::EvenOdd, &cover);
 
             // Twinkling dust: deterministic pseudo-random drift per rect, skipping
             // particles inside the reveal circle.
             let t = now as f64 / 1_000_000.0;
             for (rect_index, rect) in rects.iter().enumerate() {
-                let count = ((rect.width() * rect.height()) / 28.0).clamp(4.0, 256.0) as usize;
+                let count = spoiler_particle_count(rect.width(), rect.height());
                 for i in 0..count {
                     let seed = (rect_index * 512 + i) as f64;
                     let fx = (seed * 12.9898).sin().abs().fract();
@@ -818,19 +938,72 @@ impl MessageLabel {
         }
     }
 
-    /// Keeps a frame-clock ticker running exactly while an overlay animates: hidden
-    /// spoilers twinkle, and the reveal animation plays out.
+    /// Whether the toplevel is suspended (covered, minimised, screen off):
+    /// nothing drawn then is seen.
+    fn window_suspended(&self) -> bool {
+        self.root()
+            .and_downcast::<gtk::Window>()
+            .is_some_and(|window| window.is_suspended())
+    }
+
+    /// Follows the toplevel's `suspended` state while a spoiler is on screen.
+    fn watch_suspended(&self) {
+        let imp = self.imp();
+        if imp.suspended_watch.borrow().is_some() {
+            return;
+        }
+        let Some(window) = self.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let handler = window.connect_suspended_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| obj.update_spoiler_ticker()
+        ));
+        imp.suspended_watch
+            .replace(Some((window.downgrade(), handler)));
+    }
+
+    /// Stops everything a spoiler keeps running; called on unmap and dispose.
+    fn stop_spoiler_work(&self) {
+        let imp = self.imp();
+        if let Some(tick) = imp.spoiler_tick.take() {
+            tick.remove();
+        }
+        if let Some(timer) = imp.spoiler_timer.take() {
+            timer.remove();
+        }
+        if let Some((window, handler)) = imp.suspended_watch.take()
+            && let Some(window) = window.upgrade()
+        {
+            window.disconnect(handler);
+        }
+    }
+
+    /// Keeps the overlay redrawing exactly while it animates: the reveal plays
+    /// on the frame clock, the dust of a hidden spoiler on a slow timer. Both
+    /// only while mapped; the dust also stops while the window is suspended.
     fn update_spoiler_ticker(&self) {
         let imp = self.imp();
-        let needs_ticker = self.is_mapped()
+        let has_spoilers = self.is_mapped()
             && imp
                 .rich
                 .borrow()
                 .as_ref()
-                .is_some_and(|rich| !rich.spoilers.is_empty())
-            && (!imp.spoilers_revealed.get() || imp.reveal_anim.get().is_some());
+                .is_some_and(|rich| !rich.spoilers.is_empty());
+        if !has_spoilers {
+            self.stop_spoiler_work();
+            return;
+        }
+        self.watch_suspended();
 
-        if needs_ticker {
+        let (revealing, twinkling) = spoiler_work(
+            imp.spoilers_revealed.get(),
+            imp.reveal_anim.get().is_some(),
+            self.window_suspended(),
+        );
+
+        if revealing {
             if imp.spoiler_tick.borrow().is_none() {
                 let tick = self.add_tick_callback(|obj, _| {
                     obj.queue_draw();
@@ -841,5 +1014,76 @@ impl MessageLabel {
         } else if let Some(tick) = imp.spoiler_tick.take() {
             tick.remove();
         }
+
+        if twinkling {
+            if imp.spoiler_timer.borrow().is_none() {
+                let timer = glib::timeout_add_local(
+                    SPOILER_TWINKLE_INTERVAL,
+                    clone!(
+                        #[weak(rename_to = obj)]
+                        self,
+                        #[upgrade_or]
+                        glib::ControlFlow::Break,
+                        move || {
+                            if obj.is_mapped() {
+                                obj.queue_draw();
+                                glib::ControlFlow::Continue
+                            } else {
+                                // Unmap removes the timer; never outlive it.
+                                obj.imp().spoiler_timer.take();
+                                glib::ControlFlow::Break
+                            }
+                        }
+                    ),
+                );
+                imp.spoiler_timer.replace(Some(timer));
+                // Resuming: show the current state at once.
+                self.queue_draw();
+            }
+        } else if let Some(timer) = imp.spoiler_timer.take() {
+            timer.remove();
+        }
+    }
+}
+
+/// How many dust particles a spoiler rectangle of this size carries.
+fn spoiler_particle_count(width: f32, height: f32) -> usize {
+    ((width * height) / 28.0).clamp(4.0, 256.0) as usize
+}
+
+/// What a mapped label with spoilers has to run: `(reveal animation on the
+/// frame clock, dust timer)`. The reveal is short and plays out even in a
+/// suspended window (its frame clock is stopped anyway); the dust is endless
+/// and must not keep a hidden window awake.
+fn spoiler_work(revealed: bool, reveal_running: bool, suspended: bool) -> (bool, bool) {
+    let revealing = reveal_running;
+    let twinkling = !revealed && !reveal_running && !suspended;
+    (revealing, twinkling)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_spoiler_twinkles_only_in_a_live_window() {
+        assert_eq!(spoiler_work(false, false, false), (false, true));
+        assert_eq!(spoiler_work(false, false, true), (false, false));
+    }
+
+    #[test]
+    fn reveal_runs_on_the_frame_clock_and_then_everything_stops() {
+        // Clicking sets `revealed` and starts the animation.
+        assert_eq!(spoiler_work(true, true, false), (true, false));
+        assert_eq!(spoiler_work(true, true, true), (true, false));
+        // Played out: nothing is left running.
+        assert_eq!(spoiler_work(true, false, false), (false, false));
+    }
+
+    #[test]
+    fn particle_count_is_bounded() {
+        assert_eq!(spoiler_particle_count(1.0, 1.0), 4);
+        assert_eq!(spoiler_particle_count(280.0, 20.0), 200);
+        assert_eq!(spoiler_particle_count(2000.0, 2000.0), 256);
     }
 }

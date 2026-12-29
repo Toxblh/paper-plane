@@ -139,6 +139,25 @@ impl MediaPicture {
         glib::Object::new()
     }
 
+    /// The logical size a picture of `aspect_ratio` (width / height) is shown
+    /// at when `available_width` is all the room there is: as tall as
+    /// [`MAX_HEIGHT`], narrowed to the room. This is what `measure` asks for,
+    /// so a texture decoded for it is never upscaled.
+    pub(crate) fn natural_size(aspect_ratio: f64, available_width: f64) -> (f64, f64) {
+        let aspect_ratio = if aspect_ratio.is_finite() && aspect_ratio > 0.0 {
+            aspect_ratio
+        } else {
+            1.0
+        };
+        let height = f64::from(MAX_HEIGHT);
+        let width = height * aspect_ratio;
+        if available_width > 0.0 && width > available_width {
+            (available_width, available_width / aspect_ratio)
+        } else {
+            (width, height)
+        }
+    }
+
     pub(crate) fn paintable(&self) -> Option<gdk::Paintable> {
         self.imp().picture.paintable()
     }
@@ -160,5 +179,23 @@ impl MediaPicture {
         self.queue_resize();
 
         self.notify("aspect-ratio");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MediaPicture;
+
+    #[test]
+    fn natural_size_is_capped_by_height_then_by_the_room() {
+        // Portrait 3:4 on a PinePhone Pro (360 logical px): the height cap wins.
+        assert_eq!(MediaPicture::natural_size(0.75, 360.0), (262.5, 350.0));
+        // Landscape 4:3: the window width wins.
+        assert_eq!(MediaPicture::natural_size(4.0 / 3.0, 360.0), (360.0, 270.0));
+        // Plenty of room: the natural size.
+        assert_eq!(MediaPicture::natural_size(2.0, 1920.0), (700.0, 350.0));
+        // A broken ratio is shown square.
+        assert_eq!(MediaPicture::natural_size(0.0, 360.0), (350.0, 350.0));
+        assert_eq!(MediaPicture::natural_size(f64::NAN, 0.0), (350.0, 350.0));
     }
 }

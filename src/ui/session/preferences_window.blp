@@ -3,72 +3,167 @@ using Adw 1;
 
 template $PaplPreferencesWindow : Adw.PreferencesDialog {
   Adw.PreferencesPage {
-    title: _("General");
+    title: _("Settings");
     icon-name: "preferences-system-symbolic";
 
     Adw.PreferencesGroup {
-      title: _("Notifications");
-
-      Adw.SwitchRow notifications_switch_row {
-        title: _("Enable Notifications");
-        subtitle: _("Show desktop notifications for new messages");
-      }
-    }
-
-    Adw.PreferencesGroup {
-      title: _("Storage");
+      title: _("Account");
 
       Adw.ActionRow {
-        title: _("Cache Size");
+        title: _("Notifications and Sounds");
+        activatable: true;
+        action-name: "preferences.open-page";
+        action-target: "'notifications'";
 
-        Label cache_size_label {
-          styles ["dim-label"]
+        [prefix]
+        Image {
+          icon-name: "preferences-system-notifications-symbolic";
         }
-      }
 
-      Button {
-        styles ["pill"]
-
-        label: _("Clear Cache");
-        action-name: "preferences.clear-cache";
-        halign: center;
-        margin-top: 24;
-      }
-    }
-  }
-
-  Adw.PreferencesPage {
-    title: _("Design");
-    icon-name: "preferences-desktop-appearance-symbolic";
-
-    Adw.PreferencesGroup {
-      title: _("Color Scheme");
-
-      Adw.ActionRow {
-        title: _("Follow System Colors");
-        activatable-widget: follow_system_colors_switch;
-
-        Switch follow_system_colors_switch {
-          valign: center;
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
         }
       }
 
       Adw.ActionRow {
-        title: _("Dark Theme");
-        activatable-widget: dark_theme_switch;
+        title: _("Privacy and Security");
+        activatable: true;
+        action-name: "preferences.open-page";
+        action-target: "'privacy'";
 
-        Switch dark_theme_switch {
-          valign: center;
+        [prefix]
+        Image {
+          icon-name: "channel-secure-symbolic";
+        }
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+        }
+      }
+
+      Adw.ActionRow {
+        title: _("Devices");
+        activatable: true;
+        action-name: "preferences.open-page";
+        action-target: "'sessions'";
+
+        [prefix]
+        Image {
+          icon-name: "computer-symbolic";
+        }
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+        }
+      }
+
+      Adw.ActionRow {
+        title: _("Two-Step Verification");
+        activatable: true;
+        action-name: "preferences.open-page";
+        action-target: "'two-step'";
+
+        [prefix]
+        Image {
+          icon-name: "dialog-password-symbolic";
+        }
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+        }
+      }
+
+      Adw.ActionRow {
+        title: _("Passcode Lock");
+        activatable: true;
+        action-name: "preferences.open-page";
+        action-target: "'passcode'";
+
+        [prefix]
+        Image {
+          icon-name: "system-lock-screen-symbolic";
+        }
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
         }
       }
     }
 
     Adw.PreferencesGroup {
-      title: _("Sidebar");
+      title: _("Application");
 
-      Adw.SwitchRow vertical_folders_switch_row {
-        title: _("Vertical Folders");
-        subtitle: _("Show chat folders as a rail on the far left of the sidebar");
+      Adw.ActionRow {
+        title: _("Data and Storage");
+        activatable: true;
+        action-name: "preferences.open-page";
+        action-target: "'data-storage'";
+
+        [prefix]
+        Image {
+          icon-name: "drive-harddisk-symbolic";
+        }
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+        }
+      }
+
+      Adw.ActionRow {
+        title: _("Appearance");
+        activatable: true;
+        action-name: "preferences.open-page";
+        action-target: "'appearance'";
+
+        [prefix]
+        Image {
+          icon-name: "preferences-desktop-appearance-symbolic";
+        }
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+        }
+      }
+
+      Adw.ActionRow {
+        title: _("Language");
+        activatable: true;
+        action-name: "preferences.open-page";
+        action-target: "'language'";
+
+        [prefix]
+        Image {
+          icon-name: "preferences-desktop-locale-symbolic";
+        }
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+        }
+      }
+
+      Adw.ActionRow {
+        title: _("Chat Folders");
+        activatable: true;
+        action-name: "preferences.open-page";
+        action-target: "'folders'";
+
+        [prefix]
+        Image {
+          icon-name: "folder-symbolic";
+        }
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+        }
       }
     }
   }

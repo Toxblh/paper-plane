@@ -1,0 +1,61 @@
+using Gtk 4.0;
+
+template $PaplCallBar : Box {
+  visible: false;
+  spacing: 6;
+
+  styles [
+    "call-bar",
+  ]
+
+  Button open_button {
+    hexpand: true;
+    tooltip-text: _("Show Call");
+
+    styles [
+      "flat",
+    ]
+
+    child: Box {
+      spacing: 8;
+
+      Image {
+        icon-name: "call-start-symbolic";
+      }
+
+      Label name_label {
+        ellipsize: end;
+        xalign: 0;
+      }
+
+      Label state_label {
+        hexpand: true;
+        xalign: 0;
+
+        styles [
+          "dim-label",
+          "numeric",
+        ]
+      }
+    };
+  }
+
+  ToggleButton mute_button {
+    icon-name: "microphone-sensitivity-muted-symbolic";
+    tooltip-text: _("Mute");
+
+    styles [
+      "flat",
+    ]
+  }
+
+  Button hang_up_button {
+    icon-name: "call-stop-symbolic";
+    tooltip-text: _("Hang Up");
+
+    styles [
+      "flat",
+      "error",
+    ]
+  }
+}

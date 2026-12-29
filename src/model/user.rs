@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 
@@ -35,6 +36,29 @@ mod imp {
         pub(super) status: RefCell<model::BoxedUserStatus>,
         #[property(get)]
         pub(super) verification_status: RefCell<Option<model::BoxedVerificationStatus>>,
+        /// Whether the user is in the current user's contact list.
+        #[property(get)]
+        pub(super) is_contact: Cell<bool>,
+        /// Identifier of the name/reply accent colour.
+        #[property(get)]
+        pub(super) accent_color_id: Cell<i32>,
+        /// Identifier of the profile accent colour; -1 if none.
+        #[property(get)]
+        pub(super) profile_accent_color_id: Cell<i32>,
+        /// Full info, cached once requested and kept current by
+        /// `updateUserFullInfo`.
+        #[property(get)]
+        pub(super) full_info: RefCell<Option<model::BoxedUserFullInfo>>,
+        /// Whether the user has Telegram Premium.
+        #[property(get)]
+        pub(super) is_premium: Cell<bool>,
+        /// Custom emoji shown as the user's emoji status (for an upgraded-gift
+        /// status, the gift model's emoji); 0 if none.
+        #[property(get)]
+        pub(super) emoji_status_custom_emoji_id: Cell<i64>,
+        /// When the emoji status expires (Unix time); 0 if never or none.
+        #[property(get)]
+        pub(super) emoji_status_expiration_date: Cell<i32>,
     }
 
     #[glib::object_subclass]
@@ -88,6 +112,19 @@ impl User {
             td_user
                 .verification_status
                 .map(model::BoxedVerificationStatus),
+        );
+        imp.is_contact.set(td_user.is_contact);
+        imp.accent_color_id.set(td_user.accent_color_id);
+        imp.profile_accent_color_id
+            .set(td_user.profile_accent_color_id);
+        imp.is_premium.set(td_user.is_premium);
+        imp.emoji_status_custom_emoji_id
+            .set(emoji_status_custom_emoji_id(td_user.emoji_status.as_ref()));
+        imp.emoji_status_expiration_date.set(
+            td_user
+                .emoji_status
+                .as_ref()
+                .map_or(0, |status| status.expiration_date),
         );
 
         obj
@@ -187,9 +224,60 @@ impl User {
                 .verification_status
                 .map(model::BoxedVerificationStatus),
         );
+        if self.is_contact() != td_user.is_contact {
+            self.imp().is_contact.set(td_user.is_contact);
+            self.notify_is_contact();
+        }
+        if self.accent_color_id() != td_user.accent_color_id {
+            self.imp().accent_color_id.set(td_user.accent_color_id);
+            self.notify_accent_color_id();
+        }
+        if self.profile_accent_color_id() != td_user.profile_accent_color_id {
+            self.imp()
+                .profile_accent_color_id
+                .set(td_user.profile_accent_color_id);
+            self.notify_profile_accent_color_id();
+        }
+        if self.is_premium() != td_user.is_premium {
+            self.imp().is_premium.set(td_user.is_premium);
+            self.notify_is_premium();
+        }
+        let emoji_id = emoji_status_custom_emoji_id(td_user.emoji_status.as_ref());
+        if self.emoji_status_custom_emoji_id() != emoji_id {
+            self.imp().emoji_status_custom_emoji_id.set(emoji_id);
+            self.notify_emoji_status_custom_emoji_id();
+        }
+        let expiration = td_user
+            .emoji_status
+            .as_ref()
+            .map_or(0, |status| status.expiration_date);
+        if self.emoji_status_expiration_date() != expiration {
+            self.imp().emoji_status_expiration_date.set(expiration);
+            self.notify_emoji_status_expiration_date();
+        }
+    }
+
+    /// Caches the full info delivered by `getUserFullInfo` or
+    /// `updateUserFullInfo`.
+    pub(crate) fn set_full_info(&self, full_info: tdlib::types::UserFullInfo) {
+        let full_info = Some(model::BoxedUserFullInfo(full_info));
+        if *self.imp().full_info.borrow() == full_info {
+            return;
+        }
+        self.imp().full_info.replace(full_info);
+        self.notify_full_info();
     }
 
     pub(crate) fn update_status(&self, status: tdlib::enums::UserStatus) {
         self.set_status(model::BoxedUserStatus(status));
+    }
+}
+
+/// The custom emoji an emoji status is drawn with; 0 without a status.
+fn emoji_status_custom_emoji_id(status: Option<&tdlib::types::EmojiStatus>) -> i64 {
+    match status.map(|status| &status.r#type) {
+        Some(tdlib::enums::EmojiStatusType::CustomEmoji(data)) => data.custom_emoji_id,
+        Some(tdlib::enums::EmojiStatusType::UpgradedGift(data)) => data.model_custom_emoji_id,
+        None => 0,
     }
 }

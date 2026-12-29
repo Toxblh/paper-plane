@@ -1,16 +1,14 @@
 using Gtk 4.0;
 using Adw 1;
 
-template $PaplMapWindow : Adw.Window {
-  default-height: 600;
-  default-width: 800;
-  modal: true;
+// A dialog: full-height on a phone, floating on a wide window. Escape closes
+// it, and so does the button at the end of the header.
+template $PaplMapWindow : Adw.Dialog {
+  title: _("Map");
+  content-height: 600;
+  content-width: 800;
 
-  EventControllerKey {
-    key-pressed => $on_key_pressed() swapped;
-  }
-
-  content: Adw.ToolbarView {
+  child: Adw.ToolbarView {
     extend-content-to-top-edge: true;
 
     [top]
@@ -63,10 +61,15 @@ template $PaplMapWindow : Adw.Window {
           "suggested-action",
         ]
 
-        label: _("_Open in Browser");
         action-name: "map-window.open";
         halign: center;
-        use-underline: true;
+
+        // The label gives way before the header outgrows a 360 px screen.
+        child: Label {
+          label: _("_Open in Browser");
+          use-underline: true;
+          ellipsize: end;
+        };
       };
 
       [end]

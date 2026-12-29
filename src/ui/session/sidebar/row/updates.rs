@@ -315,12 +315,8 @@ fn message_thumbnail_texture(message: model::Message) -> Option<gdk::Texture> {
         MessageVideo(data) => data.video.minithumbnail,
         _ => None,
     }
-    .and_then(|thumbnail| {
-        gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(
-            &thumbnail.data,
-        )))
-        .ok()
-    })
+    // Decoded once per distinct image: this runs on every row update.
+    .and_then(|thumbnail| utils::texture_cache::minithumbnail(&thumbnail))
 }
 
 fn draft_message_text(message: tdlib::types::DraftMessage) -> String {
@@ -565,6 +561,10 @@ impl super::Row {
         let Some(chat) = self.item().map(|item| item.chat_()) else {
             return;
         };
+        // A row near the end of what is loaded came on screen: the reader is
+        // about to run out of chats, so the next batch is fetched now rather
+        // than when the background loader gets to it.
+        model::ChatList::note_chat_shown(chat.id());
         if chat.is_forum() {
             self.imp().forum_demand.set(true);
             chat.forum_topic_list();

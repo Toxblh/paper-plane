@@ -111,7 +111,24 @@ impl ClientStateAuth {
             WaitRegistration(registration) => {
                 model::ClientStateAuthRegistration::new(self, registration).upcast()
             }
-            other => {
+            WaitEmailAddress(_) => model::ClientStateAuthEmailAddress::new(self).upcast(),
+            WaitEmailCode(data) => match self
+                .state()
+                .and_then(|state| state.downcast::<model::ClientStateAuthEmailCode>().ok())
+            {
+                Some(state) => {
+                    state.set_data(data);
+                    state
+                }
+                None => model::ClientStateAuthEmailCode::new(self, data),
+            }
+            .upcast(),
+            other @ (WaitTdlibParameters
+            | WaitPremiumPurchase(_)
+            | Ready
+            | LoggingOut
+            | Closing
+            | Closed) => {
                 log::warn!("Unsupported authorization state, ignoring: {other:?}");
                 return;
             }

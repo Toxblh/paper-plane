@@ -14,7 +14,7 @@ mod imp {
 
     #[derive(Debug, Default)]
     pub(crate) struct Row {
-        /// A `Chat` or `User`
+        /// A `Chat`, a `User`, a `Section` or a boxed `Hit`
         pub(super) item: glib::WeakRef<glib::Object>,
         pub(super) list_item: OnceCell<gtk::ListItem>,
         pub(super) child: RefCell<Option<gtk::Widget>>,
@@ -105,6 +105,27 @@ impl Row {
         {
             imp.list_item.get().unwrap().set_activatable(false);
             self.update_or_create_section_row(section.section_type());
+        } else if let Some(hit) = item
+            .as_ref()
+            .and_then(|i| i.downcast_ref::<glib::BoxedAnyObject>())
+            .and_then(|i| i.try_borrow::<super::Hit>().ok())
+        {
+            imp.list_item.get().unwrap().set_activatable(true);
+            match &*hit {
+                super::Hit::Message { message, query } => {
+                    self.update_or_create_message_row(message, query)
+                }
+                super::Hit::Hashtag(tag) => {
+                    self.update_or_create_text_row("system-search-symbolic", &format!("#{tag}"))
+                }
+                super::Hit::PublicPostsPrompt(query) => self.update_or_create_text_row(
+                    "system-search-symbolic",
+                    &crate::i18n::gettext_f(
+                        "Search public posts for {query}",
+                        &[("query", query)],
+                    ),
+                ),
+            }
         } else {
             if let Some(child) = imp.child.take() {
                 child.unparent();
@@ -133,11 +154,61 @@ impl Row {
                 item_row.set_item(item);
             }
             None => {
+                if let Some(old) = child_ref.take() {
+                    old.unparent();
+                }
                 let item_row = ui::SidebarSearchItemRow::new(item);
                 item_row.set_parent(self);
                 *child_ref = Some(item_row.upcast());
             }
         }
+    }
+
+    fn update_or_create_message_row(&self, message: &model::Message, query: &str) {
+        let mut child_ref = self.imp().child.borrow_mut();
+        let row = match child_ref
+            .as_ref()
+            .and_then(|c| c.downcast_ref::<super::MessageRow>())
+        {
+            Some(row) => row.clone(),
+            None => {
+                if let Some(old) = child_ref.take() {
+                    old.unparent();
+                }
+                let row = super::MessageRow::default();
+                row.set_parent(self);
+                *child_ref = Some(row.clone().upcast());
+                row
+            }
+        };
+        drop(child_ref);
+        row.set_message(message, query);
+    }
+
+    /// A one-line result made of an icon and a text (hashtag suggestions and
+    /// the public-posts prompt).
+    fn update_or_create_text_row(&self, icon_name: &str, text: &str) {
+        let mut child_ref = self.imp().child.borrow_mut();
+        if let Some(old) = child_ref.take() {
+            old.unparent();
+        }
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        row.set_margin_top(6);
+        row.set_margin_bottom(6);
+        let icon = gtk::Image::from_icon_name(icon_name);
+        icon.set_pixel_size(16);
+        icon.set_margin_start(8);
+        icon.set_margin_end(8);
+        row.append(&icon);
+        let label = gtk::Label::builder()
+            .label(text)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .xalign(0.0)
+            .hexpand(true)
+            .build();
+        row.append(&label);
+        row.set_parent(self);
+        *child_ref = Some(row.upcast());
     }
 
     fn update_or_create_section_row(&self, section_type: ui::SidebarSearchSectionType) {
@@ -150,6 +221,9 @@ impl Row {
                 section_row.set_section_type(section_type);
             }
             None => {
+                if let Some(old) = child_ref.take() {
+                    old.unparent();
+                }
                 let section_row = ui::SidebarSearchSectionRow::new(section_type);
                 section_row.set_parent(self);
                 *child_ref = Some(section_row.upcast());

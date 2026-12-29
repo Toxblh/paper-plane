@@ -1,45 +1,329 @@
 using Gtk 4.0;
+using Adw 1;
+
+menu more_menu {
+  section {
+    item {
+      label: _("Save As…");
+      action: "media-viewer.save-as";
+    }
+
+    item {
+      label: _("Copy Image");
+      action: "media-viewer.copy-image";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("Open In…");
+      action: "media-viewer.open-external";
+    }
+  }
+
+  section {
+    item {
+      label: _("Show in Chat");
+      action: "media-viewer.show-in-chat";
+    }
+  }
+}
 
 template $PaplMediaViewer : Widget {
   layout-manager: BinLayout {};
   visible: false;
   focusable: true;
 
+  styles [
+    "image-viewer",
+  ]
+
   EventControllerKey {
     propagation-phase: capture;
     key-pressed => $on_key_pressed() swapped;
   }
 
-  Overlay {
-    Stack stack {
-      StackPage {
-        name: "photo";
+  // Toasts of the viewer's own actions (the app-wide overlay is underneath).
+  Adw.ToastOverlay {
+    Overlay {
+      $PaplZoomPicture canvas {}
 
-        child: Picture picture {
-          content-fit: contain;
-        };
+      [overlay]
+      Box header {
+        valign: start;
+        spacing: 6;
+
+        styles [
+          "viewer-header",
+        ]
+
+        Box {
+          orientation: vertical;
+          hexpand: true;
+          valign: center;
+
+          Label sender_label {
+            xalign: 0;
+            ellipsize: end;
+
+            styles [
+              "heading",
+            ]
+          }
+
+          Label date_label {
+            xalign: 0;
+            ellipsize: end;
+
+            styles [
+              "caption",
+              "viewer-dim",
+            ]
+          }
+        }
+
+        Button zoom_out_button {
+          valign: center;
+          icon-name: "zoom-out-symbolic";
+          tooltip-text: _("Zoom Out");
+          action-name: "media-viewer.zoom-out";
+
+          styles [
+            "viewer-control",
+            "circular",
+            "flat",
+          ]
+        }
+
+        Button zoom_in_button {
+          valign: center;
+          icon-name: "zoom-in-symbolic";
+          tooltip-text: _("Zoom In");
+          action-name: "media-viewer.zoom-in";
+
+          styles [
+            "viewer-control",
+            "circular",
+            "flat",
+          ]
+        }
+
+        Button rotate_button {
+          valign: center;
+          icon-name: "object-rotate-right-symbolic";
+          tooltip-text: _("Rotate");
+          action-name: "media-viewer.rotate";
+
+          styles [
+            "viewer-control",
+            "circular",
+            "flat",
+          ]
+        }
+
+        MenuButton menu_button {
+          valign: center;
+          icon-name: "view-more-symbolic";
+          tooltip-text: _("More");
+          menu-model: more_menu;
+
+          styles [
+            "viewer-control",
+            "circular",
+            "flat",
+          ]
+        }
+
+        Button close_button {
+          valign: center;
+          icon-name: "window-close-symbolic";
+          tooltip-text: _("Close");
+          clicked => $on_close_clicked() swapped;
+
+          styles [
+            "viewer-control",
+            "circular",
+            "flat",
+          ]
+        }
       }
 
-      StackPage {
-        name: "video";
+      [overlay]
+      Button previous_button {
+        halign: start;
+        valign: center;
+        margin-start: 12;
+        visible: false;
+        icon-name: "go-previous-symbolic";
+        tooltip-text: _("Previous");
+        action-name: "media-viewer.previous";
 
-        child: Video video {};
+        styles [
+          "viewer-arrow",
+          "circular",
+          "flat",
+        ]
       }
-    }
 
-    [overlay]
-    Button close_button {
-      halign: end;
-      valign: start;
-      margin-top: 12;
-      margin-end: 12;
-      icon-name: "window-close-symbolic";
-      clicked => $on_close_clicked() swapped;
+      [overlay]
+      Button next_button {
+        halign: end;
+        valign: center;
+        margin-end: 12;
+        visible: false;
+        icon-name: "go-next-symbolic";
+        tooltip-text: _("Next");
+        action-name: "media-viewer.next";
 
-      styles [
-        "osd",
-        "circular",
-      ]
+        styles [
+          "viewer-arrow",
+          "circular",
+          "flat",
+        ]
+      }
+
+      [overlay]
+      Box progress_box {
+        halign: center;
+        valign: center;
+        visible: false;
+        orientation: vertical;
+        spacing: 6;
+
+        styles [
+          "viewer-status",
+        ]
+
+        ProgressBar progress_bar {
+          width-request: 160;
+        }
+
+        Label progress_label {
+          styles [
+            "caption",
+            "numeric",
+          ]
+        }
+      }
+
+      [overlay]
+      Box footer {
+        halign: center;
+        valign: end;
+        margin-bottom: 12;
+        margin-start: 12;
+        margin-end: 12;
+        orientation: vertical;
+        spacing: 8;
+
+        Label caption_label {
+          halign: center;
+          visible: false;
+          use-markup: true;
+          wrap: true;
+          wrap-mode: word_char;
+          lines: 6;
+          ellipsize: end;
+          max-width-chars: 80;
+          selectable: true;
+
+          styles [
+            "viewer-caption",
+          ]
+        }
+
+        Box video_controls {
+          halign: center;
+          visible: false;
+          spacing: 6;
+
+          styles [
+            "viewer-status",
+            "viewer-video-controls",
+          ]
+
+          Button play_button {
+            valign: center;
+            icon-name: "media-playback-start-symbolic";
+            tooltip-text: _("Play / Pause");
+            action-name: "media-viewer.toggle-playback";
+
+            styles [
+              "viewer-control",
+              "circular",
+              "flat",
+            ]
+          }
+
+          Label position_label {
+            valign: center;
+            label: "0:00";
+
+            styles [
+              "numeric",
+              "caption",
+            ]
+          }
+
+          Scale seek_scale {
+            valign: center;
+            width-request: 260;
+            hexpand: true;
+
+            adjustment: Adjustment seek_adjustment {
+              lower: 0;
+              upper: 1;
+              step-increment: 5;
+              page-increment: 15;
+            };
+
+            change-value => $on_seek_change_value() swapped;
+          }
+
+          Label duration_label {
+            valign: center;
+            label: "0:00";
+
+            styles [
+              "numeric",
+              "caption",
+            ]
+          }
+
+          ScaleButton volume_button {
+            valign: center;
+            tooltip-text: _("Volume");
+            value: 1;
+
+            adjustment: Adjustment {
+              lower: 0;
+              upper: 1;
+              step-increment: 0.1;
+              page-increment: 0.2;
+            };
+
+            value-changed => $on_volume_changed() swapped;
+
+            styles [
+              "viewer-control",
+              "circular",
+              "flat",
+            ]
+          }
+
+          Button fullscreen_button {
+            valign: center;
+            icon-name: "view-fullscreen-symbolic";
+            tooltip-text: _("Fullscreen");
+            action-name: "media-viewer.fullscreen";
+
+            styles [
+              "viewer-control",
+              "circular",
+              "flat",
+            ]
+          }
+        }
+      }
     }
   }
 }

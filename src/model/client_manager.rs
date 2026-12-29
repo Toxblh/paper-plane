@@ -3,9 +3,6 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::fs;
 use std::sync::OnceLock;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
-use std::thread;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -26,11 +23,6 @@ use crate::utils;
 /// backlog remains, so bursts don't freeze the UI.
 const UPDATE_BATCH_BEFORE_YIELD: u32 = 8;
 
-/// Set once the application is shutting down: the receive thread stops after
-/// its current poll round so clients can be destroyed while libtdjson is
-/// still fully alive.
-static TD_EXITING: AtomicBool = AtomicBool::new(false);
-
 mod imp {
     use super::*;
 
@@ -38,7 +30,6 @@ mod imp {
     pub(crate) struct ClientManager {
         pub(super) clients: RefCell<IndexMap<ClientId, model::Client>>,
         pub(super) pending_updates: RefCell<PendingUpdates<tdlib::enums::Update>>,
-        pub(super) td_thread: RefCell<Option<thread::JoinHandle<()>>>,
     }
 
     #[glib::object_subclass]
@@ -75,9 +66,9 @@ mod imp {
             let obj = &*self.obj();
 
             // ####################################################################################
-            // # Start the tdlib thread.                                                          #
+            // # Start taking updates from tdlib.                                                 #
             // ####################################################################################
-            obj.start_tdlib_thread();
+            obj.start_update_delivery();
 
             // ####################################################################################
             // # Load the sessions from the data directory.                                       #
@@ -278,7 +269,13 @@ impl ClientManager {
         }
     }
 
-    fn start_tdlib_thread(&self) {
+    /// Connects TDLib's receiver threads to the main loop.
+    ///
+    /// The threads block inside TDLib until something arrives and decode it
+    /// there, so nothing here polls: the channel wakes the main context only
+    /// when an update has been pushed, and an idle application is not woken
+    /// at all. Must run before the first client is created.
+    fn start_update_delivery(&self) {
         let (sender, receiver) = async_channel::unbounded();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = obj)]
@@ -302,42 +299,21 @@ impl ClientManager {
             }
         ));
 
-        let handle = thread::spawn(move || {
-            loop {
-                // On shutdown, stop taking updates so the main thread can
-                // close the clients without this thread racing `td_receive`.
-                if TD_EXITING.load(Ordering::Relaxed) {
-                    break;
-                }
-                if let Some((update, client_id)) = tdlib::receive() {
-                    // The channel is unbounded, so this never actually blocks; it
-                    // just hands the update to the main loop. Pushing directly (rather
-                    // than spawning a future per update onto the main context) keeps
-                    // the enqueue work off the main thread.
-                    if sender.send_blocking((update, client_id)).is_err() {
-                        break;
-                    }
-                }
-            }
+        // Runs on a receiver thread. The channel is unbounded, so this never
+        // blocks; it fails only once the future above is gone, and then the
+        // update has nowhere to go.
+        tdlib::set_update_handler(move |update, client_id| {
+            _ = sender.try_send((update, client_id));
         });
-        *self.imp().td_thread.borrow_mut() = Some(handle);
     }
 
     /// Final teardown, called from the application's `shutdown` handler while
-    /// libtdjson is still fully alive: stops the receive thread, then retires
-    /// and destroys every client so the process can exit without live TDLib
+    /// libtdjson is still fully alive: stops the receiver threads, then
+    /// destroys every client so the process can exit without live TDLib
     /// connections. (Exiting via the deprecated global client instead aborts
     /// inside TDLib's static destructors.)
     pub(crate) fn shutdown(&self) {
-        TD_EXITING.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.imp().td_thread.borrow_mut().take() {
-            let _ = handle.join();
-        }
-        let ids: Vec<ClientId> = self.imp().clients.borrow().keys().copied().collect();
-        for id in ids {
-            tdlib::destroy_client(id);
-        }
-        tdlib::destroy_pending_clients();
+        tdlib::shutdown();
     }
 }
 

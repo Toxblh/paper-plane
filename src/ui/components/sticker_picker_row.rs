@@ -19,6 +19,17 @@ use crate::utils;
 const DEFAULT_CELL_SIZE: i32 = 85;
 const DEFAULT_STICKER_SIZE: i32 = 80;
 const DEFAULT_COLUMNS: i32 = 4;
+/// The narrowest a sticker cell gets: an 80 px sticker and 2 px on each side.
+/// A row has as many columns as cells of this width fit, and its cells share
+/// the whole width, so nothing is left empty at the trailing edge.
+const MIN_CELL_WIDTH: i32 = 84;
+
+/// How many cells at least `min_cell_width` wide fit in `width`, never fewer
+/// than `min_columns`.
+fn columns_for_width(width: i32, min_cell_width: i32, min_columns: usize) -> usize {
+    let fitting = (width.max(0) / min_cell_width.max(1)) as usize;
+    fitting.max(min_columns).max(1)
+}
 type ActivateSticker = Box<dyn Fn(tdlib::types::Sticker)>;
 type RemoveSticker = Box<dyn Fn(tdlib::types::Sticker)>;
 
@@ -148,6 +159,14 @@ mod imp {
                 move |_| obj.set_hovered(None)
             ));
             obj.add_controller(motion);
+
+            // Back in a window somebody looks at: the tick stopped itself when
+            // that ended (see `start_ticking`).
+            ui::activity::bind_animate(&*obj, |obj, animate| {
+                if animate {
+                    obj.start_ticking();
+                }
+            });
 
             // The hover-animation child. Hidden until a `Webm` cell is hovered;
             // `HoverLayout` allocates it over that cell. `ui::Sticker` downloads and
@@ -350,6 +369,11 @@ impl StickerPickerRow {
     /// The default sticker cell size / glyph size / column count, exposed so the picker can
     /// derive a column count from the available width and re-chunk to match.
     pub(crate) const CELL_SIZE: i32 = DEFAULT_CELL_SIZE;
+
+    /// The column count of sticker rows `width` wide (see [`MIN_CELL_WIDTH`]).
+    pub(crate) fn columns_for_width(width: i32) -> usize {
+        columns_for_width(width, MIN_CELL_WIDTH, 3)
+    }
     pub(crate) const STICKER_SIZE: i32 = DEFAULT_STICKER_SIZE;
     pub(crate) const COLUMNS: i32 = DEFAULT_COLUMNS;
 
@@ -422,12 +446,21 @@ impl StickerPickerRow {
             return;
         }
         self.add_tick_callback(|obj, clock| {
-            // Off-screen rows do no work: stop ticking until the row is mapped again
-            // (start_ticking re-registers on the next `map`).
-            if !obj.is_mapped() {
+            // Off-screen rows and rows in a window nobody looks at do no work: stop
+            // ticking until the row is mapped in an active window again
+            // (`activity::bind_animate` calls start_ticking then).
+            if !ui::activity::should_animate(obj) {
                 obj.imp().ticking.set(false);
                 return glib::ControlFlow::Break;
             }
+            // With looping off (the setting, or power saving) only the cell under
+            // the pointer animates; the others keep their static preview.
+            let only_cell = if ui::activity::loop_stickers() {
+                None
+            } else {
+                Some(obj.imp().hovered.get())
+            };
+            let max_fps = rlt::default_max_fps();
             let now = clock.frame_time();
             let scale = obj.scale_factor().max(1);
             let sticker_size = obj.imp().sticker_size.get();
@@ -444,12 +477,19 @@ impl StickerPickerRow {
                     let Some(meta) = anim.meta else {
                         continue;
                     };
+                    if only_cell.is_some_and(|hovered| hovered != Some(index)) {
+                        // Back to the static preview.
+                        if anim.texture.take().is_some() {
+                            dirty = true;
+                        }
+                        continue;
+                    }
                     animating = true;
                     // Don't pile up requests faster than the worker drains them.
                     if anim.pending {
                         continue;
                     }
-                    let frame = frame_index(&meta, now);
+                    let frame = frame_index(&meta, now, max_fps);
                     if frame == anim.frame && anim.texture.is_some() {
                         continue;
                     }
@@ -536,6 +576,11 @@ impl StickerPickerRow {
         if self.imp().hovered.replace(index) != index {
             self.update_hover_sticker();
             self.queue_draw();
+            // With looping off the tick runs only for the hovered cell and
+            // stops by itself: wake it for the new one.
+            if index.is_some() && ui::activity::should_animate(self) {
+                self.start_ticking();
+            }
         }
     }
 
@@ -978,12 +1023,21 @@ fn animation_origin() -> i64 {
     *ORIGIN.get_or_init(glib::monotonic_time)
 }
 
-/// The frame index for `meta` at monotonic time `frame_time_us`, looping.
-fn frame_index(meta: &rlt::AnimationMeta, frame_time_us: i64) -> usize {
-    let fps = meta.framerate.max(1.0);
-    let elapsed = (frame_time_us - animation_origin()).max(0) as f64;
-    let frames = (elapsed / 1_000_000.0 * fps) as i64;
-    frames.rem_euclid(meta.total_frames.max(1) as i64) as usize
+/// The frame index for `meta` at monotonic time `frame_time_us`, looping, with the
+/// frame rate capped to `max_fps` (0 for no cap).
+fn frame_index(meta: &rlt::AnimationMeta, frame_time_us: i64, max_fps: f64) -> usize {
+    let elapsed = (frame_time_us - animation_origin()).max(0);
+    frame_at(meta.framerate, meta.total_frames, elapsed, max_fps)
+}
+
+/// The frame of a looping animation `elapsed_us` after its start. Under a frame
+/// rate cap only every `rlt::frame_step`-th frame is shown, the same frames an
+/// `rlt::Animation` widget shows, so both share the entries of the frame cache.
+fn frame_at(framerate: f64, total_frames: usize, elapsed_us: i64, max_fps: f64) -> usize {
+    let fps = framerate.max(1.0);
+    let frames = (elapsed_us.max(0) as f64 / 1_000_000.0 * fps) as i64;
+    let frame = frames.rem_euclid(total_frames.max(1) as i64) as usize;
+    frame - frame % rlt::frame_step(fps, max_fps)
 }
 
 /// Device-pixel render size for a cell's animation frame (aspect-fit in the cell).
@@ -1033,5 +1087,51 @@ fn command_end(command: &tdlib::enums::VectorPathCommand) -> &tdlib::types::Poin
     match command {
         tdlib::enums::VectorPathCommand::Line(line) => &line.end_point,
         tdlib::enums::VectorPathCommand::CubicBezierCurve(curve) => &curve.end_point,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_fill_the_width() {
+        // A 360 px phone: 336 px between the row margins hold four stickers.
+        assert_eq!(columns_for_width(336, MIN_CELL_WIDTH, 3), 4);
+        assert_eq!(columns_for_width(335, MIN_CELL_WIDTH, 3), 3);
+        assert_eq!(columns_for_width(432 - 24, MIN_CELL_WIDTH, 3), 4);
+        assert_eq!(columns_for_width(420, MIN_CELL_WIDTH, 3), 5);
+        // Never fewer than the floor, whatever the width.
+        assert_eq!(columns_for_width(100, MIN_CELL_WIDTH, 3), 3);
+        assert_eq!(columns_for_width(0, MIN_CELL_WIDTH, 3), 3);
+        assert_eq!(columns_for_width(-5, MIN_CELL_WIDTH, 0), 1);
+        // Custom emoji cells.
+        assert_eq!(columns_for_width(360, 40, 4), 9);
+    }
+
+    #[test]
+    fn frames_follow_the_clock_and_loop() {
+        // 60 fps, 120 frames, no cap: one frame every 1/60 s.
+        assert_eq!(frame_at(60.0, 120, 0, 0.0), 0);
+        assert_eq!(frame_at(60.0, 120, 500_000, 0.0), 30);
+        assert_eq!(frame_at(60.0, 120, 2_000_000, 0.0), 0);
+        assert_eq!(frame_at(60.0, 120, 2_060_000, 0.0), 3);
+        // Degenerate metadata does not divide by zero.
+        assert_eq!(frame_at(0.0, 0, 1_000_000, 30.0), 0);
+    }
+
+    #[test]
+    fn the_cap_shows_every_other_frame_of_a_60_fps_sticker() {
+        for elapsed_us in (0..2_000_000).step_by(16_667) {
+            let frame = frame_at(60.0, 120, elapsed_us, 30.0);
+            assert_eq!(frame % 2, 0, "at {elapsed_us}");
+            // Never ahead of, and less than a step behind, the uncapped frame.
+            let uncapped = frame_at(60.0, 120, elapsed_us, 0.0);
+            assert!(frame <= uncapped && uncapped - frame < 2);
+        }
+        // A 30 fps sticker is not slowed down by a 30 fps cap.
+        assert_eq!(frame_at(30.0, 90, 500_000, 30.0), 15);
+        // Power saving: 15 fps shows every fourth frame of a 60 fps sticker.
+        assert_eq!(frame_at(60.0, 120, 500_000, 15.0), 28);
     }
 }

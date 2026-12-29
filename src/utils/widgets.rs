@@ -14,6 +14,7 @@ pub(crate) fn show_toast<W: IsA<gtk::Widget>>(widget: &W, title: impl Into<glib:
     overlay.add_toast(
         adw::Toast::builder()
             .title(title)
+            .use_markup(false)
             .timeout(3)
             .priority(adw::ToastPriority::High)
             .build(),

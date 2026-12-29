@@ -132,11 +132,27 @@ impl SectionRow {
 
                 let button = gtk::Button::builder()
                     .icon_name("clear-symbolic")
+                    .tooltip_text(gettext("Clear Recent Searches"))
                     .action_name("sidebar-search.clear-recent-chats")
                     .build();
                 button.add_css_class("flat");
                 button.insert_before(self, gtk::Widget::NONE);
                 imp.suffix.replace(Some(button.upcast()));
+            }
+            ui::SidebarSearchSectionType::Frequent => {
+                imp.label.set_text(Some(&gettext("Frequent Contacts")));
+            }
+            ui::SidebarSearchSectionType::Opened => {
+                imp.label.set_text(Some(&gettext("Recently Opened")));
+            }
+            ui::SidebarSearchSectionType::Messages => {
+                imp.label.set_text(Some(&gettext("Messages")));
+            }
+            ui::SidebarSearchSectionType::Hashtags => {
+                imp.label.set_text(Some(&gettext("Hashtags")));
+            }
+            ui::SidebarSearchSectionType::PublicPosts => {
+                imp.label.set_text(Some(&gettext("Public Posts")));
             }
         }
     }

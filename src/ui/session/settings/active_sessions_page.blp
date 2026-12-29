@@ -1,0 +1,77 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsActiveSessionsPage : Adw.NavigationPage {
+  title: _("Devices");
+  tag: "sessions";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup current_group {
+        title: _("This Device");
+      }
+
+      Adw.PreferencesGroup {
+        Adw.ButtonRow terminate_others_row {
+          styles ["destructive-action"]
+
+          title: _("Terminate All Other Sessions");
+          sensitive: false;
+        }
+      }
+
+      Adw.PreferencesGroup sessions_group {
+        title: _("Active Sessions");
+
+        Adw.ActionRow placeholder_row {
+          title: _("Loading…");
+        }
+      }
+
+      Adw.PreferencesGroup {
+        title: _("Automatically Terminate Old Sessions");
+
+        Adw.ComboRow ttl_row {
+          title: _("If Inactive For");
+          sensitive: false;
+
+          model: StringList {
+            strings [
+              _("1 week"),
+              _("1 month"),
+              _("3 months"),
+              _("6 months"),
+              _("1 year"),
+            ]
+          };
+        }
+      }
+
+      Adw.PreferencesGroup {
+        title: _("Link a Device");
+        description: _("Scan the QR code shown by another Telegram app with any QR reader and paste the link here to log that device in.");
+
+        Adw.EntryRow qr_link_row {
+          title: _("Login Link (tg://login?token=…)");
+          show-apply-button: true;
+        }
+      }
+
+      Adw.PreferencesGroup {
+        Adw.ActionRow websites_row {
+          title: _("Connected Websites");
+          subtitle: _("Websites where you logged in with Telegram");
+          activatable: true;
+
+          [suffix]
+          Image {
+            icon-name: "go-next-symbolic";
+          }
+        }
+      }
+    };
+  };
+}

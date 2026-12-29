@@ -1,0 +1,35 @@
+using Gtk 4.0;
+
+template $PaplMessageChecklist : $PaplMessageBase {
+  layout-manager: BinLayout {};
+
+  $PaplMessageBubble message_bubble {
+    styles ["checklist"]
+
+    prefix: Box {
+      styles ["content-card"]
+
+      orientation: vertical;
+      spacing: 6;
+
+      Label title_label {
+        styles ["heading"]
+
+        xalign: 0;
+        wrap: true;
+        wrap-mode: word_char;
+      }
+
+      Label kind_label {
+        styles ["dim-label", "caption"]
+
+        xalign: 0;
+      }
+
+      Box tasks_box {
+        orientation: vertical;
+        spacing: 2;
+      }
+    };
+  }
+}

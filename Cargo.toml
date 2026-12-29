@@ -21,7 +21,7 @@ qrcode-generator = { version = "6", default-features = false, features = ["qr"] 
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rlt = { package = "gtk-rlottie", git = "https://github.com/Yach0/gtk-rlottie-rs.git", tag = "v0.11.0" }
+rlt = { package = "gtk-rlottie", path = "vendor/gtk-rlottie" }
 shumate = { version = "0.8", package = "libshumate" }
 tdlib = { version = "1.4", package = "tdlib-rs", features = ["pkg-config"] }
 temp-dir = "0.2"
@@ -29,15 +29,47 @@ thiserror = "2.0.19"
 sys-locale = "0.3"
 unicode-segmentation = "1"
 
+# Development profile (meson -Dprofile=development, the Devel Flatpak, check.sh).
+# It keeps debug assertions, overflow checks and incremental builds, but is fast
+# enough to use on a phone: an unoptimised build decodes images, parses TDLib JSON
+# and runs GTK glue several times slower than release.
+[profile.dev]
+# Our crate: basic optimisation and inlining, still quick to rebuild.
+opt-level = 1
+
+# Every dependency, vendored path crates included (image, serde_json, tdlib-rs,
+# gtk-rs, gtk-rlottie, origami): full speed. They are built once and cached, so
+# this costs nothing on later rebuilds. Line tables keep file:line in backtraces
+# without the size and link time of full debug info.
+[profile.dev.package."*"]
+opt-level = 3
+debug = "line-tables-only"
+
+# Release profile, tuned for phones (RK3399, SDM845).
 [profile.release]
-lto = true
+# Speed over size: the hot paths are image/WebP decoding, JSON and layout glue,
+# and "s"/"z" would trade their speed for flash space that is not scarce.
+opt-level = 3
+# Fat LTO with one codegen unit gives the fastest and smallest binary. It needs
+# several GiB of RAM to link: when building on the phone itself use
+# `CARGO_PROFILE_RELEASE_LTO=thin`.
+lto = "fat"
 codegen-units = 1
+# Keep unwinding: a panic in a decode or worker task must fail that task, not
+# take the whole client down.
+panic = "unwind"
+# No debug info, but keep the symbol table so RUST_BACKTRACE still names frames.
+debug = false
+strip = "debuginfo"
 
 # Vendored tdlib-rs whose bundled TL schema (tl/api.tl) is upgraded to TDLib 1.8.66.
 # The published tdlib-rs 1.4.0 only ships the 1.8.61 schema; keep this until an upstream
 # release targets 1.8.66. The native tdjson pinned in the flatpak manifest must match.
 [patch.crates-io]
 tdlib-rs = { path = "vendor/tdlib-rs" }
+
+# gtk-rlottie is vendored in vendor/gtk-rlottie (a path dependency above): it carries
+# local fixes for idle wake-ups, an fps cap and an adjustable frame cache budget.
 
 # Vendored origami built against GTK v4_20 for native hosts without GTK 4.21
 # (upstream tag v0.10.0 pins v4_22, which only the GNOME 50 SDK provides).

@@ -1,0 +1,82 @@
+using Gtk 4.0;
+
+template $PaplMessageGiveaway : $PaplMessageBase {
+  layout-manager: BinLayout {};
+
+  $PaplMessageBubble message_bubble {
+    styles ["giveaway"]
+
+    prefix: Box {
+      styles ["content-card"]
+
+      orientation: vertical;
+      spacing: 4;
+      margin-bottom: 18;
+
+      Label emoji_label {
+        styles ["giveaway-emoji"]
+
+        label: "🎁";
+      }
+
+      Label title_label {
+        styles ["heading"]
+
+        justify: center;
+        wrap: true;
+      }
+
+      Label prize_label {
+        justify: center;
+        wrap: true;
+        wrap-mode: word_char;
+      }
+
+      Label participants_heading {
+        styles ["heading"]
+
+        margin-top: 6;
+        justify: center;
+        wrap: true;
+      }
+
+      Label participants_label {
+        justify: center;
+        wrap: true;
+        wrap-mode: word_char;
+      }
+
+      Label date_heading {
+        styles ["heading"]
+
+        margin-top: 6;
+        justify: center;
+        wrap: true;
+      }
+
+      Label date_label {
+        justify: center;
+        wrap: true;
+        wrap-mode: word_char;
+      }
+
+      Label footer_label {
+        styles ["dim-label", "caption"]
+
+        visible: false;
+        margin-top: 6;
+        justify: center;
+        wrap: true;
+        wrap-mode: word_char;
+      }
+
+      Button info_button {
+        styles ["inline-keyboard-button"]
+
+        label: _("Learn More");
+        margin-top: 6;
+        clicked => $on_info_clicked() swapped;
+      }
+    };
+  }
+}

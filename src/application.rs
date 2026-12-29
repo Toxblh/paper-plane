@@ -19,6 +19,208 @@ use crate::ui;
 use crate::ui::InitialView;
 use crate::utils;
 
+/// How long a link received at startup waits for the window's account to
+/// load: `OPEN_URI_ATTEMPTS` polls, `OPEN_URI_RETRY_INTERVAL` apart.
+const OPEN_URI_ATTEMPTS: u32 = 60;
+const OPEN_URI_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The notifications TDLib considers active, by client and notification
+/// group, so that TDLib can be told when the user has dealt with them.
+#[derive(Debug, Default)]
+pub(crate) struct NotificationTracker {
+    /// `(client, group)` to the group's chat and its active notification ids.
+    groups: HashMap<(ClientId, i32), (ChatId, std::collections::BTreeSet<i32>)>,
+}
+
+/// The active notifications of one group, as taken from the tracker.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TrackedGroup {
+    pub(crate) group_id: i32,
+    pub(crate) notification_ids: Vec<i32>,
+}
+
+impl TrackedGroup {
+    /// The argument of `removeNotificationGroup`: everything up to the
+    /// newest notification the user has seen.
+    pub(crate) fn max_notification_id(&self) -> i32 {
+        self.notification_ids.iter().copied().max().unwrap_or(0)
+    }
+}
+
+impl NotificationTracker {
+    /// Applies an `updateNotificationGroup`.
+    pub(crate) fn apply(
+        &mut self,
+        client_id: ClientId,
+        group_id: i32,
+        chat_id: ChatId,
+        added: impl IntoIterator<Item = i32>,
+        removed: &[i32],
+    ) {
+        let key = (client_id, group_id);
+        let (group_chat_id, ids) = self.groups.entry(key).or_default();
+        *group_chat_id = chat_id;
+        ids.extend(added);
+        for id in removed {
+            ids.remove(id);
+        }
+        if ids.is_empty() {
+            self.groups.remove(&key);
+        }
+    }
+
+    /// Takes the active groups of a chat: the user is looking at the chat
+    /// now, so its notifications are done with.
+    pub(crate) fn take_chat(&mut self, client_id: ClientId, chat_id: ChatId) -> Vec<TrackedGroup> {
+        let keys: Vec<_> = self
+            .groups
+            .iter()
+            .filter(|((client, _), (chat, _))| *client == client_id && *chat == chat_id)
+            .map(|(key, _)| *key)
+            .collect();
+        let mut groups: Vec<_> = keys
+            .into_iter()
+            .filter_map(|key| {
+                self.groups.remove(&key).map(|(_, ids)| TrackedGroup {
+                    group_id: key.1,
+                    notification_ids: ids.into_iter().collect(),
+                })
+            })
+            .collect();
+        groups.sort_by_key(|group| group.group_id);
+        groups
+    }
+}
+
+fn in_flatpak() -> bool {
+    std::path::Path::new("/.flatpak-info").exists()
+}
+
+/// The arguments of the autostart entry: started at login the application
+/// runs as a service, that is without opening a window.
+fn background_command_line(in_flatpak: bool, executable: Option<&str>) -> Vec<String> {
+    let executable = match executable {
+        // The portal wraps the command in `flatpak run` itself.
+        Some(executable) if !in_flatpak => executable,
+        _ => "paper-plane",
+    };
+    vec![executable.to_owned(), "--gapplication-service".to_owned()]
+}
+
+/// Asks the desktop, through `org.freedesktop.portal.Background`, to let the
+/// application run without a window and to start it at login (or to stop
+/// doing so). Desktops without the portal just keep the process alive; the
+/// request then fails, which is harmless.
+async fn request_background(background: bool, autostart: bool) -> Result<(), glib::Error> {
+    let connection = gio::bus_get_future(gio::BusType::Session).await?;
+
+    let executable = std::env::current_exe().ok();
+    let command_line = background_command_line(
+        in_flatpak(),
+        executable.as_deref().and_then(|path| path.to_str()),
+    );
+
+    let options = glib::VariantDict::new(None);
+    options.insert_value(
+        "reason",
+        &gettext("Receive messages and show notifications while the window is closed")
+            .to_variant(),
+    );
+    options.insert_value("autostart", &autostart.to_variant());
+    options.insert_value("commandline", &command_line.to_variant());
+    options.insert_value("dbus-activatable", &false.to_variant());
+    // No parent window: the request must not depend on one being open.
+    let parameters = glib::Variant::tuple_from_iter(["".to_variant(), options.end()]);
+
+    log::debug!("Background portal request: background={background} autostart={autostart}");
+    connection
+        .call_future(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Background",
+            "RequestBackground",
+            Some(&parameters),
+            None,
+            gio::DBusCallFlags::NONE,
+            -1,
+        )
+        .await
+        .map(|_| ())
+}
+
+/// Handles a link while `client` is still logging in. TDLib can classify
+/// links before authorization; only a login code and a proxy are useful at
+/// that point.
+async fn open_link_before_login(window: &ui::Window, client: &model::Client, link: String) {
+    use tdlib::enums::InternalLinkType;
+
+    let link_type = match tdlib::functions::get_internal_link_type(link, client.id()).await {
+        Ok(link_type) => link_type,
+        Err(e) => {
+            utils::show_toast(window, e.message);
+            return;
+        }
+    };
+    match link_type {
+        InternalLinkType::AuthenticationCode(data) => {
+            let code_state = client
+                .state()
+                .and_downcast::<model::ClientStateAuth>()
+                .and_then(|auth| auth.state())
+                .and_downcast::<model::ClientStateAuthCode>();
+            match code_state {
+                Some(state) => {
+                    if let Err(e) = state.send_code(data.code).await {
+                        utils::show_toast(window, e.message);
+                    }
+                }
+                None => utils::show_toast(
+                    window,
+                    gettext("Enter your phone number first, then open the link again"),
+                ),
+            }
+        }
+        InternalLinkType::Proxy(data) => match data.proxy {
+            Some(proxy) => {
+                let (kind, secret, username, password) = match proxy.r#type {
+                    tdlib::enums::ProxyType::Mtproto(data) => (
+                        utils::proxy_link::ProxyKindTag::Mtproto,
+                        data.secret,
+                        String::new(),
+                        String::new(),
+                    ),
+                    tdlib::enums::ProxyType::Socks5(data) => (
+                        utils::proxy_link::ProxyKindTag::Socks5,
+                        String::new(),
+                        data.username,
+                        data.password,
+                    ),
+                    tdlib::enums::ProxyType::Http(data) => (
+                        utils::proxy_link::ProxyKindTag::Http,
+                        String::new(),
+                        data.username,
+                        data.password,
+                    ),
+                };
+                let link = utils::proxy_link::ProxyLink {
+                    server: proxy.server,
+                    port: u16::try_from(proxy.port).unwrap_or_default(),
+                    kind,
+                    secret,
+                    username,
+                    password,
+                    name: None,
+                };
+                ui::ProxyEditor::for_link(window.upcast_ref(), client, &link);
+            }
+            None => utils::show_toast(window, gettext("The proxy link is invalid")),
+        },
+        // Everything else needs a logged-in account; the full, per-variant
+        // dispatcher is `ui::session::link_handler`.
+        _ => utils::show_toast(window, gettext("Log in to open this link")),
+    }
+}
+
 mod imp {
     use super::*;
 
@@ -29,6 +231,21 @@ mod imp {
         /// Which window currently displays a given chat, so a chat can't be opened in
         /// a second separate window. Updated as each window navigates.
         pub(super) open_chats: RefCell<HashMap<(ClientId, ChatId), glib::WeakRef<ui::Window>>>,
+        /// The desktop notification of each ringing incoming call, by client
+        /// and call, so it can be withdrawn the moment the call stops ringing.
+        pub(super) call_notifications: RefCell<HashMap<(ClientId, i32), String>>,
+        /// Kept alive for the change handlers of the two badge keys.
+        pub(super) badge_settings: OnceCell<utils::PaperPlaneSettings>,
+        /// The main chat lists whose unread counts are already watched.
+        pub(super) watched_unread: RefCell<Vec<glib::WeakRef<model::ChatList>>>,
+        /// The notifications TDLib has active, to remove them from TDLib
+        /// once the user opened their chat from a notification.
+        pub(super) notifications: RefCell<NotificationTracker>,
+        /// Keeps the application running without a window ("run in
+        /// background"); `None` when the setting is off.
+        pub(super) background_hold: RefCell<Option<gio::ApplicationHoldGuard>>,
+        /// Kept alive for the change handlers of the background keys.
+        pub(super) background_settings: OnceCell<utils::PaperPlaneSettings>,
     }
 
     #[glib::object_subclass]
@@ -56,6 +273,19 @@ mod imp {
             window.present();
         }
 
+        /// `tg:` and `t.me` links handed over by the desktop (the app is the
+        /// `x-scheme-handler/tg` handler) or by a second invocation, which
+        /// single-instance activation forwards here.
+        fn open(&self, files: &[gio::File], _hint: &str) {
+            log::debug!("GtkApplication<Application>::open");
+
+            let obj = self.obj();
+            obj.activate();
+            for file in files {
+                obj.open_uri(file.uri().to_string(), OPEN_URI_ATTEMPTS);
+            }
+        }
+
         fn startup(&self) {
             log::debug!("GtkApplication<Application>::startup");
 
@@ -66,6 +296,10 @@ mod imp {
             self.parent_startup();
 
             let obj = self.obj();
+
+            // Before any window: the gate that tells widgets whether anybody
+            // can see them, with the animation frame rate cap and cache budget.
+            ui::activity::init();
 
             // Set icons for shell
             gtk::Window::set_default_icon_name(config::APP_ID);
@@ -81,14 +315,54 @@ mod imp {
                     obj.handle_notifications(notification_group, session);
                 }
             ));
+            // The unread count in the window title follows every account.
+            client_manager.connect_client_logged_in(clone!(
+                #[weak]
+                obj,
+                move |_, _| {
+                    // The client's session state is set right after the signal.
+                    glib::idle_add_local_once(clone!(
+                        #[weak]
+                        obj,
+                        move || obj.watch_unread_counts()
+                    ));
+                }
+            ));
+            client_manager.connect_client_removed(clone!(
+                #[weak]
+                obj,
+                move |_, _| {
+                    glib::idle_add_local_once(clone!(
+                        #[weak]
+                        obj,
+                        move || obj.update_unread_badge()
+                    ));
+                }
+            ));
             self.client_manager
                 .set(client_manager)
                 .expect("Client manager already set.");
+            let badge_settings = utils::PaperPlaneSettings::default();
+            for key in ["badge-include-muted", "badge-count-messages"] {
+                badge_settings.connect_changed(
+                    Some(key),
+                    clone!(
+                        #[weak]
+                        obj,
+                        move |_, _| obj.update_unread_badge()
+                    ),
+                );
+            }
+            self.badge_settings.set(badge_settings).ok();
 
             obj.setup_gactions();
+            ui::setup_app_settings(&*obj);
+            obj.setup_session_actions();
+            ui::Session::register_call_app_actions(&obj);
             obj.setup_accels();
             obj.load_color_scheme();
             obj.setup_automation();
+            obj.setup_background();
         }
 
         fn shutdown(&self) {
@@ -126,6 +400,7 @@ impl Application {
         glib::Object::builder()
             .property("application-id", config::APP_ID)
             .property("resource-base-path", "/app/drey/paper-plane/")
+            .property("flags", gio::ApplicationFlags::HANDLES_OPEN)
             .build()
     }
 
@@ -138,11 +413,15 @@ impl Application {
     }
 
     /// A window to use as a last-resort target for actions that have no better one.
-    /// Panics only if the application is running with no window at all, which no action
-    /// path can reach.
+    /// While the application runs in the background there is none: one is opened,
+    /// as on activation.
     pub(crate) fn main_window(&self) -> ui::Window {
-        self.existing_window()
-            .expect("the application has no window")
+        self.existing_window().unwrap_or_else(|| {
+            let window = ui::Window::new(self);
+            window.init_session(InitialView::RestoreLast);
+            window.present();
+            window
+        })
     }
 
     pub(crate) fn client_manager(&self) -> model::ClientManager {
@@ -178,6 +457,124 @@ impl Application {
         let window = ui::Window::new(self);
         window.init_session(InitialView::Account(client.clone()));
         window.present();
+    }
+
+    /// Opens a window on a chat while the application runs in the background
+    /// (a notification was activated and there is no window to show it in).
+    fn present_window_from_background(
+        &self,
+        client_id: ClientId,
+        chat_id: ChatId,
+        message_id: i64,
+        forum_topic_id: i32,
+    ) {
+        let client = self
+            .client_manager()
+            .sessions()
+            .into_iter()
+            .map(|session| session.client_())
+            .find(|client| client.id() == client_id);
+        let Some(client) = client else {
+            // The account is gone or not logged in any more.
+            self.activate();
+            return;
+        };
+        let window = ui::Window::new(self);
+        window.init_session(InitialView::Chat(client, chat_id));
+        window.present();
+        if forum_topic_id != 0 {
+            // The session view of the new window is built by now or in
+            // this main loop turn; the topic is opened right after.
+            glib::idle_add_local_once(clone!(
+                #[weak]
+                window,
+                move || {
+                    window.select_chat_open_topic(client_id, chat_id, forum_topic_id, message_id);
+                }
+            ));
+        }
+    }
+
+    /// "Run in background": with the `run-in-background` setting on, closing
+    /// the last window leaves the application running so that messages and
+    /// notifications keep arriving; activating it (the launcher, a
+    /// notification) opens a window again and "Quit" (Ctrl+Q) really quits.
+    ///
+    /// In the background there is no window, hence no widget, no texture and
+    /// no animation: what remains is TDLib (its threads and network
+    /// connections, told `online = false`, with its own timers such as the
+    /// keep-alive pings), the thread that waits for its updates, and the
+    /// models that those updates keep current.
+    fn setup_background(&self) {
+        let settings = utils::PaperPlaneSettings::default();
+        for key in ["run-in-background", "autostart"] {
+            settings.connect_changed(
+                Some(key),
+                clone!(
+                    #[weak(rename_to = app)]
+                    self,
+                    move |_, _| app.apply_background_settings(true)
+                ),
+            );
+        }
+        self.imp().background_settings.set(settings).ok();
+
+        // The last window is gone: nobody is looking, whatever the window
+        // reported while it was closing.
+        self.connect_window_removed(|app, _| {
+            if app.existing_window().is_none() && app.imp().background_hold.borrow().is_some() {
+                log::info!("No window left: running in the background");
+                app.set_all_offline();
+            }
+        });
+
+        self.apply_background_settings(false);
+    }
+
+    /// Takes or drops the hold that keeps the application alive without a
+    /// window, and tells the desktop (the Background portal) about it.
+    /// `changed` is false at start-up, when a setting that is off needs no
+    /// request.
+    fn apply_background_settings(&self, changed: bool) {
+        let imp = self.imp();
+        let Some(settings) = imp.background_settings.get() else {
+            return;
+        };
+        // The demo mode is for benchmarks and screenshots: its process must
+        // end with its window.
+        let background = settings.boolean("run-in-background") && !crate::demo::is_enabled();
+        let autostart = background && settings.boolean("autostart");
+
+        if background {
+            if imp.background_hold.borrow().is_none() {
+                let guard = self.hold();
+                imp.background_hold.replace(Some(guard));
+            }
+        } else {
+            // Without a window this ends the application.
+            imp.background_hold.take();
+        }
+
+        // At start-up the portal is asked only for what it has to do: the
+        // autostart entry, and inside Flatpak the permission to stay. A
+        // changed setting is always passed on (it also removes the entry).
+        if changed || autostart || (background && in_flatpak()) {
+            utils::spawn(async move {
+                if let Err(e) = request_background(background, autostart).await {
+                    log::debug!("The Background portal did not take the request: {e}");
+                }
+            });
+        }
+    }
+
+    /// Tells TDLib that the user is not looking at any account.
+    fn set_all_offline(&self) {
+        for session in self.client_manager().sessions() {
+            let client = session.client_();
+            utils::spawn(async move {
+                client.set_online(false).await;
+            });
+        }
     }
 
     /// The window currently displaying `(client_id, chat_id)`, if any. Prunes the entry
@@ -260,10 +657,21 @@ impl Application {
             self,
             move |_, data| {
                 let (client_id, chat_id, message_id, forum_topic_id) = data.unwrap().get().unwrap();
+                app.dismiss_chat_notifications(client_id, chat_id);
                 // Prefer a window already showing this chat; otherwise the primary one.
-                let window = app
+                let Some(window) = app
                     .window_showing_chat(client_id, chat_id)
-                    .unwrap_or_else(|| app.main_window());
+                    .or_else(|| app.existing_window())
+                else {
+                    // Running in the background, without a window.
+                    app.present_window_from_background(
+                        client_id,
+                        chat_id,
+                        message_id,
+                        forum_topic_id,
+                    );
+                    return;
+                };
                 window.present();
                 if forum_topic_id != 0 {
                     window.select_chat_open_topic(client_id, chat_id, forum_topic_id, message_id);
@@ -302,6 +710,139 @@ impl Application {
         self.add_action(&action_new_login_test_server);
     }
 
+    /// Keyboard navigation and link actions. They are application actions (not
+    /// widget actions) so their accelerators work wherever the focus is; each
+    /// one acts on the session shown in the focused window.
+    fn setup_session_actions(&self) {
+        fn add(
+            app: &Application,
+            name: &str,
+            parameter_type: Option<&glib::VariantTy>,
+            f: impl Fn(&ui::Session, Option<&glib::Variant>) + 'static,
+        ) {
+            let action = gio::SimpleAction::new(name, parameter_type);
+            action.connect_activate(clone!(
+                #[weak]
+                app,
+                move |_, parameter| {
+                    if let Some(session) = app.focused_session() {
+                        f(&session, parameter);
+                    }
+                }
+            ));
+            app.add_action(&action);
+        }
+
+        // Quick switcher: focus the chat search. Application accelerators
+        // run before the focused widget sees the key, so while a message
+        // entry has the focus this hands Ctrl+K over to it: there it is the
+        // link shortcut, as in Telegram Desktop.
+        add(self, "search-chats", None, |session, _| {
+            match focused_message_entry(session) {
+                Some(entry) => entry.show_link_popover(),
+                None => session.begin_chats_search(),
+            }
+        });
+        add(self, "previous-chat", None, |session, _| {
+            session.select_adjacent_chat(false)
+        });
+        add(self, "next-chat", None, |session, _| {
+            session.select_adjacent_chat(true)
+        });
+        // Folder by position in the folder bar (0-based).
+        add(
+            self,
+            "select-folder",
+            Some(glib::VariantTy::INT32),
+            |session, parameter| {
+                if let Some(index) = parameter.and_then(|parameter| parameter.get::<i32>())
+                    && let Ok(index) = u32::try_from(index)
+                {
+                    session.select_folder(index);
+                }
+            },
+        );
+        // Likewise Ctrl+Shift+M: monospace in a focused message entry.
+        add(self, "toggle-mute", None, |session, _| {
+            match focused_message_entry(session) {
+                Some(entry) => entry.toggle_code_format(),
+                None => session.toggle_current_chat_mute(),
+            }
+        });
+        // Open the Telegram link held by the clipboard.
+        add(self, "paste-link", None, |session, _| session.paste_link());
+        // Open a link given as the parameter (used by the automation bridge
+        // and `gapplication action`).
+        add(
+            self,
+            "open-link",
+            Some(glib::VariantTy::STRING),
+            |session, parameter| {
+                if let Some(link) = parameter.and_then(|parameter| parameter.str())
+                    && !session.open_link(link)
+                {
+                    utils::show_toast(session, gettext("This link can't be opened"));
+                }
+            },
+        );
+    }
+
+    /// The session shown in the focused window, if its account is logged in.
+    fn focused_session(&self) -> Option<ui::Session> {
+        let window = self
+            .active_window()
+            .and_downcast::<ui::Window>()
+            .or_else(|| self.existing_window())?;
+        utils::descendant::<_, ui::Session>(&window)
+    }
+
+    /// Opens a link received from outside (see `open`). The window may still
+    /// be starting up, so the link waits for the account's session or login
+    /// page to exist, retrying up to `attempts` times.
+    fn open_uri(&self, uri: String, attempts: u32) {
+        let Some(link) = utils::tg_link::normalize(&uri) else {
+            log::warn!("Ignoring an unsupported URI: {uri}");
+            return;
+        };
+
+        if let Some(session) = self.focused_session() {
+            session.open_telegram_link(link);
+            return;
+        }
+
+        // No session: the account is not logged in (yet). A few links make
+        // sense on the login page itself.
+        let window = self.existing_window();
+        let auth_client = window
+            .as_ref()
+            .and_then(|window| window.client_manager_view().active_client())
+            .filter(|client| {
+                client
+                    .state()
+                    .and_downcast::<model::ClientStateAuth>()
+                    .is_some_and(|auth| auth.state().is_some())
+            });
+        if let (Some(window), Some(client)) = (window, auth_client) {
+            utils::spawn(async move {
+                open_link_before_login(&window, &client, link).await;
+            });
+            return;
+        }
+
+        if attempts == 0 {
+            log::warn!("No session became available to open {link}");
+            return;
+        }
+        glib::timeout_add_local_once(
+            OPEN_URI_RETRY_INTERVAL,
+            clone!(
+                #[weak(rename_to = app)]
+                self,
+                move || app.open_uri(uri, attempts - 1)
+            ),
+        );
+    }
+
     /// The currently focused window, or the primary one if none is focused.
     fn focused_window(&self) -> ui::Window {
         self.active_window()
@@ -309,10 +850,24 @@ impl Application {
             .unwrap_or_else(|| self.main_window())
     }
 
-    // Sets up keyboard shortcuts
+    // Sets up keyboard shortcuts. `<primary>k` and `<primary><shift>m` are
+    // shared with the message entry (see `focused_message_entry`).
     fn setup_accels(&self) {
         self.set_accels_for_action("app.quit", &["<primary>q"]);
         self.set_accels_for_action("win.show-shortcuts", &["<primary>question"]);
+
+        // Chat list navigation (Telegram Desktop's bindings).
+        self.set_accels_for_action("app.search-chats", &["<primary>k"]);
+        self.set_accels_for_action("app.previous-chat", &["<alt>Up"]);
+        self.set_accels_for_action("app.next-chat", &["<alt>Down"]);
+        for number in 1..=9 {
+            self.set_accels_for_action(
+                &format!("app.select-folder({})", number - 1),
+                &[&format!("<primary>{number}")],
+            );
+        }
+        self.set_accels_for_action("app.toggle-mute", &["<primary><shift>m"]);
+        self.set_accels_for_action("app.paste-link", &["<primary><shift>l"]);
     }
 
     fn load_color_scheme(&self) {
@@ -388,6 +943,18 @@ impl Application {
 
         let chat = session.chat(notification_group.0.chat_id);
 
+        self.imp().notifications.borrow_mut().apply(
+            session.client_().id(),
+            notification_group.0.notification_group_id,
+            notification_group.0.chat_id,
+            notification_group
+                .0
+                .added_notifications
+                .iter()
+                .map(|notification| notification.id),
+            &notification_group.0.removed_notification_ids,
+        );
+
         for notification in notification_group.0.added_notifications {
             let notification_id = notification.id;
             // Where activation should land: (message, forum topic), 0 = none.
@@ -434,12 +1001,16 @@ impl Application {
 
                     Some(notification)
                 }
-                tdlib::enums::NotificationType::NewCall(_) => {
-                    let body = gettext("Incoming call");
-                    let notification = gio::Notification::new(&chat.title());
-                    notification.set_body(Some(&body));
-
-                    Some(notification)
+                tdlib::enums::NotificationType::NewCall(data) => {
+                    self.imp().call_notifications.borrow_mut().insert(
+                        (session.client_().id(), data.call_id),
+                        notification_id.to_string(),
+                    );
+                    Some(ui::Session::incoming_call_notification(
+                        &chat.title(),
+                        session.client_().id(),
+                        data.call_id,
+                    ))
                 }
                 _ => None,
             };
@@ -497,7 +1068,201 @@ impl Application {
         }
 
         for notification_id in notification_group.0.removed_notification_ids {
-            self.withdraw_notification(&notification_id.to_string());
+            let notification_id = notification_id.to_string();
+            self.imp()
+                .call_notifications
+                .borrow_mut()
+                .retain(|_, id| *id != notification_id);
+            self.withdraw_notification(&notification_id);
         }
+    }
+
+    /// The user reacted to a notification of this chat: withdraws the chat's
+    /// other desktop notifications and tells TDLib that the groups were
+    /// seen, so it neither keeps them active nor shows them again.
+    ///
+    /// `GNotification` reports activation only; a notification swept away in
+    /// the shell stays active in TDLib until its message is read.
+    fn dismiss_chat_notifications(&self, client_id: ClientId, chat_id: ChatId) {
+        let groups = self
+            .imp()
+            .notifications
+            .borrow_mut()
+            .take_chat(client_id, chat_id);
+        for group in groups {
+            for notification_id in &group.notification_ids {
+                self.withdraw_notification(&notification_id.to_string());
+            }
+            let (group_id, max_notification_id) = (group.group_id, group.max_notification_id());
+            utils::spawn(async move {
+                if let Err(e) = tdlib::functions::remove_notification_group(
+                    group_id,
+                    max_notification_id,
+                    client_id,
+                )
+                .await
+                {
+                    log::warn!("Failed to remove the notification group {group_id}: {e:?}");
+                }
+            });
+        }
+    }
+
+    /// Connects the unread counts of every account not watched yet.
+    fn watch_unread_counts(&self) {
+        for session in self.client_manager().sessions() {
+            let list = session.main_chat_list();
+            let known = self
+                .imp()
+                .watched_unread
+                .borrow()
+                .iter()
+                .any(|watched| watched.upgrade().as_ref() == Some(&list));
+            if known {
+                continue;
+            }
+            for property in [
+                "unread-chat-count",
+                "unread-unmuted-chat-count",
+                "unread-message-count",
+                "unread-unmuted-message-count",
+            ] {
+                list.connect_notify_local(
+                    Some(property),
+                    clone!(
+                        #[weak(rename_to = app)]
+                        self,
+                        move |_, _| app.update_unread_badge()
+                    ),
+                );
+            }
+            let mut watched = self.imp().watched_unread.borrow_mut();
+            watched.retain(|list| list.upgrade().is_some());
+            watched.push(list.downgrade());
+        }
+        self.update_unread_badge();
+    }
+
+    /// Shows the unread count of all accounts in the title of the main
+    /// windows ("(3) Paper Plane"), the place a desktop shows per window.
+    /// What is counted follows `badge-include-muted` and
+    /// `badge-count-messages`.
+    fn update_unread_badge(&self) {
+        let settings = utils::PaperPlaneSettings::default();
+        let include_muted = settings.boolean("badge-include-muted");
+        let count_messages = settings.boolean("badge-count-messages");
+        let count: i32 = self
+            .client_manager()
+            .sessions()
+            .iter()
+            .map(|session| {
+                session
+                    .main_chat_list()
+                    .badge_count(include_muted, count_messages)
+            })
+            .sum();
+        let title = if count > 0 {
+            format!("({count}) Paper Plane")
+        } else {
+            String::from("Paper Plane")
+        };
+        for window in self.windows() {
+            if window.is::<ui::Window>() && window.title().as_deref() != Some(title.as_str()) {
+                window.set_title(Some(&title));
+            }
+        }
+    }
+
+    /// Withdraws the notification of an incoming call that stopped ringing
+    /// (answered, declined or over). TDLib removes its notification too, but
+    /// only with the next notification group update.
+    pub(crate) fn withdraw_call_notification(&self, client_id: ClientId, call_id: i32) {
+        let notification_id = self
+            .imp()
+            .call_notifications
+            .borrow_mut()
+            .remove(&(client_id, call_id));
+        if let Some(notification_id) = notification_id {
+            self.withdraw_notification(&notification_id);
+        }
+    }
+}
+
+/// The message entry holding the keyboard focus in the window of `session`,
+/// if any: the composer, or the caption entry of a dialog over it. Its
+/// formatting shortcuts take precedence over the application accelerators
+/// with the same keys.
+fn focused_message_entry(session: &ui::Session) -> Option<ui::MessageEntry> {
+    let focus = gtk::prelude::RootExt::focus(&session.root()?)?;
+    utils::ancestor::<_, ui::MessageEntry>(&focus)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracker_follows_group_updates() {
+        let mut tracker = NotificationTracker::default();
+        tracker.apply(1, 10, 100, [1, 2, 3], &[]);
+        tracker.apply(1, 10, 100, [4], &[1]);
+
+        let groups = tracker.take_chat(1, 100);
+        assert_eq!(
+            groups,
+            [TrackedGroup {
+                group_id: 10,
+                notification_ids: vec![2, 3, 4],
+            }]
+        );
+        assert_eq!(groups[0].max_notification_id(), 4);
+        // Taken once.
+        assert!(tracker.take_chat(1, 100).is_empty());
+    }
+
+    #[test]
+    fn autostart_runs_as_a_service() {
+        assert_eq!(
+            background_command_line(false, Some("/usr/bin/paper-plane")),
+            ["/usr/bin/paper-plane", "--gapplication-service"]
+        );
+        // Inside Flatpak the path of the sandbox means nothing to the host.
+        assert_eq!(
+            background_command_line(true, Some("/app/bin/paper-plane")),
+            ["paper-plane", "--gapplication-service"]
+        );
+        assert_eq!(
+            background_command_line(false, None),
+            ["paper-plane", "--gapplication-service"]
+        );
+    }
+
+    #[test]
+    fn tracker_forgets_emptied_groups() {
+        let mut tracker = NotificationTracker::default();
+        tracker.apply(1, 10, 100, [1, 2], &[]);
+        tracker.apply(1, 10, 100, [], &[1, 2]);
+        assert!(tracker.take_chat(1, 100).is_empty());
+        // Removing from an unknown group leaves nothing behind either.
+        tracker.apply(1, 11, 100, [], &[7]);
+        assert!(tracker.take_chat(1, 100).is_empty());
+    }
+
+    #[test]
+    fn tracker_separates_chats_and_clients() {
+        let mut tracker = NotificationTracker::default();
+        // A chat can have several groups (messages, mentions).
+        tracker.apply(1, 10, 100, [1], &[]);
+        tracker.apply(1, 11, 100, [2], &[]);
+        tracker.apply(1, 12, 200, [3], &[]);
+        tracker.apply(2, 10, 100, [4], &[]);
+
+        let groups = tracker.take_chat(1, 100);
+        assert_eq!(
+            groups.iter().map(|group| group.group_id).collect::<Vec<_>>(),
+            [10, 11]
+        );
+        assert_eq!(tracker.take_chat(1, 200).len(), 1);
+        assert_eq!(tracker.take_chat(2, 100)[0].notification_ids, [4]);
     }
 }

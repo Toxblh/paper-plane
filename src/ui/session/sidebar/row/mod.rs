@@ -13,6 +13,7 @@ use crate::model;
 use crate::ui;
 use crate::utils;
 
+mod menu_actions;
 mod updates;
 
 pub(crate) use self::updates::timestamp_text;
@@ -31,6 +32,9 @@ mod imp {
         /// comment's bug). One popover per row keeps the action muxer chain
         /// stable.
         pub(super) menu: OnceCell<gtk::PopoverMenu>,
+        /// The menu section holding the folder entries, refilled before each
+        /// popup (see `menu_actions`).
+        pub(super) folder_section: OnceCell<gtk::gio::Menu>,
         pub(super) item_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) session_signal_group: OnceCell<glib::SignalGroup>,
@@ -60,9 +64,9 @@ mod imp {
         #[template_child]
         pub(super) forum_chip_2_name: TemplateChild<gtk::Label>,
         #[template_child]
-        pub(super) forum_chip_1_emoji: TemplateChild<gtk::Picture>,
+        pub(super) forum_chip_1_emoji: TemplateChild<gtk::Image>,
         #[template_child]
-        pub(super) forum_chip_2_emoji: TemplateChild<gtk::Picture>,
+        pub(super) forum_chip_2_emoji: TemplateChild<gtk::Image>,
         #[template_child]
         pub(super) title: TemplateChild<ui::ChatTitle>,
         #[template_child]
@@ -85,6 +89,8 @@ mod imp {
         pub(super) unread_mention_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) unread_count_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) unread_reaction_icon: TemplateChild<gtk::Label>,
     }
 
     #[glib::object_subclass]
@@ -118,6 +124,7 @@ mod imp {
             klass.install_action("sidebar-row.open-in-window", None, move |widget, _, _| {
                 widget.open_in_separate_window()
             });
+            menu_actions::install(klass);
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -141,11 +148,13 @@ mod imp {
             let obj = &*self.obj();
             self.menu
                 .get_or_init(|| {
-                    let menu = gtk::Builder::from_resource(
+                    let builder = gtk::Builder::from_resource(
                         "/app/drey/paper-plane/ui/session/sidebar/row_menu.ui",
-                    )
-                    .object::<gtk::PopoverMenu>("menu")
-                    .unwrap();
+                    );
+                    let menu = builder.object::<gtk::PopoverMenu>("menu").unwrap();
+                    if let Some(section) = builder.object::<gtk::gio::Menu>("folder_section") {
+                        let _ = self.folder_section.set(section);
+                    }
 
                     menu.set_halign(if obj.direction() == gtk::TextDirection::Rtl {
                         gtk::Align::End
@@ -161,6 +170,7 @@ mod imp {
         fn show_menu(&self, x: i32, y: i32) {
             let obj = &*self.obj();
             let menu = self.menu();
+            obj.prepare_menu();
 
             menu.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 0, 0)));
             if menu.parent().is_none() {
@@ -398,17 +408,43 @@ impl Row {
     fn toggle_chat_marked_as_unread(&self) {
         if let Some(chat) = self.item().map(|i| i.chat_()) {
             utils::spawn(async move {
-                if let Err(e) =
-                    if self::updates::effective_unread(&chat) > 0 || chat.is_marked_as_unread() {
-                        chat.mark_as_read().await
-                    } else {
-                        chat.mark_as_unread().await
-                    }
-                {
+                let mark_read =
+                    self::updates::effective_unread(&chat) > 0 || chat.is_marked_as_unread();
+                if let Err(e) = if mark_read {
+                    chat.mark_as_read().await
+                } else {
+                    chat.mark_as_unread().await
+                } {
                     log::warn!("Error on toggling chat's unread state: {e:?}");
+                }
+                // "Mark as read" also clears the reaction and mention badges
+                // (Android `markDialogAsRead`).
+                if mark_read {
+                    if chat.unread_reaction_count() > 0
+                        && let Err(e) = chat.read_all_reactions().await
+                    {
+                        log::warn!("Error on reading the chat's reactions: {e:?}");
+                    }
+                    if chat.unread_mention_count() > 0
+                        && let Err(e) = tdlib::functions::read_all_chat_mentions(
+                            chat.id(),
+                            chat.session_().client_().id(),
+                        )
+                        .await
+                    {
+                        log::warn!("Error on reading the chat's mentions: {e:?}");
+                    }
                 }
             });
         }
+    }
+
+    /// Shows the heart badge while the chat holds unread reactions.
+    fn update_unread_reaction_icon(&self) {
+        let unread = self
+            .item()
+            .is_some_and(|item| item.chat_().unread_reaction_count() > 0);
+        self.imp().unread_reaction_icon.set_visible(unread);
     }
 
     fn setup_expressions(&self) {
@@ -480,6 +516,16 @@ impl Row {
                 self,
                 move |_, _| {
                     obj.update_status_stack();
+                }
+            ),
+        );
+        chat_signal_group.connect_notify_local(
+            Some("unread-reaction-count"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.update_unread_reaction_icon();
                 }
             ),
         );
@@ -622,6 +668,7 @@ impl Row {
         self.update_minithumbnail();
         self.update_subtitle_label();
         self.update_status_stack();
+        self.update_unread_reaction_icon();
         self.update_unread_count_style();
         self.update_actions();
         self.update_forum_chips();

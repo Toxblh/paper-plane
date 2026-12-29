@@ -47,10 +47,10 @@ pub(crate) fn show_topic_dialog(
     let edit_topic = edit.cloned();
     let is_edit = edit_topic.is_some();
 
-    let window = adw::Window::builder()
-        .transient_for(parent)
-        .modal(true)
-        .default_width(380)
+    // A dialog (a bottom sheet on a phone), with Cancel and Save in the
+    // header so they stay on screen above an on-screen keyboard.
+    let window = adw::Dialog::builder()
+        .content_width(400)
         .title(if is_edit {
             gettext("Edit Topic")
         } else {
@@ -72,8 +72,7 @@ pub(crate) fn show_topic_dialog(
             .unwrap_or(0),
     ));
 
-    // The dialog is its own top-level with no ToastOverlay ancestor, so
-    // failures surface as an inline error line instead of a toast.
+    // Failures surface as an inline error line next to what caused them.
     let error_label = gtk::Label::builder()
         .visible(false)
         .wrap(true)
@@ -182,28 +181,27 @@ pub(crate) fn show_topic_dialog(
         } else {
             gettext("Create")
         })
-        .css_classes(["suggested-action", "pill"])
-        .hexpand(true)
+        .css_classes(["suggested-action"])
         .build();
-    let cancel = gtk::Button::builder()
-        .label(gettext("Cancel"))
-        .css_classes(["flat"])
-        .build();
+    let cancel = gtk::Button::builder().label(gettext("Cancel")).build();
     cancel.connect_clicked(clone!(
         #[weak]
         window,
-        move |_| window.close()
+        move |_| {
+            window.close();
+        }
     ));
 
     let chat_for_save = chat.clone();
     let name_row_for_save = name_row.clone();
     let error_label_for_save = error_label.clone();
-    save.connect_clicked(move |button| {
+    let dialog_for_save = window.downgrade();
+    save.connect_clicked(move |_| {
         let name = name_row_for_save.text().trim().to_string();
         if name.is_empty() {
             return;
         }
-        let window = button.root().and_downcast::<gtk::Window>();
+        let window = dialog_for_save.upgrade();
         let chat = chat_for_save.clone();
         let color = selected_color.get();
         let emoji_id = selected_emoji.get();
@@ -249,10 +247,6 @@ pub(crate) fn show_topic_dialog(
         });
     });
 
-    let buttons = gtk::Box::builder().spacing(8).margin_top(8).build();
-    buttons.append(&cancel);
-    buttons.append(&save);
-
     let form = adw::PreferencesGroup::builder().build();
     form.add(&name_row);
 
@@ -268,11 +262,22 @@ pub(crate) fn show_topic_dialog(
     content_box.append(&color_box);
     content_box.append(&icon_box);
     content_box.append(&error_label);
-    content_box.append(&buttons);
 
+    let header = adw::HeaderBar::builder()
+        .show_start_title_buttons(false)
+        .show_end_title_buttons(false)
+        .build();
+    header.pack_start(&cancel);
+    header.pack_end(&save);
     let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&adw::HeaderBar::new());
-    toolbar.set_content(Some(&content_box));
-    window.set_content(Some(&toolbar));
-    window.present();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .child(&adw::Clamp::builder().child(&content_box).build())
+            .build(),
+    ));
+    window.set_child(Some(&toolbar));
+    window.present(Some(parent));
 }

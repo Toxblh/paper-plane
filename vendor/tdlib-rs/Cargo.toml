@@ -63,13 +63,9 @@ static = []
 name = "tdlib_rs"
 path = "src/lib.rs"
 
-[[example]]
-name = "get_me"
-path = "examples/get_me.rs"
-
-[[example]]
-name = "test_ci"
-path = "examples/test_ci.rs"
+[[test]]
+name = "transport"
+path = "tests/transport.rs"
 
 [dependencies.dirs]
 version = "6"
@@ -104,15 +100,6 @@ optional = true
 [dependencies.zip]
 version = "8"
 optional = true
-
-[dev-dependencies.tokio]
-version = "1"
-features = [
-    "macros",
-    "rt-multi-thread",
-    "sync",
-    "time",
-]
 
 [build-dependencies.system-deps]
 version = "7"

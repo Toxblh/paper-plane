@@ -1,0 +1,56 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplMessagePaidMedia : $PaplMessageBase {
+  layout-manager: BinLayout {};
+
+  $PaplMessageBubble message_bubble {
+    styles ["paid-media"]
+
+    // The sizer fixes the size; the picture is an overlay child, so a large
+    // texture cannot grow the card.
+    prefix: Overlay {
+      styles ["content-card", "content-card-picture"]
+
+      overflow: hidden;
+
+      GestureClick {
+        button: 1;
+
+        released => $on_released() swapped;
+      }
+
+      Adw.Bin sizer {
+        width-request: 260;
+        height-request: 260;
+      }
+
+      [overlay]
+      Picture picture {
+        styles ["paid-media-picture"]
+
+        content-fit: cover;
+        can-shrink: true;
+      }
+
+      [overlay]
+      Label price_label {
+        styles ["paid-media-price"]
+
+        halign: center;
+        valign: center;
+      }
+
+      [overlay]
+      Label count_label {
+        styles ["link-preview-badge"]
+
+        visible: false;
+        halign: start;
+        valign: start;
+        margin-start: 6;
+        margin-top: 6;
+      }
+    };
+  }
+}

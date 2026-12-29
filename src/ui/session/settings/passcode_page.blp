@@ -1,0 +1,69 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsPasscodePage : Adw.NavigationPage {
+  title: _("Passcode Lock");
+  tag: "passcode";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup passcode_group {
+        title: _("Set a Passcode");
+        description: _("The passcode locks this app on this device. It is not your Telegram password, it is not sent anywhere and it does not encrypt the data stored on the device.");
+
+        Adw.PasswordEntryRow current_row {
+          title: _("Current Passcode");
+          visible: false;
+        }
+
+        Adw.PasswordEntryRow new_row {
+          title: _("New Passcode");
+        }
+
+        Adw.PasswordEntryRow confirm_row {
+          title: _("Repeat the New Passcode");
+        }
+
+        Adw.ButtonRow save_row {
+          styles ["suggested-action"]
+
+          title: _("Set Passcode");
+        }
+
+        Adw.ButtonRow remove_row {
+          styles ["destructive-action"]
+
+          title: _("Turn Passcode Off");
+          visible: false;
+        }
+      }
+
+      Adw.PreferencesGroup options_group {
+        sensitive: false;
+
+        Adw.ComboRow auto_lock_row {
+          title: _("Auto-Lock");
+          subtitle: _("Lock after the app has been out of use for this long");
+
+          model: StringList {
+            strings [
+              _("Off"),
+              _("1 minute"),
+              _("5 minutes"),
+              _("1 hour"),
+              _("5 hours"),
+            ]
+          };
+        }
+
+        Adw.ButtonRow lock_now_row {
+          title: _("Lock Now");
+          start-icon-name: "system-lock-screen-symbolic";
+        }
+      }
+    };
+  };
+}

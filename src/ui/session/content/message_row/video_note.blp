@@ -1,4 +1,5 @@
 using Gtk 4.0;
+using Adw 1;
 
 template $PaplMessageVideoNote: $PaplMessageBase {
   layout-manager: BinLayout {};
@@ -8,22 +9,30 @@ template $PaplMessageVideoNote: $PaplMessageBase {
       "media",
     ]
 
-    prefix: Overlay {
-      $PaplMessageMediaPicture picture {
-        styles [
-          "video-note",
-        ]
+    prefix: Box {
+      orientation: vertical;
+      spacing: 6;
+
+      Overlay video_overlay {
+        $PaplMessageMediaPicture picture {
+          styles [
+            "video-note",
+          ]
+        }
+
+        [overlay]
+        Label indicator {
+          halign: start;
+          valign: end;
+
+          styles [
+            "osd-indicator",
+          ]
+        }
       }
 
-      [overlay]
-      Label indicator {
-        halign: start;
-        valign: end;
-
-        styles [
-          "osd-indicator",
-        ]
-      }
+      // The recognised speech (`recognizeSpeech`), filled from code.
+      Adw.Bin transcript_slot {}
     };
   }
 }

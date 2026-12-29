@@ -1,0 +1,78 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplCallsDialog : Adw.Dialog {
+  title: _("Calls");
+  content-width: 420;
+  content-height: 600;
+
+  child: Adw.ToastOverlay toast_overlay {
+    Adw.ToolbarView {
+      [top]
+      Adw.HeaderBar {
+        title-widget: Box {
+          styles [
+            "linked",
+          ]
+
+          ToggleButton all_button {
+            label: _("All");
+            active: true;
+          }
+
+          ToggleButton missed_button {
+            label: _("Missed");
+            group: all_button;
+          }
+        };
+      }
+
+      content: Stack stack {
+        StackPage {
+          name: "loading";
+
+          child: Adw.Spinner {
+            halign: center;
+            valign: center;
+            width-request: 32;
+            height-request: 32;
+          };
+        }
+
+        StackPage {
+          name: "empty";
+
+          child: Adw.StatusPage empty_page {
+            icon-name: "call-start-symbolic";
+            title: _("No Calls");
+            description: _("Your calls will appear here");
+          };
+        }
+
+        StackPage {
+          name: "list";
+
+          child: ScrolledWindow scrolled_window {
+            hscrollbar-policy: never;
+
+            Adw.Clamp {
+              margin-top: 12;
+              margin-bottom: 12;
+              margin-start: 12;
+              margin-end: 12;
+
+              ListBox list_box {
+                selection-mode: none;
+                valign: start;
+
+                styles [
+                  "boxed-list",
+                ]
+              }
+            }
+          };
+        }
+      };
+    }
+  };
+}

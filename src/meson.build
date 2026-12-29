@@ -23,8 +23,10 @@ if get_option('profile') == 'default'
   rust_target = 'release'
   message('Building in release mode')
 else
+  # Cargo's dev profile: debug assertions on, optimised (see [profile.dev] in
+  # Cargo.toml). Its artifacts still land in the 'debug' directory.
   rust_target = 'debug'
-  message('Building in debug mode')
+  message('Building in development mode (optimised, debug assertions on)')
 endif
 
 cargo_env = [

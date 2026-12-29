@@ -18,3 +18,6 @@ _build_flatpak/
 
 # Machine-local cargo overrides (native build paths)
 .cargo/
+build-aux/dev/tg-api.env
+build-aux/local.json
+build-aux/dev/devices.env

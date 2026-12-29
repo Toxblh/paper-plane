@@ -69,5 +69,96 @@
       <summary>Content picker width</summary>
       <description>The saved width, in pixels, of the resizable emoji/sticker content picker panel</description>
     </key>
+    <key name="passcode-hash" type="s">
+      <default>''</default>
+      <summary>Application passcode</summary>
+      <description>Salted, iterated SHA-256 hash of the local application passcode (v1$iterations$salt$hash); empty when no passcode is set</description>
+    </key>
+    <key name="passcode-auto-lock" type="i">
+      <range min="0" max="86400"/>
+      <default>0</default>
+      <summary>Passcode auto-lock delay</summary>
+      <description>Seconds without window focus after which the application locks itself; 0 disables auto-lock</description>
+    </key>
+    <key name="auto-download-policy" type="s">
+      <default>''</default>
+      <summary>Media auto-download policy</summary>
+      <description>JSON with one preset per network kind (mobile, wifi, roaming): per chat kind masks of media kinds and size limits; empty means the built-in defaults</description>
+    </key>
+    <key name="keep-media-days" type="i">
+      <range min="0" max="3650"/>
+      <default>0</default>
+      <summary>Keep media period</summary>
+      <description>Days after which cached media that was not opened is removed from the device; 0 keeps it forever</description>
+    </key>
+    <key name="badge-include-muted" type="b">
+      <default>true</default>
+      <summary>Count muted chats in the badge</summary>
+      <description>Whether unread muted chats are included in the unread counter</description>
+    </key>
+    <key name="badge-count-messages" type="b">
+      <default>false</default>
+      <summary>Count messages in the badge</summary>
+      <description>Whether the unread counter shows the number of unread messages instead of the number of unread chats</description>
+    </key>
+    <key name="message-text-size" type="i">
+      <range min="80" max="200"/>
+      <default>100</default>
+      <summary>Message text size</summary>
+      <description>Size of the message text, in percent of the default text size</description>
+    </key>
+    <key name="message-corner-radius" type="i">
+      <range min="0" max="18"/>
+      <default>12</default>
+      <summary>Message corner radius</summary>
+      <description>Corner radius of message bubbles, in pixels</description>
+    </key>
+    <key name="loop-animated-stickers" type="b">
+      <default>true</default>
+      <summary>Loop animated stickers</summary>
+      <description>Whether animated stickers and emoji keep playing in a loop</description>
+    </key>
+    <key name="power-saving" type="s">
+      <choices>
+        <choice value="auto"/>
+        <choice value="on"/>
+        <choice value="off"/>
+      </choices>
+      <default>'auto'</default>
+      <summary>Reduce animations to save power</summary>
+      <description>When on, animations run at a lower frame rate, stickers do not loop, GIFs and video messages do not start by themselves and decorative effects are off. 'auto' turns it on when the system asks for reduced motion, uses the power saver profile, or runs on a battery at or below power-saving-battery-threshold</description>
+    </key>
+    <key name="power-saving-battery-threshold" type="i">
+      <range min="0" max="100"/>
+      <default>20</default>
+      <summary>Battery level for automatic power saving</summary>
+      <description>Battery charge, in percent, at or below which power saving turns itself on while running on battery; 0 never does</description>
+    </key>
+    <key name="max-playing-videos" type="i">
+      <range min="0" max="16"/>
+      <default>0</default>
+      <summary>Videos playing at once</summary>
+      <description>How many GIFs, video messages and video stickers may play at the same time; the others show a still frame. 0 chooses by the device: 2 on a phone, up to 6 on a desktop</description>
+    </key>
+    <key name="run-in-background" type="b">
+      <default>true</default>
+      <summary>Run in background</summary>
+      <description>Whether the application keeps running, without a window, after its last window is closed, so that notifications keep arriving</description>
+    </key>
+    <key name="autostart" type="b">
+      <default>false</default>
+      <summary>Start at login</summary>
+      <description>Whether the application is started in the background when the user logs in; needs run-in-background</description>
+    </key>
+    <key name="send-with-ctrl-enter" type="b">
+      <default>false</default>
+      <summary>Send with Ctrl+Enter</summary>
+      <description>Whether messages are sent with Ctrl+Enter (Enter inserts a new line) instead of Enter</description>
+    </key>
+    <key name="language-pack-id" type="s">
+      <default>''</default>
+      <summary>Telegram language pack</summary>
+      <description>Identifier of the Telegram language pack chosen in the settings; empty for the default</description>
+    </key>
   </schema>
 </schemalist>

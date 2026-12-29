@@ -93,6 +93,21 @@ mod imp {
         pub(super) is_pinned: Cell<bool>,
         /// Forum/thread topic the message belongs to, when TDLib tagged it.
         pub(super) topic_id: RefCell<Option<tdlib::enums::MessageTopic>>,
+        /// Whether the content may be saved locally or copied; false in
+        /// chats with protected content and for self-destructing media.
+        #[property(get)]
+        pub(super) can_be_saved: Cell<bool>,
+        /// How the message self-destructs, if it does.
+        pub(super) self_destruct_type: RefCell<Option<tdlib::enums::MessageSelfDestructType>>,
+        /// Seconds left on a running self-destruct timer as of
+        /// `self_destruct_stamp` (monotonic µs); 0 while the timer waits for
+        /// the content to be opened.
+        pub(super) self_destruct_left: Cell<f64>,
+        pub(super) self_destruct_stamp: Cell<i64>,
+        /// Seconds left before the message self-destructs; 0 if the timer
+        /// has not started. Notified when the timer starts.
+        #[property(get = Self::self_destruct_in)]
+        pub(super) self_destruct_in: std::marker::PhantomData<f64>,
     }
 
     #[glib::object_subclass]
@@ -112,6 +127,19 @@ mod imp {
 
         fn property(&self, id: usize, pspec: &glib::ParamSpec) -> glib::Value {
             self.derived_property(id, pspec)
+        }
+    }
+
+    impl Message {
+        fn self_destruct_in(&self) -> f64 {
+            let left = self.self_destruct_left.get();
+            if left <= 0.0 {
+                return 0.0;
+            }
+            let elapsed = (glib::monotonic_time() - self.self_destruct_stamp.get()) as f64
+                / 1_000_000.0;
+            // A running timer never reports 0: that value means "not started".
+            (left - elapsed).max(0.001)
         }
     }
 }
@@ -172,6 +200,10 @@ impl Message {
         imp.is_edited.set(td_message.edit_date > 0);
         imp.is_pinned.set(td_message.is_pinned);
         *imp.topic_id.borrow_mut() = td_message.topic_id;
+        imp.can_be_saved.set(td_message.can_be_saved);
+        *imp.self_destruct_type.borrow_mut() = td_message.self_destruct_type;
+        imp.self_destruct_left.set(td_message.self_destruct_in);
+        imp.self_destruct_stamp.set(glib::monotonic_time());
 
         obj.ensure_properties();
 
@@ -210,6 +242,10 @@ impl Message {
                         .set(props.can_be_deleted_only_for_self);
                     message.notify_can_be_deleted_only_for_self();
                 }
+                if imp.can_be_saved.get() != props.can_be_saved {
+                    imp.can_be_saved.set(props.can_be_saved);
+                    message.notify_can_be_saved();
+                }
                 if imp.can_be_deleted_for_all_users.get() != props.can_be_deleted_for_all_users {
                     imp.can_be_deleted_for_all_users
                         .set(props.can_be_deleted_for_all_users);
@@ -225,6 +261,66 @@ impl Message {
         match self.imp().topic_id.borrow().as_ref() {
             Some(tdlib::enums::MessageTopic::Forum(data)) => Some(data.forum_topic_id),
             _ => None,
+        }
+    }
+
+    /// How the message self-destructs (`None` for ordinary messages). Read
+    /// the time left from the `self-destruct-in` property.
+    pub(crate) fn self_destruct_type(&self) -> Option<tdlib::enums::MessageSelfDestructType> {
+        self.imp().self_destruct_type.borrow().clone()
+    }
+
+    fn set_self_destruct(
+        &self,
+        self_destruct_type: Option<tdlib::enums::MessageSelfDestructType>,
+        self_destruct_in: f64,
+    ) {
+        let imp = self.imp();
+        let type_changed = *imp.self_destruct_type.borrow() != self_destruct_type;
+        // TDLib repeats the remaining time with every copy of the message;
+        // only a start (or a restart) of the timer is a change worth a notify.
+        let was_running = imp.self_destruct_left.get() > 0.0;
+        imp.self_destruct_type.replace(self_destruct_type);
+        imp.self_destruct_left.set(self_destruct_in);
+        imp.self_destruct_stamp.set(glib::monotonic_time());
+        if type_changed || was_running != (self_destruct_in > 0.0) {
+            self.notify_self_destruct_in();
+        }
+    }
+
+    /// `updateMessageContentOpened`: a voice note becomes listened, a video
+    /// note viewed, and a self-destruct timer starts.
+    fn content_opened(&self) {
+        use tdlib::enums::MessageContent;
+        use tdlib::enums::MessageSelfDestructType;
+
+        match self.content().0 {
+            MessageContent::MessageVoiceNote(mut data) if !data.is_listened => {
+                data.is_listened = true;
+                self.set_content(model::BoxedMessageContent(
+                    MessageContent::MessageVoiceNote(data),
+                ));
+            }
+            MessageContent::MessageVideoNote(mut data) if !data.is_viewed => {
+                data.is_viewed = true;
+                self.set_content(model::BoxedMessageContent(
+                    MessageContent::MessageVideoNote(data),
+                ));
+            }
+            _ => {}
+        }
+
+        let imp = self.imp();
+        let timer = match imp.self_destruct_type.borrow().as_ref() {
+            Some(MessageSelfDestructType::Timer(data)) => Some(data.self_destruct_time),
+            Some(MessageSelfDestructType::Immediately) | None => None,
+        };
+        if let Some(seconds) = timer
+            && imp.self_destruct_left.get() <= 0.0
+        {
+            imp.self_destruct_left.set(f64::from(seconds));
+            imp.self_destruct_stamp.set(glib::monotonic_time());
+            self.notify_self_destruct_in();
         }
     }
 
@@ -284,6 +380,11 @@ impl Message {
         self.set_is_pinned(td_message.is_pinned);
         // A chat converted to a forum moves messages between topics.
         *imp.topic_id.borrow_mut() = td_message.topic_id;
+        if imp.can_be_saved.get() != td_message.can_be_saved {
+            imp.can_be_saved.set(td_message.can_be_saved);
+            self.notify_can_be_saved();
+        }
+        self.set_self_destruct(td_message.self_destruct_type, td_message.self_destruct_in);
     }
 
     pub(crate) fn handle_update(&self, update: tdlib::enums::Update) {
@@ -297,6 +398,7 @@ impl Message {
             MessageEdited(data) => self.set_is_edited(data.edit_date > 0),
             MessageIsPinned(data) => self.set_is_pinned(data.is_pinned),
             MessageInteractionInfo(data) => self.interaction_info().update(data.interaction_info),
+            MessageContentOpened(_) => self.content_opened(),
             _ => {}
         }
     }
@@ -329,7 +431,7 @@ impl Message {
     /// grouping): in Saved Messages any forward; in private and secret chats
     /// only forwards from someone other than the chat's peer — the peer's own
     /// messages need no avatar anchor (tdesktop). `None` means attribute to
-    /// the sender. Kept in sync with `ChatHistoryModel::group_identity`.
+    /// the sender. `MergeFingerprint::new` groups rows by the same identity.
     pub(crate) fn attributed_forward_origin(&self) -> Option<model::MessageForwardOrigin> {
         let origin = self.forward_info()?.origin();
         let chat = self.chat_();

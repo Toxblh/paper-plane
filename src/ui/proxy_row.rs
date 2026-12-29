@@ -155,11 +155,15 @@ impl ProxyRow {
 
         let address = format!("{}:{}", item.server(), item.port());
         if item.comment().is_empty() {
-            self.set_title(&address);
+            self.set_title(&glib::markup_escape_text(&address));
         } else {
-            self.set_title(&item.comment());
+            self.set_title(&glib::markup_escape_text(&item.comment()));
         }
-        self.set_subtitle(&format!("{} · {}", item.kind().tag(), address));
+        self.set_subtitle(&glib::markup_escape_text(&format!(
+            "{} · {}",
+            item.kind().tag(),
+            address
+        )));
         imp.kind_image.set_icon_name(match item.kind() {
             model::ProxyKind::Mtproto => Some("network-workgroup-symbolic"),
             model::ProxyKind::Socks5 | model::ProxyKind::Http => Some("network-server-symbolic"),

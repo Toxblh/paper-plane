@@ -11,6 +11,37 @@
 #   build-aux/dev-drive.sh run-headless        # start the app under broadway (no display)
 #   build-aux/dev-drive.sh screenshot [OUT]    # capture window -> OUT (default: /tmp/pp-shot.png)
 #   build-aux/dev-drive.sh list-chats          # dump loaded chats -> stdout
+#   build-aux/dev-drive.sh action NAME [PARAM] # run a widget action, e.g. session.show-preferences;
+#                                              # PARAM is GVariant text: "int64 5", "'privacy'", "(int64 1, int64 2)"
+#   build-aux/dev-drive.sh action-x NAME ID    # ... with an int64 target, e.g. session.show-gifts 2
+#   build-aux/dev-drive.sh action-xx NAME A B  # ... with an (int64, int64) target
+#   build-aux/dev-drive.sh action-s NAME TEXT  # ... with a string target, e.g. preferences.open-page privacy
+#   build-aux/dev-drive.sh click TARGET        # activate the widget labelled/tooltipped/id'd TARGET in the
+#                                              # topmost popover, dialog or window ("Privacy#2" = second match)
+#   build-aux/dev-drive.sh type TEXT           # replace the text of the focused (or first) text field there
+#   build-aux/dev-drive.sh ui                  # dump the visible widget tree of the topmost dialog -> stdout
+#   build-aux/dev-drive.sh back                # pop one page of the topmost navigation view
+#   build-aux/dev-drive.sh scroll-page PIXELS  # scroll the topmost dialog's content
+#   build-aux/dev-drive.sh close-dialogs       # close every popover, dialog and secondary window
+#   build-aux/dev-drive.sh profile CHAT        # open a chat's profile window
+#   build-aux/dev-drive.sh menu MSG            # open the context menu of an on-screen message
+#   build-aux/dev-drive.sh popover-shot [OUT]  # capture the open popover -> OUT (default: /tmp/pp-popover.png)
+#   build-aux/dev-drive.sh resize W H          # give every window WxH logical px, also the ones opened
+#                                              # later (0 0 stops); prints the size got and the minimum
+#   build-aux/dev-drive.sh measure             # what does not fit the topmost surface: widgets past the
+#                                              # edge, min width above the window, targets under 44x44
+#   build-aux/dev-drive.sh long-press TARGET   # replay a touch long press on a widget ("message:ID" for a
+#                                              # message of the open chat)
+#   build-aux/dev-drive.sh scroll PIXELS       # scroll the open chat (negative = older)
+#   build-aux/dev-drive.sh double-click MSG    # replay a double click on a message of the open chat
+#   build-aux/dev-drive.sh secondary-click MSG # replay a right click on a message (opens its menu the real way)
+#   build-aux/dev-drive.sh bench SPEED SECONDS # frame statistics of the main window; SPEED px/s scrolls the
+#                                              # open chat (negative = older first), 0 counts idle frames
+#   build-aux/dev-drive.sh window VERB         # close | hide | minimize | present the main window
+#   build-aux/dev-drive.sh startup             # ms from start-up to the first frame and the first chat row
+#   build-aux/dev-drive.sh inspect-history     # model, adjustment and realised rows of the open chat
+#   build-aux/dev-drive.sh demo-media [DIR]    # make the optional demo media (GIFs, a video, .tgs, .tgv)
+#                                              # with ffmpeg and gzip; DIR defaults to the demo cache
 #   build-aux/dev-drive.sh list-messages CHAT  # dump newest messages of a chat -> stdout
 #   build-aux/dev-drive.sh describe MSG CHAT    # dump a message's full TDLib object -> stdout
 #   build-aux/dev-drive.sh new-test-client     # begin a test-DC login
@@ -23,12 +54,13 @@
 #
 # Environment:
 #   APP_ID   application id (default app.drey.PaperPlane.Devel)
+#   CACHE_DIR  automation output directory (default: the Devel flatpak cache)
 
 set -euo pipefail
 
 APP_ID="${APP_ID:-app.drey.PaperPlane.Devel}"
 OBJ_PATH="/$(echo "$APP_ID" | tr '.' '/')"
-CACHE_DIR="$HOME/.var/app/$APP_ID/cache/automation"
+CACHE_DIR="${CACHE_DIR:-$HOME/.var/app/$APP_ID/cache/automation}"
 GDBUS="${GDBUS:-gdbus}"
 
 variant_string() {
@@ -98,6 +130,123 @@ case "$cmd" in
         f=$(request_artifact screenshot.png 8 auto-screenshot)
         cp "$f" "$out"
         echo "$out"
+        ;;
+    action|action-x|action-xx|action-s)
+        # Any widget action; the bridge finds a widget that knows it.
+        name=$(variant_string "$1")
+        case "$cmd" in
+            action)    param="${2-}" ;;
+            action-x)  param=$(variant_int64 "$2") ;;
+            action-xx) param="($(variant_int64 "$2"), $(variant_int64 "$3"))" ;;
+            action-s)  param=$(variant_string "$2") ;;
+        esac
+        f=$(request_artifact action.txt 5 auto-action "[<($name, $(variant_string "$param"))>]")
+        cat "$f"
+        grep -q '^ok' "$f"
+        ;;
+    click)
+        f=$(request_artifact click.txt 5 auto-click "[<$(variant_string "$1")>]")
+        cat "$f"
+        grep -q '^ok' "$f"
+        ;;
+    type)
+        f=$(request_artifact type.txt 5 auto-type "[<$(variant_string "$1")>]")
+        cat "$f"
+        grep -q '^ok' "$f"
+        ;;
+    ui)
+        f=$(request_artifact ui.txt 5 auto-dump-ui)
+        cat "$f"
+        ;;
+    back)          activate auto-back ;;
+    close-dialogs) activate auto-close-dialogs ;;
+    scroll-page)   activate auto-scroll-top "[<double $1>]" ;;
+    profile)       chat=$(variant_int64 "$1"); activate auto-user-info "[<$chat>]" ;;
+    menu)          msg=$(variant_int64 "$1"); activate auto-message-menu "[<$msg>]" ;;
+    resize)
+        if [[ ! ${1-} =~ ^[0-9]+$ || ! ${2-} =~ ^[0-9]+$ ]]; then
+            echo "usage: $0 resize WIDTH HEIGHT" >&2
+            exit 2
+        fi
+        f=$(request_artifact resize.txt 5 auto-resize "[<($1, $2)>]")
+        cat "$f"
+        ! grep -q '^error' "$f"
+        ;;
+    measure)
+        f=$(request_artifact measure.txt 8 auto-measure)
+        cat "$f"
+        ;;
+    long-press)
+        f=$(request_artifact longpress.txt 5 auto-long-press "[<$(variant_string "$1")>]")
+        cat "$f"
+        grep -q '^ok' "$f"
+        ;;
+    popover-shot)
+        out="${1:-/tmp/pp-popover.png}"
+        f=$(request_artifact popover.png 8 auto-screenshot-popover)
+        cp "$f" "$out"
+        echo "$out"
+        ;;
+    double-click)
+        f=$(request_artifact doubleclick.txt 5 auto-double-click "[<$(variant_string "$1")>]")
+        cat "$f"
+        grep -q '^ok' "$f"
+        ;;
+    secondary-click)
+        f=$(request_artifact secondaryclick.txt 5 auto-secondary-click "[<$(variant_string "$1")>]")
+        cat "$f"
+        grep -q '^ok' "$f"
+        ;;
+    bench)
+        secs="${2:-10}"
+        f=$(request_artifact bench.txt "$(( ${secs%.*} + 8 ))" auto-bench "[<(double $1, double $secs)>]")
+        cat "$f"
+        ;;
+    window)
+        f=$(request_artifact window.txt 5 auto-window "[<$(variant_string "$1")>]")
+        cat "$f"
+        ;;
+    startup)
+        cat "$CACHE_DIR/startup.txt"
+        ;;
+    inspect-history)
+        f=$(request_artifact history.txt 5 auto-inspect-history)
+        cat "$f"
+        ;;
+    demo-media)
+        # Files src/demo/extras.rs picks up when they exist. Run before the app starts.
+        dir="${1:-$(dirname "$CACHE_DIR")/demo-media}"
+        mkdir -p "$dir"
+        clip() {
+            # $1 = file, $2 = size, $3 = seconds, $4 = lavfi source
+            [[ -f "$dir/$1" ]] || ffmpeg -y -loglevel error -f lavfi -i "$4=size=$2:rate=25" -t "$3" \
+                -pix_fmt yuv420p -c:v libx264 -an "$dir/$1"
+        }
+        clip gif-0.mp4 320x240 3 testsrc2
+        clip gif-1.mp4 320x240 3 testsrc
+        clip gif-2.mp4 320x240 3 smptebars
+        clip gif-3.mp4 320x240 3 mandelbrot
+        clip gif-4.mp4 320x240 3 rgbtestsrc
+        clip gif-5.mp4 320x240 3 pal75bars
+        clip marmot.mp4 480x360 4 testsrc2
+        clip clip.mp4 640x360 5 testsrc2
+        clip summit.mp4 1280x720 6 mandelbrot
+        # A minimal Lottie: a circle that grows and shrinks, and a square that turns.
+        lottie() {
+            # $1 = file, $2 = shape type (el | rc), $3 = colour
+            printf '%s' '{"v":"5.5.2","fr":60,"ip":0,"op":120,"w":512,"h":512,"nm":"demo","ddd":0,"assets":[],"layers":[{"ddd":0,"ind":1,"ty":4,"nm":"s","sr":1,"ks":{"o":{"a":0,"k":100},"r":{"a":1,"k":[{"t":0,"s":[0],"i":{"x":[0.5],"y":[1]},"o":{"x":[0.5],"y":[0]}},{"t":120,"s":[360]}]},"p":{"a":0,"k":[256,256,0]},"a":{"a":0,"k":[0,0,0]},"s":{"a":1,"k":[{"t":0,"s":[60,60,100],"i":{"x":[0.5,0.5,0.5],"y":[1,1,1]},"o":{"x":[0.5,0.5,0.5],"y":[0,0,0]}},{"t":60,"s":[110,110,100],"i":{"x":[0.5,0.5,0.5],"y":[1,1,1]},"o":{"x":[0.5,0.5,0.5],"y":[0,0,0]}},{"t":120,"s":[60,60,100]}]}},"ao":0,"shapes":[{"ty":"gr","it":[{"ty":"'"$2"'","d":1,"s":{"a":0,"k":[300,300]},"p":{"a":0,"k":[0,0]},"r":{"a":0,"k":40},"nm":"p"},{"ty":"fl","c":{"a":0,"k":['"$3"',1]},"o":{"a":0,"k":100},"r":1,"nm":"f"},{"ty":"tr","p":{"a":0,"k":[0,0]},"a":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100},"sk":{"a":0,"k":0},"sa":{"a":0,"k":0},"nm":"t"}],"nm":"g"}],"ip":0,"op":120,"st":0,"bm":0}]}' \
+                | gzip -n >"$dir/$1"
+        }
+        [[ -f "$dir/sticker-anim-0.tgs" ]] || lottie sticker-anim-0.tgs el "0.96,0.62,0.2"
+        [[ -f "$dir/sticker-anim-1.tgs" ]] || lottie sticker-anim-1.tgs rc "0.3,0.6,0.95"
+        # A .tgv chat pattern: gzip of a small SVG.
+        [[ -f "$dir/pattern.tgv" ]] || printf '%s' '<svg xmlns="http://www.w3.org/2000/svg" width="360" height="720" viewBox="0 0 360 720"><g fill="none" stroke="#000" stroke-width="3"><circle cx="60" cy="60" r="28"/><circle cx="240" cy="150" r="40"/><path d="M40 260 l40 -60 l40 60 z"/><path d="M200 330 q40 -70 80 0 t80 0"/><rect x="60" y="400" width="70" height="50" rx="10"/><circle cx="270" cy="500" r="24"/><path d="M50 600 l30 -40 l30 40 l30 -40 l30 40"/><circle cx="300" cy="660" r="34"/></g></svg>' \
+            | gzip -n >"$dir/pattern.tgv"
+        ls -l "$dir" | grep -E 'mp4|tgs|tgv'
+        ;;
+    scroll)
+        # Scroll the open chat by PIXELS (negative = towards older messages).
+        activate auto-scroll-by "[<double $1>]"
         ;;
     list-chats)
         f=$(request_artifact chats.txt 5 auto-list-chats)

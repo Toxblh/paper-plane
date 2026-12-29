@@ -1,0 +1,65 @@
+using Gtk 4.0;
+
+template $PaplMessageContact : $PaplMessageBase {
+  layout-manager: BinLayout {};
+
+  $PaplMessageBubble message_bubble {
+    styles ["contact"]
+
+    prefix: Box {
+      styles ["content-card"]
+
+      orientation: vertical;
+      spacing: 8;
+
+      Box {
+        spacing: 10;
+
+        $PaplAvatar avatar {
+          size: 40;
+          valign: center;
+        }
+
+        Box {
+          orientation: vertical;
+          valign: center;
+          spacing: 2;
+
+          Label name_label {
+            styles ["heading"]
+
+            xalign: 0;
+            ellipsize: end;
+          }
+
+          Label phone_label {
+            styles ["dim-label", "caption", "message-selectable-text"]
+
+            xalign: 0;
+            selectable: false;
+          }
+        }
+      }
+
+      Box {
+        spacing: 4;
+        homogeneous: true;
+        margin-bottom: 18;
+
+        Button message_button {
+          styles ["inline-keyboard-button"]
+
+          label: _("Send Message");
+          clicked => $on_message_clicked() swapped;
+        }
+
+        Button add_button {
+          styles ["inline-keyboard-button"]
+
+          label: _("Add Contact");
+          clicked => $on_add_clicked() swapped;
+        }
+      }
+    };
+  }
+}

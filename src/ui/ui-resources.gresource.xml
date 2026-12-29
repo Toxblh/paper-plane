@@ -10,6 +10,7 @@
     <file compressed="true" preprocess="xml-stripblanks">window.ui</file>
 
     <file compressed="true" preprocess="xml-stripblanks">components/animated_bin.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">components/audio_player_bar.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">components/avatar.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">components/avatar_map_marker.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">components/avatar_with_selection.ui</file>
@@ -21,12 +22,19 @@
     <file compressed="true" preprocess="xml-stripblanks">components/phone_number_input.ui</file>
 
     <file compressed="true" preprocess="xml-stripblanks">login/code.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">login/email_address.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">login/email_code.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">login/mod.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">login/other_device.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">login/password.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">login/phone_number.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">login/registration.ui</file>
 
+    <file compressed="true" preprocess="xml-stripblanks">session/calls/call_bar.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/calls/call_window.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/calls/group_call_window.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/calls/history.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/calls/video_chat_bar.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/contacts_window/mod.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/contacts_window/row.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/chat_action_bar.ui</file>
@@ -57,6 +65,15 @@
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/sticker.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/text.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/venue.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/checklist.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/contact.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/dice.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/game.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/giveaway.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/invoice.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/link_preview.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/paid_media.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/story.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/video.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/video_note.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/voice_note.ui</file>
@@ -64,6 +81,24 @@
     <file compressed="true" preprocess="xml-stripblanks">session/content/send_media_window.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/mod.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/preferences_window.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/active_sessions_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/appearance_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/backgrounds_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/blocked_users_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/connected_websites_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/data_storage_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/downloads_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/folders_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/language_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/lock_screen.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/network_usage_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/notification_exceptions_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/notifications_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/passcode_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/privacy_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/privacy_rule_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/storage_usage_page.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/settings/two_step_page.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/row.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/row_menu.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/sidebar/avatar.ui</file>

@@ -18,6 +18,12 @@ template $PaplSidebarChatFolderBar {
   }
 
   ScrolledWindow scrolled_window {
+    // More folders than fit: the edge shadows say the bar scrolls.
+    styles [
+      "undershoot-start",
+      "undershoot-end",
+    ]
+
     hscrollbar-policy: external;
     vscrollbar-policy: never;
     propagate-natural-height: true;

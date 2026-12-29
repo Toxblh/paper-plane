@@ -8,38 +8,48 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 use futures_channel::oneshot;
-use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::RwLock;
+use std::sync::Mutex;
+
+/// Decodes the text of one response and hands the result to whoever waits
+/// for it. Runs on the receiver thread.
+type Responder = Box<dyn FnOnce(&str) + Send>;
 
 pub(super) struct Observer {
-    requests: RwLock<HashMap<u32, oneshot::Sender<Value>>>,
+    requests: Mutex<HashMap<u32, Responder>>,
 }
 
 impl Observer {
     pub fn new() -> Self {
         Observer {
-            requests: RwLock::default(),
+            requests: Mutex::default(),
         }
     }
 
-    pub fn subscribe(&self, extra: u32) -> oneshot::Receiver<Value> {
+    /// Registers the request `extra`. Its response is passed through `decode`
+    /// on the receiver thread; the returned receiver yields the result.
+    pub fn subscribe<T: Send + 'static>(
+        &self,
+        extra: u32,
+        decode: fn(&str) -> T,
+    ) -> oneshot::Receiver<T> {
         let (sender, receiver) = oneshot::channel();
-        self.requests.write().unwrap().insert(extra, sender);
+        let responder: Responder = Box::new(move |text| {
+            // Nobody waits any more: do not decode for nothing.
+            if sender.is_canceled() || sender.send(decode(text)).is_err() {
+                log::warn!("Got a response of an unaccessible request");
+            }
+        });
+        self.requests.lock().unwrap().insert(extra, responder);
         receiver
     }
 
-    pub fn notify(&self, response: Value) {
-        let extra = response["@extra"].as_u64().unwrap() as u32;
-        match self.requests.write().unwrap().remove(&extra) {
-            Some(sender) => {
-                if sender.send(response).is_err() {
-                    log::warn!("Got a response of an unaccessible request");
-                }
-            }
-            None => {
-                log::warn!("Got a response of an unknown request");
-            }
+    pub fn notify(&self, extra: u32, response: &str) {
+        // Taken out first, so that decoding does not hold the lock.
+        let responder = self.requests.lock().unwrap().remove(&extra);
+        match responder {
+            Some(responder) => responder(response),
+            None => log::warn!("Got a response of an unknown request"),
         }
     }
 }

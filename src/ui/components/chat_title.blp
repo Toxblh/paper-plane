@@ -1,7 +1,7 @@
 using Gtk 4.0;
 
 // A chat title with inline badges, shared by the sidebar chat row and the
-// open-chat header. Layout: [source][title][verified][scam][mute][spacer].
+// open-chat header. Layout: [source][title][verified][status][scam][mute][spacer].
 // The trailing spacer keeps the badges hugging the (possibly elided) title and
 // left-aligns the whole group, so a long title truncates before a badge is
 // pushed out of view — the mobile pattern.
@@ -28,6 +28,21 @@ template $PaplChatTitle : Box {
     icon-name: "chat-verified-symbolic";
 
     styles ["chat-badge", "chat-verified"]
+  }
+
+  // The user's emoji status (a custom emoji), or the plain Premium star for a
+  // subscriber without one.
+  $PaplSticker status_icon {
+    visible: false;
+    valign: center;
+  }
+
+  Image premium_icon {
+    visible: false;
+    valign: center;
+    icon-name: "starred-symbolic";
+
+    styles ["chat-badge", "chat-premium"]
   }
 
   Image scam_icon {

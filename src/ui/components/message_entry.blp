@@ -40,9 +40,25 @@ template $PaplMessageEntry {
         };
       }
 
-      Image emoji_button {
-        icon-name: "emoji-people-symbolic";
+      Button emoji_button {
         valign: end;
+        focus-on-click: false;
+        tooltip-text: _("Emoji and Stickers");
+
+        accessibility {
+          label: _("Emoji and Stickers");
+        }
+
+        // The anchor handed to the emoji-button signals.
+        child: Image emoji_icon {
+          icon-name: "emoji-people-symbolic";
+        };
+
+        styles [
+          "flat",
+          "circular",
+          "emoji-button",
+        ]
       }
     }
   }

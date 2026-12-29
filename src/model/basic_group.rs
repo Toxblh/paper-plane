@@ -21,6 +21,10 @@ mod imp {
         pub(super) member_count: Cell<i32>,
         #[property(get)]
         pub(super) status: RefCell<model::BoxedChatMemberStatus>,
+        /// Full info, cached once requested and kept current by
+        /// `updateBasicGroupFullInfo`.
+        #[property(get)]
+        pub(super) full_info: RefCell<Option<model::BoxedBasicGroupFullInfo>>,
     }
 
     #[glib::object_subclass]
@@ -73,6 +77,17 @@ impl From<tdlib::types::BasicGroup> for BasicGroup {
 }
 
 impl BasicGroup {
+    /// Caches the full info delivered by `getBasicGroupFullInfo` or
+    /// `updateBasicGroupFullInfo`.
+    pub(crate) fn set_full_info(&self, full_info: tdlib::types::BasicGroupFullInfo) {
+        let full_info = Some(model::BoxedBasicGroupFullInfo(full_info));
+        if *self.imp().full_info.borrow() == full_info {
+            return;
+        }
+        self.imp().full_info.replace(full_info);
+        self.notify_full_info();
+    }
+
     fn set_member_count(&self, member_count: i32) {
         if self.member_count() == member_count {
             return;

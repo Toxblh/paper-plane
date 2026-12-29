@@ -1,6 +1,8 @@
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use adw::prelude::*;
@@ -18,17 +20,26 @@ use crate::types::MessageId;
 use crate::ui;
 use crate::utils;
 
+mod bot_keyboard;
 mod composer_actions;
+mod extras;
+mod inline_bots;
+mod link_preview;
+mod panel;
+mod recording;
+mod sending;
 mod state;
+pub(crate) mod text_split;
 
 use self::state::ChatActionBarState;
+use super::compose;
 
 const PHOTO_MIME_TYPES: &[&str] = &["image/png", "image/jpeg"];
 
 mod imp {
     use super::*;
 
-    #[derive(Debug, Default, CompositeTemplate)]
+    #[derive(Default, CompositeTemplate)]
     #[template(resource = "/app/drey/paper-plane/ui/session/content/chat_action_bar.ui")]
     pub(crate) struct ChatActionBar {
         pub(super) chat: glib::WeakRef<model::Chat>,
@@ -38,11 +49,52 @@ mod imp {
         /// does not require joining the group, so a `Left` status must not
         /// replace the entry with a "Join" button here.
         pub(super) comments_mode: std::cell::Cell<bool>,
+        /// The history's pinned-messages page (its `pinned_view`), followed
+        /// to hide the bot-menu button while it is open; looked up once.
+        pub(super) pinned_view: glib::WeakRef<gtk::Widget>,
+        pub(super) pinned_view_watched: std::cell::Cell<bool>,
         /// True while an open forum topic blocks the composer (closed topic the
         /// user may not write in); set by the history view.
         pub(super) topic_closed: std::cell::Cell<bool>,
         pub(super) state: Cell<ChatActionBarState>,
         pub(super) state_change_generation: Cell<u64>,
+        /// The fragment quoted by the reply in progress (`Replying` state
+        /// only), set when the reply was started from a text selection.
+        pub(super) reply_quote: RefCell<Option<tdlib::types::InputTextQuote>>,
+        /// The history is in multi-select mode; see `set_selection_mode`.
+        pub(super) selection_mode: Cell<bool>,
+        pub(super) link_preview: RefCell<link_preview::LinkPreviewState>,
+        pub(super) link_preview_debounce: RefCell<Option<glib::SourceId>>,
+        pub(super) link_preview_generation: Cell<u64>,
+        pub(super) inline: RefCell<inline_bots::InlineState>,
+        pub(super) inline_debounce: RefCell<Option<glib::SourceId>>,
+        pub(super) inline_generation: Cell<u64>,
+        /// Usernames already probed for being an inline bot (`None`: not one).
+        pub(super) inline_bots: RefCell<HashMap<String, Option<i64>>>,
+        /// The inline query id each listed result has to be sent with.
+        pub(super) inline_result_queries: RefCell<HashMap<String, i64>>,
+        pub(super) inline_popup: OnceCell<Rc<compose::inline_results::InlineResultsPopup>>,
+        pub(super) bot_keyboard: RefCell<Option<bot_keyboard::BotKeyboard>>,
+        pub(super) bot_keyboard_hidden: Cell<bool>,
+        pub(super) reply_markup_generation: Cell<u64>,
+        pub(super) recording: RefCell<Option<recording::RecordingSession>>,
+        pub(super) attach_popover: OnceCell<gtk::PopoverMenu>,
+        pub(super) send_options_popover: OnceCell<gtk::PopoverMenu>,
+        pub(super) drop_target_installed: Cell<bool>,
+        pub(super) sticker_suggestions_debounce: RefCell<Option<glib::SourceId>>,
+        pub(super) sticker_suggestions_generation: Cell<u64>,
+        /// The identities offered by the "send as" button, as last fetched.
+        pub(super) send_as_senders: RefCell<Vec<tdlib::types::ChatMessageSender>>,
+        pub(super) send_as_generation: Cell<u64>,
+        pub(super) send_as_popover: OnceCell<gtk::Popover>,
+        #[template_child]
+        pub(super) sticker_suggestions_revealer: TemplateChild<gtk::Revealer>,
+        #[template_child]
+        pub(super) sticker_suggestions_scroller: TemplateChild<gtk::ScrolledWindow>,
+        #[template_child]
+        pub(super) send_as_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) send_as_avatar: TemplateChild<ui::Avatar>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) basic_group_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) supergroup_signal_group: OnceCell<glib::SignalGroup>,
@@ -72,6 +124,34 @@ mod imp {
         pub(super) mute_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub(super) action_bar_stack: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub(super) link_preview_revealer: TemplateChild<gtk::Revealer>,
+        #[template_child]
+        pub(super) link_preview_title_label: TemplateChild<gtk::Inscription>,
+        #[template_child]
+        pub(super) link_preview_description_label: TemplateChild<gtk::Inscription>,
+        #[template_child]
+        pub(super) input_stack: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub(super) scheduled_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) keyboard_button: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub(super) recording_time_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) recording_level: TemplateChild<gtk::LevelBar>,
+        #[template_child]
+        pub(super) recording_hint_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) record_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) bot_keyboard_revealer: TemplateChild<gtk::Revealer>,
+        #[template_child]
+        pub(super) bot_keyboard_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub(super) attach_menu: TemplateChild<gio::MenuModel>,
+        #[template_child]
+        pub(super) send_options_menu: TemplateChild<gio::MenuModel>,
     }
 
     #[glib::object_subclass]
@@ -93,11 +173,40 @@ mod imp {
             klass.install_action("chat-action-bar.bot-menu", None, move |widget, _, _| {
                 widget.show_bot_menu();
             });
+            klass.install_action("chat-action-bar.send-as", None, |widget, _, _| {
+                widget.show_send_as_menu();
+            });
+            klass.install_action("chat-action-bar.attach-menu", None, |widget, _, _| {
+                widget.show_attach_menu();
+            });
             klass.install_action_async(
-                "chat-action-bar.select-file",
+                "chat-action-bar.attach-media",
                 None,
                 |widget, _, _| async move {
-                    widget.select_file().await;
+                    widget.select_file(sending::AttachKind::Media).await;
+                },
+            );
+            klass.install_action_async(
+                "chat-action-bar.attach-file",
+                None,
+                |widget, _, _| async move {
+                    widget.select_file(sending::AttachKind::File).await;
+                },
+            );
+            klass.install_action("chat-action-bar.create-poll", None, |widget, _, _| {
+                widget.create_poll(Default::default());
+            });
+            klass.install_action("chat-action-bar.send-location", None, |widget, _, _| {
+                widget.send_location();
+            });
+            klass.install_action("chat-action-bar.send-contact", None, |widget, _, _| {
+                widget.send_contact();
+            });
+            klass.install_action(
+                "chat-action-bar.create-checklist",
+                None,
+                |widget, _, _| {
+                    widget.create_checklist();
                 },
             );
             klass.install_action_async(
@@ -107,7 +216,81 @@ mod imp {
                     if let ChatActionBarState::Editing(_) = widget.imp().state.get() {
                         widget.edit_message().await;
                     } else {
-                        widget.send_text_message().await;
+                        widget.send_text_message(None).await;
+                    }
+                },
+            );
+            klass.install_action_async(
+                "chat-action-bar.send-silently",
+                None,
+                |widget, _, _| async move {
+                    widget.send_silently().await;
+                },
+            );
+            klass.install_action_async(
+                "chat-action-bar.send-when-online",
+                None,
+                |widget, _, _| async move {
+                    widget.send_when_online().await;
+                },
+            );
+            klass.install_action("chat-action-bar.send-scheduled", None, |widget, _, _| {
+                widget.send_scheduled();
+            });
+            klass.install_action("chat-action-bar.show-scheduled", None, |widget, _, _| {
+                widget.show_scheduled_messages();
+            });
+            klass.install_action(
+                "chat-action-bar.dismiss-link-preview",
+                None,
+                |widget, _, _| {
+                    widget.dismiss_link_preview();
+                },
+            );
+            klass.install_action(
+                "chat-action-bar.link-preview-above",
+                None,
+                |widget, _, _| {
+                    widget.toggle_link_preview_above();
+                },
+            );
+            klass.install_action(
+                "chat-action-bar.link-preview-media",
+                Some(glib::VariantTy::STRING),
+                |widget, _, param| {
+                    if let Some(media) = param.and_then(|p| p.str()) {
+                        widget.set_link_preview_media(media);
+                    }
+                },
+            );
+            klass.install_action(
+                "chat-action-bar.cancel-recording",
+                None,
+                |widget, _, _| {
+                    widget.cancel_recording();
+                },
+            );
+            // For the history view: multi-select mode on or off. As an action
+            // so the history needs no compile-time knowledge of the bar.
+            klass.install_action(
+                "chat-action-bar.selection-mode",
+                Some(glib::VariantTy::BOOLEAN),
+                |widget, _, param| {
+                    if let Some(on) = param.and_then(|p| p.get::<bool>()) {
+                        widget.set_selection_mode(on);
+                    }
+                },
+            );
+            // Reply quoting a fragment: (message id, quoted text, position of
+            // the fragment in the message in UTF-16 code units).
+            klass.install_action(
+                "chat-action-bar.reply-with-quote",
+                Some(glib::VariantTy::new("(xsi)").unwrap()),
+                |widget, _, param| {
+                    if let Some((message_id, text, position)) =
+                        param.and_then(|p| p.get::<(i64, String, i32)>())
+                    {
+                        widget.reply_with_quote_at(message_id, &text, position);
                     }
                 },
             );
@@ -225,6 +408,12 @@ mod imp {
                         .map(|f| f.0.text.contains(|c: char| !c.is_whitespace()))
                         .unwrap_or_default();
                     obj.action_set_enabled("chat-action-bar.send-message", should_enable);
+                    obj.action_set_enabled("chat-action-bar.send-silently", should_enable);
+                    obj.update_send_option_actions_for_text(should_enable);
+                    obj.update_send_button();
+                    obj.schedule_link_preview();
+                    obj.schedule_inline_query();
+                    obj.schedule_sticker_suggestions();
 
                     // Send typing action
                     utils::spawn(clone!(
@@ -286,11 +475,65 @@ mod imp {
                 }
             ));
 
+            self.message_entry.connect_edit_last_message(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    utils::spawn(clone!(
+                        #[weak]
+                        obj,
+                        async move {
+                            obj.edit_last_message().await;
+                        }
+                    ));
+                }
+            ));
+
+            obj.setup_send_options();
+            obj.setup_recording();
+            obj.setup_bot_keyboard();
+            obj.update_send_button();
+            obj.update_attach_actions();
+            obj.update_send_option_actions_for_text(false);
+
+            // The drop target sits on the history view, which only exists
+            // once the bar is in the tree.
+            obj.connect_realize(|obj| obj.install_drop_target());
+
             obj.create_signal_groups();
         }
 
         fn dispose(&self) {
+            if let Some(session) = self.recording.take() {
+                session.discard();
+            }
+            for source in [
+                self.link_preview_debounce.take(),
+                self.inline_debounce.take(),
+                self.sticker_suggestions_debounce.take(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                source.remove();
+            }
+            if let Some(popover) = self.menu_popover.get() {
+                popover.unparent();
+            }
+            if let Some(popover) = self.attach_popover.get() {
+                popover.unparent();
+            }
+            if let Some(popover) = self.send_options_popover.get() {
+                popover.unparent();
+            }
+            if let Some(popover) = self.send_as_popover.get() {
+                popover.unparent();
+            }
+            if let Some(popup) = self.inline_popup.get() {
+                popup.unparent();
+            }
             self.top_bar_revealer.unparent();
+            self.link_preview_revealer.unparent();
             self.action_bar_stack.unparent();
         }
     }
@@ -340,12 +583,54 @@ impl ChatActionBar {
             ),
         );
         chat_signal_group.connect_notify_local(
+            Some("permissions"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.update_stack_page();
+                    obj.update_attach_actions();
+                    obj.update_send_button();
+                }
+            ),
+        );
+        chat_signal_group.connect_notify_local(
+            Some("reply-markup-message-id"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.update_reply_markup();
+                }
+            ),
+        );
+        chat_signal_group.connect_notify_local(
+            Some("has-scheduled-messages"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.update_scheduled_button();
+                }
+            ),
+        );
+        chat_signal_group.connect_notify_local(
             Some("bot-commands"),
             clone!(
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
                     obj.update_menu_button_visibility();
+                }
+            ),
+        );
+        chat_signal_group.connect_notify_local(
+            Some("message-sender-id"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.update_send_as();
                 }
             ),
         );
@@ -369,6 +654,8 @@ impl ChatActionBar {
                 self,
                 move |_, _| {
                     obj.update_stack_page();
+                    obj.update_attach_actions();
+                    obj.update_send_button();
                 }
             ),
         );
@@ -384,26 +671,14 @@ impl ChatActionBar {
                 self,
                 move |_, _| {
                     obj.update_stack_page();
+                    obj.update_attach_actions();
+                    obj.update_send_button();
                 }
             ),
         );
         imp.supergroup_signal_group
             .set(supergroup_signal_group)
             .unwrap();
-    }
-
-    async fn compose_text_message(&self) -> Option<tdlib::enums::InputMessageContent> {
-        if let Some(formatted_text) = self.imp().message_entry.as_markdown().await {
-            let content = tdlib::types::InputMessageText {
-                text: formatted_text,
-                link_preview_options: None,
-                clear_draft: true,
-            };
-
-            Some(tdlib::enums::InputMessageContent::InputMessageText(content))
-        } else {
-            None
-        }
     }
 
     pub(crate) fn insert_emoji(&self, emoji: &str) {
@@ -442,54 +717,6 @@ impl ChatActionBar {
         }
     }
 
-    async fn select_file(&self) {
-        let dialog = gtk::FileDialog::new();
-        let filter = gtk::FileFilter::new();
-        let filters = gio::ListStore::new::<gtk::FileFilter>();
-        let Some(parent) = self.root().and_downcast::<gtk::Window>() else {
-            return;
-        };
-
-        filter.set_name(Some(&gettext("Images")));
-        for mime in PHOTO_MIME_TYPES {
-            filter.add_mime_type(mime);
-        }
-
-        filters.append(&filter);
-        dialog.set_filters(Some(&filters));
-
-        if let Ok(files) = dialog.open_multiple_future(Some(&parent)).await {
-            // Portal/non-local files have no path, and paths need not be UTF-8.
-            let mut paths: Vec<String> = Vec::new();
-            for index in 0..files.n_items() {
-                if let Some(file) = files.item(index).and_downcast::<gio::File>()
-                    && let Some(path) = file
-                        .path()
-                        .and_then(|path| path.to_str().map(str::to_owned))
-                {
-                    paths.push(path);
-                }
-            }
-            if paths.is_empty() {
-                utils::show_toast(self, gettext("Could not open the selected file"));
-                return;
-            }
-            let Some(chat) = self.chat() else {
-                return;
-            };
-
-            let topic = utils::ancestor::<_, ui::ChatHistory>(self).and_then(|h| h.send_topic());
-            ui::SendMediaWindow::new(
-                &parent,
-                &chat,
-                paths,
-                self.imp().state.get().replying(),
-                topic,
-            )
-            .present();
-        }
-    }
-
     async fn edit_message(&self) {
         if let Some(chat) = self.chat()
             && let ChatActionBarState::Editing(message_id) = self.imp().state.get()
@@ -500,6 +727,31 @@ impl ChatActionBar {
             let is_caption = chat.message(message_id).is_some_and(|message| {
                 super::captioned_media_caption(&message.content().0).is_some()
             });
+
+            // An edit cannot be split into several messages: over the limit
+            // it is refused here, with the overflow, instead of by the server.
+            let limit = if is_caption {
+                self.caption_length_max()
+            } else {
+                self.text_length_max()
+            };
+            let typed = self
+                .imp()
+                .message_entry
+                .formatted_text()
+                .map(|text| text.0.text)
+                .unwrap_or_default();
+            let left = text_split::remaining(&typed, limit);
+            if left < 0 {
+                utils::show_toast(
+                    self,
+                    gettext_f(
+                        "The text is {count} characters too long",
+                        &[("count", &(-left).to_string())],
+                    ),
+                );
+                return;
+            }
 
             let result = if is_caption {
                 let caption = self.imp().message_entry.as_markdown().await;
@@ -521,68 +773,6 @@ impl ChatActionBar {
             }
 
             self.cancel_action();
-        }
-    }
-
-    async fn send_text_message(&self) {
-        // Capture the plain text up front for the send flourish (compose/reset clears it).
-        let ghost_text = self
-            .imp()
-            .message_entry
-            .formatted_text()
-            .map(|formatted| formatted.0.text)
-            .unwrap_or_default();
-
-        if let Some(chat) = self.chat()
-            && let Some(message) = self.compose_text_message().await
-        {
-            let client_id = chat.session_().client_().id();
-            let mut chat_id = chat.id();
-            let message_id = match self.imp().state.get() {
-                ChatActionBarState::Replying(id) => id,
-                _ => 0,
-            };
-            let reply_to = if message_id != 0 {
-                Some(tdlib::enums::InputMessageReplyTo::Message(
-                    tdlib::types::InputMessageReplyToMessage {
-                        message_id,
-                        ..Default::default()
-                    },
-                ))
-            } else {
-                None
-            };
-
-            // In a comment thread, send into the discussion chat under the thread
-            // topic so the comment lands in the right place; in a topic window,
-            // the chat stays and the forum topic routes the send.
-            let topic = utils::ancestor::<_, ui::ChatHistory>(self).and_then(|history| {
-                history
-                    .thread_send_context()
-                    .map(|(discussion_chat_id, message_thread_id)| {
-                        chat_id = discussion_chat_id;
-                        tdlib::enums::MessageTopic::Thread(tdlib::types::MessageTopicThread {
-                            message_thread_id,
-                        })
-                    })
-                    .or_else(|| history.forum_topic())
-            });
-
-            // Send the message
-            let result =
-                tdlib::functions::send_message(chat_id, topic, reply_to, None, message, client_id)
-                    .await;
-            match result {
-                Err(e) => log::warn!("Error sending a message: {e:?}"),
-                Ok(tdlib::enums::Message::Message(message)) => {
-                    if let Some(chat_history) = utils::ancestor::<_, ui::ChatHistory>(self) {
-                        let start = self.imp().message_entry.compute_bounds(&chat_history);
-                        chat_history.play_send_animation(&ghost_text, start, message.id);
-                    }
-                }
-            }
-
-            self.reset();
         }
     }
 
@@ -635,13 +825,47 @@ impl ChatActionBar {
     /// cached commands, or a bot menu button with a URL to open.
     fn update_menu_button_visibility(&self) {
         let imp = self.imp();
-        let visible = self.chat().is_some_and(|chat| {
-            !chat.bot_commands().0.is_empty()
-                || chat
-                    .bot_menu_button()
-                    .is_some_and(|button| !button.0.url.is_empty())
-        });
+        // Not in a comment thread: the commands belong to the chat, and the
+        // button would only take width from the entry there.
+        // Nor on the pinned-messages page, for the same reason.
+        let visible = !imp.comments_mode.get()
+            && !self.pinned_page_open()
+            && self.chat().is_some_and(|chat| {
+                !chat.bot_commands().0.is_empty()
+                    || chat
+                        .bot_menu_button()
+                        .is_some_and(|button| !button.0.url.is_empty())
+            });
         imp.menu_button.set_visible(visible);
+    }
+
+    /// Whether the history shows its pinned-messages page. The page is a
+    /// template child of the history (`pinned_view`); it is found once and
+    /// its visibility followed from then on.
+    fn pinned_page_open(&self) -> bool {
+        let imp = self.imp();
+        if !imp.pinned_view_watched.get()
+            && let Some(history) = utils::ancestor::<_, ui::ChatHistory>(self)
+        {
+            imp.pinned_view_watched.set(true);
+            let mut found = None;
+            utils::for_each_descendant::<_, gtk::Box>(&history, &mut |candidate| {
+                if found.is_none() && candidate.buildable_id().as_deref() == Some("pinned_view") {
+                    found = Some(candidate.clone());
+                }
+            });
+            if let Some(view) = found {
+                view.connect_visible_notify(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_| obj.update_menu_button_visibility()
+                ));
+                imp.pinned_view.set(Some(view.upcast_ref::<gtk::Widget>()));
+            }
+        }
+        imp.pinned_view
+            .upgrade()
+            .is_some_and(|view| view.is_visible())
     }
 
     /// Opens the bot menu: the configured Web App URL when the bot sets one,
@@ -746,20 +970,33 @@ impl ChatActionBar {
         // Persist the OUTGOING chat's in-progress draft. Capture its chat, reply state, and
         // composed text now; the save runs deferred, after imp.chat and the composer have
         // already been swapped to the new chat, so reading them then would save the wrong chat.
+        // A recording, a link preview and inline results belong to the chat
+        // they were started in.
+        self.cancel_recording();
+        self.close_inline_results();
+        self.reset_link_preview();
+
         if let Some(outgoing_chat) = self.chat() {
             let reply_to_message_id = if let ChatActionBarState::Replying(id) = imp.state.get() {
                 id
             } else {
                 0
             };
+            let reply_quote = imp.reply_quote.borrow().clone();
             // When the switch leaves a topic window, the chat history hands the
             // topic over before clearing it; plain switches save at chat level.
             let topic = utils::ancestor::<_, ui::ChatHistory>(self)
                 .and_then(|history| history.take_outgoing_topic());
             let formatted_text = imp.message_entry.formatted_text();
             utils::spawn(async move {
-                Self::save_draft_for(outgoing_chat, reply_to_message_id, formatted_text, topic)
-                    .await;
+                Self::save_draft_for(
+                    outgoing_chat,
+                    reply_to_message_id,
+                    reply_quote,
+                    formatted_text,
+                    topic,
+                )
+                .await;
             });
         }
 
@@ -803,6 +1040,23 @@ impl ChatActionBar {
             .get()
             .inspect(|popover| popover.popdown());
 
+        self.update_attach_actions();
+        let has_text = self
+            .imp()
+            .message_entry
+            .formatted_text()
+            .is_some_and(|text| text.0.text.contains(|c: char| !c.is_whitespace()));
+        self.update_send_option_actions_for_text(has_text);
+        self.update_send_button();
+        self.update_scheduled_button();
+        self.update_reply_markup();
+        self.hide_sticker_suggestions();
+        self.imp()
+            .send_as_popover
+            .get()
+            .inspect(|popover| popover.popdown());
+        self.update_send_as();
+
         self.notify("chat");
     }
 
@@ -815,6 +1069,7 @@ impl ChatActionBar {
         }
         self.imp().comments_mode.set(on);
         self.update_stack_page();
+        self.update_menu_button_visibility();
     }
 
     /// Shows the "This topic is closed" notice in place of the composer. Called
@@ -828,10 +1083,185 @@ impl ChatActionBar {
         self.update_stack_page();
     }
 
+    /// Starts a reply to the message `id`. If part of that message's text is
+    /// selected in the history, the reply quotes the selected fragment.
     pub(crate) fn reply_to_message_id(&self, id: MessageId) {
+        let quote = self.selected_quote(id);
+        self.reply_with_quote(id, quote);
+    }
+
+    /// Starts a reply to `id` quoting `quote` (`None` for a plain reply).
+    pub(crate) fn reply_with_quote(
+        &self,
+        id: MessageId,
+        quote: Option<tdlib::types::InputTextQuote>,
+    ) {
         self.set_state(ChatActionBarState::Replying(id));
+        self.imp().reply_quote.replace(quote);
+        self.update_top_bar();
         // Focus the composer so the user can start typing the reply immediately.
         self.imp().message_entry.grab_focus();
+    }
+
+    /// `chat-action-bar.reply-with-quote`: the caller knows the fragment and
+    /// where it starts; the entities to keep are taken from the message.
+    fn reply_with_quote_at(&self, id: MessageId, text: &str, position: i32) {
+        let quote = self.message_text(id).and_then(|message_text| {
+            let hint = utils::compose::char_index_of_utf16(&message_text.text, position);
+            utils::compose::quote_from_selection(&message_text, text, hint)
+        });
+        self.reply_with_quote(id, quote);
+    }
+
+    /// The text or caption of the message `id` of the current chat.
+    fn message_text(&self, id: MessageId) -> Option<tdlib::types::FormattedText> {
+        let message = self.chat()?.message(id)?;
+        match message.content().0 {
+            tdlib::enums::MessageContent::MessageText(data) => Some(data.text),
+            other => super::captioned_media_caption(&other).cloned(),
+        }
+    }
+
+    /// The fragment of message `id` that is selected in its bubble, as a
+    /// quote. Looks for a label with a selection inside the row of that
+    /// message, so the row itself needs no knowledge of quoting.
+    fn selected_quote(&self, id: MessageId) -> Option<tdlib::types::InputTextQuote> {
+        let message_text = self.message_text(id)?;
+        let history = utils::ancestor::<_, ui::ChatHistory>(self)?;
+
+        let mut quote = None;
+        utils::for_each_descendant::<_, gtk::Label>(&history, &mut |label| {
+            if quote.is_some() {
+                return;
+            }
+            let Some((start, end)) = label.selection_bounds().filter(|(start, end)| start < end)
+            else {
+                return;
+            };
+            let in_row_of_message = utils::ancestor::<_, ui::MessageRow>(label)
+                .and_then(|row| row.message().downcast::<model::Message>().ok())
+                .is_some_and(|message| message.id() == id);
+            if !in_row_of_message {
+                return;
+            }
+            let selected: String = label
+                .text()
+                .chars()
+                .skip(start as usize)
+                .take((end - start) as usize)
+                .collect();
+            quote = utils::compose::quote_from_selection(&message_text, &selected, start as usize);
+        });
+        quote
+    }
+
+    /// Tells the composer the history entered or left multi-select mode, in
+    /// which the history's own selection bar replaces it.
+    fn set_selection_mode(&self, on: bool) {
+        if self.imp().selection_mode.replace(on) != on {
+            self.update_stack_page();
+        }
+    }
+
+    /// Whether the entry is what the bar currently shows, so text and files
+    /// can be put into it.
+    pub(super) fn accepts_input(&self) -> bool {
+        self.is_visible()
+            && self.imp().action_bar_stack.visible_child_name().as_deref() == Some("entry")
+            && !self.is_recording()
+    }
+
+    fn update_scheduled_button(&self) {
+        let visible = self
+            .chat()
+            .is_some_and(|chat| chat.has_scheduled_messages());
+        self.imp().scheduled_button.set_visible(visible);
+    }
+
+    /// The text-dependent send options follow the send action; "send when
+    /// online" additionally depends on the chat.
+    fn update_send_option_actions_for_text(&self, has_text: bool) {
+        self.update_send_option_actions();
+        if !has_text {
+            for action in [
+                "chat-action-bar.send-silently",
+                "chat-action-bar.send-scheduled",
+                "chat-action-bar.send-when-online",
+            ] {
+                self.action_set_enabled(action, false);
+            }
+        }
+    }
+
+    /// Up arrow in an empty entry: edit the last message the user sent here.
+    async fn edit_last_message(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        if self.imp().state.get() != ChatActionBarState::Composing || !self.accepts_input() {
+            return;
+        }
+        let session = chat.session_();
+        let client_id = session.client_().id();
+        let chat_id = chat.id();
+
+        let mut candidates: Vec<MessageId> = chat
+            .last_message()
+            .filter(|message| message.is_outgoing())
+            .map(|message| message.id())
+            .into_iter()
+            .collect();
+
+        // Not the newest message: ask TDLib for the user's recent ones. Secret
+        // chats can't be searched by sender.
+        if candidates.is_empty() && !matches!(chat.chat_type(), model::ChatType::Secret(_)) {
+            let topic = utils::ancestor::<_, ui::ChatHistory>(self).and_then(|h| h.send_topic());
+            let me = tdlib::enums::MessageSender::User(tdlib::types::MessageSenderUser {
+                user_id: session.me_().id(),
+            });
+            if let Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) =
+                tdlib::functions::search_chat_messages(
+                    chat_id,
+                    topic,
+                    String::new(),
+                    Some(me),
+                    0,
+                    0,
+                    10,
+                    None,
+                    client_id,
+                )
+                .await
+            {
+                for message in found.messages {
+                    candidates.push(message.id);
+                    // The edit state loads the text from the chat's cache.
+                    chat.upsert_message(message);
+                }
+            }
+        }
+
+        for id in candidates {
+            if self.message_text(id).is_none() {
+                continue;
+            }
+            let editable = matches!(
+                tdlib::functions::get_message_properties(chat_id, id, client_id).await,
+                Ok(tdlib::enums::MessageProperties::MessageProperties(properties))
+                    if properties.can_be_edited
+            );
+            // The user may have typed or switched chats while this was resolving.
+            if self.chat().as_ref() != Some(&chat)
+                || self.imp().state.get() != ChatActionBarState::Composing
+                || !self.imp().message_entry.is_empty()
+            {
+                return;
+            }
+            if editable {
+                self.edit_message_id(id);
+                return;
+            }
+        }
     }
 
     pub(crate) fn edit_message_id(&self, id: MessageId) {
@@ -839,91 +1269,91 @@ impl ChatActionBar {
         self.imp().message_entry.grab_focus();
     }
 
-    fn update_stack_page(&self) {
-        if let Some(chat) = self.chat() {
-            let imp = self.imp();
+    /// Gathers the state the panel decision depends on.
+    fn panel_input(&self, chat: &model::Chat) -> panel::PanelInput {
+        use tdlib::enums::ChatMemberStatus;
 
-            // A closed topic outranks every chat-level page: writing there is
-            // simply not available (TDLib rule, checked by the history view).
-            if imp.topic_closed.get() {
-                imp.action_bar_stack.set_visible_child_name("topic-closed");
-                return;
+        let imp = self.imp();
+        let membership = |status: ChatMemberStatus| match status {
+            ChatMemberStatus::Creator(_) | ChatMemberStatus::Administrator(_) => {
+                panel::Membership::Admin
             }
+            ChatMemberStatus::Member(_) => panel::Membership::Member,
+            ChatMemberStatus::Restricted(data) => panel::Membership::Restricted {
+                can_send_basic_messages: data.permissions.can_send_basic_messages,
+            },
+            ChatMemberStatus::Left => panel::Membership::Left,
+            ChatMemberStatus::Banned(_) => panel::Membership::Banned,
+        };
+        let (membership, peer_gone) = match chat.chat_type() {
+            model::ChatType::Private(user) => (
+                panel::Membership::Member,
+                matches!(user.user_type().0, tdlib::enums::UserType::Deleted),
+            ),
+            model::ChatType::Secret(secret) => (
+                panel::Membership::Member,
+                matches!(secret.state(), model::SecretChatState::Closed),
+            ),
+            model::ChatType::Supergroup(data) => (membership(data.status().0), false),
+            model::ChatType::BasicGroup(data) => (membership(data.status().0), false),
+        };
 
-            match chat.chat_type() {
-                model::ChatType::Private(user) => {
-                    let is_deleted = matches!(user.user_type().0, tdlib::enums::UserType::Deleted);
-                    let is_blocked = chat.is_blocked();
-                    if is_deleted {
-                        imp.action_bar_stack.set_visible_child_name("delete");
-                    } else if is_blocked {
-                        imp.action_bar_stack.set_visible_child_name("unblock");
-                    } else {
-                        imp.action_bar_stack.set_visible_child_name("entry");
-                    }
-                }
-                model::ChatType::Secret(secret) => {
-                    let is_closed = matches!(secret.state(), model::SecretChatState::Closed);
-                    let is_blocked = chat.is_blocked();
-                    if is_closed {
-                        imp.action_bar_stack.set_visible_child_name("delete");
-                    } else if is_blocked {
-                        imp.action_bar_stack.set_visible_child_name("unblock");
-                    } else {
-                        imp.action_bar_stack.set_visible_child_name("entry");
-                    }
-                }
-                model::ChatType::Supergroup(data) if data.is_channel() => match data.status().0 {
-                    tdlib::enums::ChatMemberStatus::Creator(_)
-                    | tdlib::enums::ChatMemberStatus::Administrator(_) => {
-                        imp.action_bar_stack.set_visible_child_name("entry");
-                    }
-                    // Commenting through a thread does not require membership
-                    // even when the discussion itself is channel-shaped.
-                    tdlib::enums::ChatMemberStatus::Left if !imp.comments_mode.get() => {
-                        imp.action_bar_stack.set_visible_child_name("join");
-                    }
-                    tdlib::enums::ChatMemberStatus::Left => {
-                        imp.action_bar_stack.set_visible_child_name("entry");
-                    }
-                    _ => {
-                        imp.action_bar_stack.set_visible_child_name("mute");
+        panel::PanelInput {
+            kind: sending::chat_kind(chat),
+            membership,
+            can_send_basic_messages: chat.permissions().0.can_send_basic_messages,
+            peer_gone,
+            is_blocked: chat.is_blocked(),
+            topic_closed: imp.topic_closed.get(),
+            comments_mode: imp.comments_mode.get(),
+            editing: matches!(imp.state.get(), ChatActionBarState::Editing(_)),
+            recording: self.is_recording(),
+            has_bot_keyboard: imp.bot_keyboard.borrow().is_some(),
+            bot_keyboard_hidden: imp.bot_keyboard_hidden.get(),
+            selection_mode: imp.selection_mode.get(),
+        }
+    }
 
-                        if self.is_chat_muted() {
-                            imp.mute_button.set_label(&gettext("Unmute"));
-                        } else {
-                            imp.mute_button.set_label(&gettext("Mute"));
-                        }
-                    }
-                },
-                model::ChatType::Supergroup(data) => match data.status().0 {
-                    tdlib::enums::ChatMemberStatus::Restricted(data)
-                        if !data.permissions.can_send_basic_messages =>
-                    {
-                        imp.action_bar_stack.set_visible_child_name("restricted");
-                    }
-                    tdlib::enums::ChatMemberStatus::Left if !imp.comments_mode.get() => {
-                        imp.action_bar_stack.set_visible_child_name("join");
-                    }
-                    _ => {
-                        imp.action_bar_stack.set_visible_child_name("entry");
-                    }
-                },
-                model::ChatType::BasicGroup(data) => match data.status().0 {
-                    tdlib::enums::ChatMemberStatus::Restricted(_) => {
-                        imp.action_bar_stack.set_visible_child_name("restricted");
-                    }
-                    // A discussion can be an old basic group too; the thread
-                    // composer must survive `Left` there as well.
-                    tdlib::enums::ChatMemberStatus::Left if !imp.comments_mode.get() => {
-                        imp.action_bar_stack.set_visible_child_name("join");
-                    }
-                    _ => {
-                        imp.action_bar_stack.set_visible_child_name("entry");
-                    }
-                },
+    /// Applies the panel decision (`panel::panels`) to the widgets.
+    pub(super) fn update_stack_page(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let imp = self.imp();
+        let panels = panel::panels(&self.panel_input(&chat));
+
+        match panels.main.stack_page() {
+            Some(page) => {
+                imp.action_bar_stack.set_visible_child_name(page);
+                self.set_visible(true);
+            }
+            None => self.set_visible(false),
+        }
+
+        if panels.main == panel::PanelKind::Mute {
+            if self.is_chat_muted() {
+                imp.mute_button.set_label(&gettext("Unmute"));
+            } else {
+                imp.mute_button.set_label(&gettext("Mute"));
             }
         }
+
+        imp.input_stack
+            .set_visible_child_name(if panels.main == panel::PanelKind::Recording {
+                "recording"
+            } else {
+                "text"
+            });
+
+        // Hide the toggle before syncing it: its handler ignores changes made
+        // while it is not offered, so an edit or a recording does not record
+        // "the user collapsed the keyboard".
+        imp.keyboard_button.set_visible(panels.keyboard_toggle);
+        if panels.keyboard_toggle && imp.keyboard_button.is_active() != panels.bot_keyboard {
+            imp.keyboard_button.set_active(panels.bot_keyboard);
+        }
+        imp.bot_keyboard_revealer
+            .set_reveal_child(panels.bot_keyboard);
     }
 
     fn update_signal_groups(&self) {

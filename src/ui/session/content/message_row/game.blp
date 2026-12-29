@@ -1,0 +1,62 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplMessageGame : $PaplMessageBase {
+  layout-manager: BinLayout {};
+
+  $PaplMessageBubble message_bubble {
+    styles ["game"]
+
+    prefix: Box {
+      styles ["content-card"]
+
+      orientation: vertical;
+      spacing: 6;
+
+      Label title_label {
+        styles ["heading"]
+
+        xalign: 0;
+        wrap: true;
+        wrap-mode: word_char;
+      }
+
+      // The sizer fixes the size; the picture is an overlay child, so a
+      // large texture cannot grow the card.
+      Overlay {
+        styles ["content-card-picture"]
+
+        overflow: hidden;
+
+        Adw.Bin {
+          height-request: 160;
+        }
+
+        [overlay]
+        Picture picture {
+          content-fit: cover;
+          can-shrink: true;
+        }
+
+        [overlay]
+        Label {
+          styles ["link-preview-badge"]
+
+          label: _("Game");
+          halign: start;
+          valign: start;
+          margin-start: 6;
+          margin-top: 6;
+        }
+      }
+
+      Button play_button {
+        styles ["inline-keyboard-button"]
+
+        label: _("Play");
+        visible: false;
+        clicked => $on_play_clicked() swapped;
+      }
+    };
+  }
+}

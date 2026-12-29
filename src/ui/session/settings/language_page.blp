@@ -1,0 +1,31 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsLanguagePage : Adw.NavigationPage {
+  title: _("Language");
+  tag: "language";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup {
+        description: _("The interface of Paper Plane follows the language of your system (its translations come from gettext). The Telegram language pack chosen here is used for the texts that Telegram itself provides.");
+
+        Adw.ActionRow current_row {
+          title: _("Telegram Language Pack");
+          subtitle: _("Default");
+        }
+      }
+
+      Adw.PreferencesGroup languages_group {
+        title: _("Language Packs");
+
+        Adw.ActionRow placeholder_row {
+          title: _("Loading…");
+        }
+      }
+    };
+  };
+}

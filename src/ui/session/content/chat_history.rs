@@ -20,8 +20,82 @@ use gtk::graphene;
 use crate::model;
 use crate::strings;
 use crate::ui;
-use crate::ui::session::sidebar::timestamp_text;
+use crate::ui::session::calls::CallBar;
+use crate::ui::session::calls::VideoChatBar;
+use crate::ui::session::secret_chat::SecretChatStateBar;
 use crate::utils;
+
+/// Header menu actions and the `session.*` action each one activates for
+/// the current chat.
+const HEADER_SESSION_ACTIONS: [(&str, &str); 8] = [
+    ("chat-history.call", "session.call-user"),
+    ("chat-history.video-call", "session.video-call-user"),
+    ("chat-history.start-video-chat", "session.start-video-chat"),
+    ("chat-history.show-boosts", "session.show-chat-boosts"),
+    ("chat-history.show-encryption-key", "session.show-encryption-key"),
+    (
+        "chat-history.set-self-destruct-timer",
+        "session.set-self-destruct-timer",
+    ),
+    ("chat-history.close-secret-chat", "session.close-secret-chat"),
+    ("chat-history.delete-secret-chat", "session.delete-secret-chat"),
+];
+
+/// Which chat-dependent items the header menu offers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HeaderMenuFlags {
+    /// A private chat with a person other than the user.
+    can_call: bool,
+    /// A group or channel the user may manage video chats in.
+    can_start_video_chat: bool,
+    /// A channel: its boost status can be shown.
+    has_boosts: bool,
+    has_scheduled: bool,
+    is_secret: bool,
+    /// A secret chat that is not closed yet.
+    secret_open: bool,
+    /// A secret chat whose key exchange has finished.
+    secret_ready: bool,
+}
+
+/// Whether a member of this status may start a video chat
+/// (`can_manage_video_chats`).
+fn can_manage_video_chats(status: &tdlib::enums::ChatMemberStatus) -> bool {
+    use tdlib::enums::ChatMemberStatus::*;
+
+    match status {
+        Creator(data) => data.is_member,
+        Administrator(data) => data.rights.can_manage_video_chats,
+        Member(_) | Restricted(_) | Left | Banned(_) => false,
+    }
+}
+
+fn header_menu_flags(chat: &model::Chat) -> HeaderMenuFlags {
+    let mut flags = HeaderMenuFlags {
+        has_scheduled: chat.has_scheduled_messages(),
+        ..Default::default()
+    };
+    match chat.chat_type() {
+        model::ChatType::Private(user) => {
+            flags.can_call = !chat.is_own_chat()
+                && matches!(user.user_type().0, tdlib::enums::UserType::Regular);
+        }
+        model::ChatType::BasicGroup(group) => {
+            flags.can_start_video_chat = can_manage_video_chats(&group.status().0);
+        }
+        model::ChatType::Supergroup(group) => {
+            flags.can_start_video_chat = can_manage_video_chats(&group.status().0);
+            flags.has_boosts = group.is_channel();
+        }
+        model::ChatType::Secret(secret) => {
+            let state = secret.state();
+            flags.is_secret = true;
+            flags.secret_open = state != model::SecretChatState::Closed;
+            flags.secret_ready = state == model::SecretChatState::Ready;
+        }
+    }
+    flags
+}
 
 /// Whether the gesture's current event came from a touchscreen. Selection dragging is
 /// mouse-only so touch input keeps kinetic-scrolling the list.
@@ -45,6 +119,10 @@ pub(crate) struct MessageDragPayload {
     pub(crate) send_copy: bool,
     pub(crate) history: glib::WeakRef<ChatHistory>,
 }
+
+mod chat_bars;
+mod jump_buttons;
+mod search;
 
 mod imp {
     use super::*;
@@ -94,6 +172,10 @@ mod imp {
         /// Recomputed from the rows actually intersecting the viewport on each
         /// flush (see `visible_message_ids`), not accumulated from map/unmap.
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
+        /// Throttle of the per-scroll bookkeeping (`queue_scroll_flush`): the
+        /// monotonic time (µs) of the last flush and the pending trailing one.
+        pub(super) scroll_flush_last: Cell<i64>,
+        pub(super) scroll_flush_source: RefCell<Option<glib::SourceId>>,
         pub(super) selection_mode: Cell<bool>,
         pub(super) selected_message_ids: RefCell<HashSet<i64>>,
         /// State for an in-progress selection drag: whether one is active, the anchor
@@ -157,6 +239,14 @@ mod imp {
         pub(super) send_ghost: RefCell<Option<gtk::Overlay>>,
         pub(super) send_flight_row: RefCell<Option<ui::ChatHistoryRow>>,
         #[template_child]
+        pub(super) toolbar_view: TemplateChild<adw::ToolbarView>,
+        #[template_child]
+        pub(super) scroll_down_revealer: TemplateChild<gtk::Revealer>,
+        /// Height of the composer floating over the list. The newest row carries it as
+        /// its bottom margin (see `ChatHistoryRow::apply_bottom_inset`).
+        pub(super) bottom_inset: Cell<i32>,
+        pub(super) bottom_inset_update_pending: Cell<bool>,
+        #[template_child]
         pub(super) scrolled_window: TemplateChild<gtk::ScrolledWindow>,
         #[template_child]
         pub(super) list_view: TemplateChild<gtk::ListView>,
@@ -179,6 +269,8 @@ mod imp {
         pub(super) search_debounce: RefCell<Option<glib::SourceId>>,
         /// Invalidates search responses superseded by a newer query.
         pub(super) search_generation: Cell<u64>,
+        /// Widgets and paging state of the in-chat search (`chat_history/search.rs`).
+        pub(super) search_state: super::search::SearchState,
         #[template_child]
         pub(super) pinned_content: TemplateChild<gtk::Box>,
         #[template_child]
@@ -191,6 +283,12 @@ mod imp {
         pub(super) pinned_thumbnail: TemplateChild<gtk::Picture>,
         #[template_child]
         pub(super) unpin_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) hide_pinned_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) pinned_more_button: TemplateChild<gtk::MenuButton>,
+        #[template_child]
+        pub(super) pinned_bar_slot: TemplateChild<adw::Clamp>,
         /// Every pinned message of the current chat, newest first, and which one the
         /// pinned bar currently shows. Clicking the bar reveals the shown message and
         /// advances to the next older one, cycling through all of them.
@@ -231,6 +329,28 @@ mod imp {
         /// Repaint triggers for unified-view topic badges, one per forum chat
         /// whose topic list has been watched (chat-lifetime handlers).
         pub(super) forum_badge_handlers: RefCell<HashMap<i64, glib::SignalHandlerId>>,
+        #[template_child]
+        pub(super) header_timer_slot: TemplateChild<adw::Bin>,
+        #[template_child]
+        pub(super) audio_player_bar: TemplateChild<ui::AudioPlayerBar>,
+        #[template_child]
+        pub(super) call_bar_slot: TemplateChild<adw::Bin>,
+        #[template_child]
+        pub(super) video_chat_bar_slot: TemplateChild<adw::Bin>,
+        #[template_child]
+        pub(super) secret_chat_state_bar: TemplateChild<SecretChatStateBar>,
+        /// What the header menu's chat-dependent items follow (member status,
+        /// secret chat state, scheduled messages) for the current chat.
+        pub(super) header_watch: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
+        /// The mention / reaction jump buttons over the history.
+        pub(super) jump_buttons: OnceCell<jump_buttons::JumpButtons>,
+        /// The message the last jump went to, so the next press moves on
+        /// while that one's mark is still being cleared.
+        pub(super) last_jump_target: Cell<Option<(jump_buttons::JumpKind, i64)>>,
+        /// Holder of the new-chat action bar inside `top_bars`.
+        pub(super) new_chat_bar_slot: OnceCell<adw::Bin>,
+        #[template_child]
+        pub(super) top_bars: TemplateChild<gtk::Box>,
     }
 
     #[glib::object_subclass]
@@ -240,6 +360,8 @@ mod imp {
         type ParentType = adw::Bin;
 
         fn class_init(klass: &mut Self::Class) {
+            // Named in the template, registered nowhere else.
+            SecretChatStateBar::ensure_type();
             klass.bind_template();
 
             klass.install_action("chat-history.view-info", None, move |widget, _, _| {
@@ -281,17 +403,40 @@ mod imp {
                 },
             );
 
+            klass.install_action("chat-history.unpin-shown", None, |widget, _, _| {
+                widget.unpin_message();
+            });
             klass.install_action("chat-history.hide-pinned", None, |widget, _, _| {
                 widget.hide_pinned_bar();
             });
             klass.install_action("chat-history.pinned-list", None, |widget, _, _| {
                 widget.show_pinned_list();
             });
+            klass.install_action_async(
+                "chat-history.unpin-all",
+                None,
+                |widget, _, _| async move {
+                    widget.unpin_all_messages().await;
+                },
+            );
             klass.install_action("chat-history.pinned-list-close", None, |widget, _, _| {
                 widget.imp().pinned_view.set_visible(false);
             });
             klass.install_action("chat-history.show-pinned", None, |widget, _, _| {
                 widget.show_pinned_bar();
+            });
+
+            // Header menu items that stand for a `session.*` action of the
+            // current chat (the menu model is static, the target is not).
+            for (name, session_action) in HEADER_SESSION_ACTIONS {
+                klass.install_action(name, None, move |widget, _, _| {
+                    widget.activate_session_action(session_action);
+                });
+            }
+            klass.install_action("chat-history.show-scheduled", None, |widget, _, _| {
+                if let Some(chat) = widget.chat() {
+                    crate::ui::session::content::compose::scheduled_dialog::present(widget, &chat);
+                }
             });
 
             klass.install_action("chat-history.selection-clear", None, |widget, _, _| {
@@ -350,6 +495,7 @@ mod imp {
                     let compact = value.get().unwrap();
                     self.compact.set(compact);
                     self.header_avatar.set_visible(compact);
+                    obj.update_compact_chrome();
                 }
                 _ => unimplemented!(),
             }
@@ -383,6 +529,43 @@ mod imp {
             ));
 
             obj.setup_search();
+            obj.setup_jump_buttons();
+
+            self.pinned_message_bar.connect_visible_notify(clone!(
+                #[weak]
+                obj,
+                move |_| obj.update_pinned_bar_slot()
+            ));
+            self.back_button.connect_visible_notify(clone!(
+                #[weak]
+                obj,
+                move |_| obj.update_compact_chrome()
+            ));
+            obj.update_compact_chrome();
+
+            // No chat yet: none of the chat-dependent menu items apply.
+            obj.update_header_actions();
+
+            // A pending or closed secret chat cannot be written to.
+            self.secret_chat_state_bar
+                .bind_property("is-writable", &*self.chat_action_bar, "sensitive")
+                .sync_create()
+                .build();
+
+            // In multi-select mode the selection bar replaces the composer.
+            self.selection_bar.connect_visible_notify(clone!(
+                #[weak]
+                obj,
+                move |bar| {
+                    let on = bar.is_visible();
+                    if let Err(e) = obj.imp().chat_action_bar.activate_action(
+                        "chat-action-bar.selection-mode",
+                        Some(&on.to_variant()),
+                    ) {
+                        log::warn!("Failed to switch the composer's selection mode: {e}");
+                    }
+                }
+            ));
 
             // The topic window's unread badge follows the open topic object.
             let unread_group = glib::SignalGroup::new::<model::Topic>();
@@ -407,6 +590,29 @@ mod imp {
             self.pinned_content.add_controller(pinned_gesture);
             self.pinned_content.set_cursor_from_name(Some("pointer"));
 
+            // The composer floats over the list: follow its height with the list's
+            // bottom inset, and re-pick the row that carries it when the list changes.
+            self.toolbar_view.connect_bottom_bar_height_notify(clone!(
+                #[weak]
+                obj,
+                move |_| obj.queue_bottom_inset_update()
+            ));
+            self.list_view.connect_model_notify(clone!(
+                #[weak]
+                obj,
+                move |list_view| {
+                    if let Some(model) = list_view.model() {
+                        model.connect_items_changed(clone!(
+                            #[weak]
+                            obj,
+                            move |_, _, _, _| obj.refresh_bottom_insets()
+                        ));
+                    }
+                    obj.refresh_bottom_insets();
+                }
+            ));
+            obj.queue_bottom_inset_update();
+
             let adj = self.list_view.vadjustment().unwrap();
             // Viewport metric changes can open up (or eat) bottom slack.
             for metric in ["notify::upper", "notify::page-size"] {
@@ -422,7 +628,10 @@ mod imp {
                 #[weak]
                 obj,
                 move |adj| {
-                    obj.view_messages();
+                    // Read receipts and the pinned bar follow the scroll at
+                    // most every 100 ms and once more when it stops, not on
+                    // every frame.
+                    obj.queue_scroll_flush();
 
                     // While sweeping a selection, any scroll (wheel or auto-scroll)
                     // brings new messages under the pointer — extend the range to them.
@@ -444,8 +653,6 @@ mod imp {
                     if obj.pin_scroll_during_transition() {
                         return;
                     }
-
-                    obj.update_pinned_for_scroll();
 
                     let newest_loaded = imp
                         .model
@@ -513,13 +720,26 @@ mod imp {
                             };
                             imp.is_loading_messages.set(true);
 
+                            // Enough rows for about two viewports per request.
+                            // This used to ask for 2 messages at a time, a
+                            // leftover of the 2023 "load until the scrollbar
+                            // appears" loop that shared the constant: not a
+                            // scroll workaround. The list view keeps its
+                            // anchor row in place whatever the amount that is
+                            // inserted above it.
+                            let limit = older_page_size(
+                                adj.page_size(),
+                                adj.upper() - adj.lower(),
+                                imp.list_view.model().map_or(0, |model| model.n_items()),
+                            );
+
                             utils::spawn(clone!(
                                 #[weak]
                                 obj,
                                 #[weak]
                                 model,
                                 async move {
-                                    let result = model.load_older_messages(2).await;
+                                    let result = model.load_older_messages(limit).await;
                                     obj.imp().is_loading_messages.set(false);
                                     if !obj.is_current_history(generation, chat_id, &model) {
                                         return;
@@ -649,6 +869,9 @@ mod imp {
         }
 
         fn dispose(&self) {
+            for (object, handler) in self.header_watch.take() {
+                object.disconnect(handler);
+            }
             if let Some(chat) = self.obj().chat() {
                 perform_chat_action(&chat, tdlib::functions::close_chat);
             }
@@ -784,6 +1007,16 @@ impl ChatHistory {
                 match model::SponsoredMessage::request(&chat).await {
                     Ok(sponsored_message) => {
                         if let Some(sponsored_message) = sponsored_message {
+                            // Reported or hidden: the slot empties again.
+                            sponsored_message.connect_removed(clone!(
+                                #[weak]
+                                list,
+                                move |message| {
+                                    if let Some(position) = list.find(message) {
+                                        list.remove(position);
+                                    }
+                                }
+                            ));
                             list.append(&sponsored_message);
                         }
                     }
@@ -797,6 +1030,8 @@ impl ChatHistory {
         ));
     }
 
+    /// The shared message context menu; it shows itself as a popover or, on
+    /// a narrow window, as a bottom sheet (`MessageMenu::present_for`).
     pub(crate) fn message_menu(&self) -> &ui::MessageMenu {
         self.imp().message_menu.get_or_init(|| {
             let menu = ui::MessageMenu::new();
@@ -877,6 +1112,8 @@ impl ChatHistory {
         imp.settle_pending.set(false);
         imp.backlog_guard.set(false);
         imp.viewed_message_ids.borrow_mut().clear();
+        // The wallpaper follows the chat's own background and the session default.
+        imp.background.set_chat(chat);
 
         if let Some(chat) = old_chat {
             chat.disconnect(imp.chat_handler.replace(None).unwrap());
@@ -1228,12 +1465,221 @@ impl ChatHistory {
         }
 
         imp.chat.set(chat);
+        self.update_header_extras();
         self.notify("chat");
+    }
+
+    /// Starts a reply to `message_id` quoting `text`, which begins at
+    /// `position` (UTF-16 code units) in the message: the message menu's
+    /// "Quote".
+    pub(crate) fn reply_with_quote(&self, message_id: i64, text: &str, position: i32) {
+        let target = (message_id, text, position).to_variant();
+        if let Err(e) = self
+            .imp()
+            .chat_action_bar
+            .activate_action("chat-action-bar.reply-with-quote", Some(&target))
+        {
+            log::warn!("Failed to quote a message: {e}");
+        }
+    }
+
+    /// Activates the `session.*` action a header menu item stands for, with
+    /// the current chat (or, for calls, its user) as the target.
+    fn activate_session_action(&self, session_action: &str) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let target = match session_action {
+            "session.call-user" | "session.video-call-user" => {
+                match chat.chat_type().user() {
+                    Some(user) => user.id(),
+                    None => return,
+                }
+            }
+            _ => chat.id(),
+        };
+        if let Err(e) = self.activate_action(session_action, Some(&target.to_variant())) {
+            log::warn!("Failed to activate {session_action}: {e}");
+        }
+    }
+
+    /// Rebuilds what the header shows for the current chat beyond its title:
+    /// the bars under it, the secret chat timer button and the menu items.
+    fn update_header_extras(&self) {
+        let imp = self.imp();
+        let chat = self.chat();
+
+        for (object, handler) in imp.header_watch.take() {
+            object.disconnect(handler);
+        }
+
+        let session = chat.as_ref().map(|chat| chat.session_());
+        if let Some(session) = session.as_ref() {
+            // One session per history view: the call bar is built once.
+            if imp.audio_player_bar.session().as_ref() != Some(session) {
+                imp.audio_player_bar.set_session(Some(session));
+                imp.call_bar_slot.set_child(Some(&CallBar::new(session)));
+            }
+        }
+
+        imp.video_chat_bar_slot.set_child(
+            chat.as_ref()
+                .filter(|chat| {
+                    matches!(
+                        chat.chat_type(),
+                        model::ChatType::BasicGroup(_) | model::ChatType::Supergroup(_)
+                    )
+                })
+                .map(VideoChatBar::new)
+                .as_ref(),
+        );
+
+        imp.secret_chat_state_bar.set_chat(chat.as_ref());
+        imp.last_jump_target.set(None);
+        self.update_header_timer();
+        self.update_new_chat_bar();
+        self.update_jump_buttons();
+
+        if let Some(chat) = chat.as_ref() {
+            let mut watch = Vec::new();
+            let refresh = clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move || obj.update_header_actions()
+            );
+            watch.push((
+                chat.clone().upcast::<glib::Object>(),
+                chat.connect_has_scheduled_messages_notify({
+                    let refresh = refresh.clone();
+                    move |_| refresh()
+                }),
+            ));
+            // Live per-chat state: the auto-delete timer, the bar of a new
+            // chat and the unread mention / reaction counters.
+            watch.push((
+                chat.clone().upcast(),
+                chat.connect_message_auto_delete_time_notify(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_| obj.update_header_timer()
+                )),
+            ));
+            watch.push((
+                chat.clone().upcast(),
+                chat.connect_action_bar_notify(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_| obj.update_new_chat_bar()
+                )),
+            ));
+            watch.push((
+                chat.clone().upcast(),
+                chat.connect_unread_mention_count_notify(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_| obj.update_jump_buttons()
+                )),
+            ));
+            watch.push((
+                chat.clone().upcast(),
+                chat.connect_unread_reaction_count_notify(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_| obj.update_jump_buttons()
+                )),
+            ));
+            match chat.chat_type() {
+                model::ChatType::BasicGroup(group) => watch.push((
+                    group.clone().upcast(),
+                    group.connect_status_notify(move |_| refresh()),
+                )),
+                model::ChatType::Supergroup(group) => watch.push((
+                    group.clone().upcast(),
+                    group.connect_status_notify(move |_| refresh()),
+                )),
+                model::ChatType::Secret(secret) => watch.push((
+                    secret.clone().upcast(),
+                    secret.connect_state_notify(move |_| refresh()),
+                )),
+                model::ChatType::Private(_) => {}
+            }
+            imp.header_watch.replace(watch);
+        }
+
+        self.update_header_actions();
+    }
+
+    /// Enables the header menu items that apply to the current chat; the
+    /// menu hides the disabled ones.
+    fn update_header_actions(&self) {
+        let chat = self.chat();
+        let flags = chat
+            .as_ref()
+            .map(header_menu_flags)
+            .unwrap_or_default();
+
+        for action in ["chat-history.call", "chat-history.video-call"] {
+            self.action_set_enabled(action, flags.can_call);
+        }
+        self.action_set_enabled("chat-history.start-video-chat", flags.can_start_video_chat);
+        self.action_set_enabled("chat-history.show-boosts", flags.has_boosts);
+        self.action_set_enabled("chat-history.show-scheduled", flags.has_scheduled);
+        self.action_set_enabled("chat-history.show-encryption-key", flags.secret_ready);
+        self.action_set_enabled(
+            "chat-history.set-self-destruct-timer",
+            flags.secret_ready,
+        );
+        self.action_set_enabled("chat-history.close-secret-chat", flags.secret_open);
+        self.action_set_enabled("chat-history.delete-secret-chat", flags.is_secret);
     }
 
     /// The chat history data model backing the list, if a chat is loaded.
     pub(crate) fn history_model(&self) -> Option<model::ChatHistoryModel> {
         self.imp().model.borrow().clone()
+    }
+
+    /// The list exactly as the view shows it (the history plus, in channels, the
+    /// sponsored slot): row positions bound from the list items index into it.
+    pub(crate) fn list_model(&self) -> Option<gio::ListModel> {
+        self.imp().list_view.model().map(|model| model.upcast())
+    }
+
+    /// Height the composer covers at the bottom of the list.
+    pub(crate) fn bottom_inset(&self) -> i32 {
+        self.imp().bottom_inset.get()
+    }
+
+    /// The bar height is notified from inside the toolbar view's allocation; changing
+    /// margins there would resize widgets mid-layout, so apply it on idle.
+    fn queue_bottom_inset_update(&self) {
+        if self.imp().bottom_inset_update_pending.replace(true) {
+            return;
+        }
+        glib::idle_add_local_once(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move || {
+                obj.imp().bottom_inset_update_pending.set(false);
+                obj.update_bottom_inset();
+            }
+        ));
+    }
+
+    fn update_bottom_inset(&self) {
+        let imp = self.imp();
+        let inset = imp.toolbar_view.bottom_bar_height();
+        if imp.bottom_inset.replace(inset) == inset {
+            return;
+        }
+        // Everything anchored to the bottom of the content sits above the composer.
+        imp.scroll_down_revealer.set_margin_bottom(inset);
+        imp.pinned_view.set_margin_bottom(inset);
+        self.update_jump_buttons_position();
+        self.refresh_bottom_insets();
+    }
+
+    fn refresh_bottom_insets(&self) {
+        self.for_each_row(|row| row.apply_bottom_inset());
     }
 
     /// Wire the window's shared spacer item to the model's change signals so
@@ -2760,23 +3206,23 @@ impl ChatHistory {
         imp.send_animation.replace(Some(fade.upcast()));
     }
 
-    /// Where the ghost converts into the real bubble: a text-sized bubble rect at the
-    /// bottom of the clamped (max-800) message column, slightly left of the outgoing
-    /// bubbles' lane (they sit 38px in from the column edge, see style.css).
+    /// Where the ghost converts into the real card: a text-sized card rect at the bottom
+    /// of the clamped (max-560) message lane, just above the floating composer and
+    /// slightly left of where own cards sit (6px in from the lane edge, see style.css).
     fn staging_rect(&self, start: &graphene::Rect, text: &str) -> graphene::Rect {
         let imp = self.imp();
         let (column_right, list_bottom) =
             match imp.scrolled_window.compute_bounds(&*imp.send_overlay) {
                 Some(bounds) => {
-                    let content_width = bounds.width().min(800.0);
+                    let content_width = bounds.width().min(560.0);
                     (
                         bounds.x() + (bounds.width() + content_width) / 2.0,
-                        bounds.y() + bounds.height(),
+                        bounds.y() + bounds.height() - imp.bottom_inset.get() as f32,
                     )
                 }
                 None => (imp.send_overlay.width() as f32 - 12.0, start.y()),
             };
-        let right_edge = column_right - 38.0 - 24.0;
+        let right_edge = column_right - 6.0 - 24.0;
 
         // Measured unwrapped: the ghost is a single ellipsized line, so the staging rect
         // is its natural one-line size capped at the column.
@@ -2786,8 +3232,9 @@ impl ChatHistory {
             (label.measure(gtk::Orientation::Horizontal, -1).1 as f32).clamp(72.0, max_text_width);
         let text_height = label.measure(gtk::Orientation::Vertical, -1).1 as f32;
 
+        // The card's 12px padding on every side.
         let width = text_width + 24.0;
-        let height = text_height + 16.0;
+        let height = text_height + 24.0;
         let x = (right_edge - width).max(12.0);
         let y = (list_bottom - height - 8.0).max(6.0);
         graphene::Rect::new(x, y, width, height)
@@ -2923,11 +3370,9 @@ impl ChatHistory {
         self.imp().focus_tick.replace(Some(id));
     }
 
-    /// Dims the whole history except `row`'s list entry, spotlighting the message whose
-    /// context menu is open. Paired with `clear_menu_highlight` on menu close.
+    /// Marks `row`'s list entry while its context menu is open; the stylesheet tints
+    /// that message's card with the accent. Paired with `clear_menu_highlight`.
     pub(crate) fn highlight_message_for_menu(&self, row: &ui::MessageRow) {
-        let list_view = self.imp().list_view.get();
-        list_view.add_css_class("menu-dimmed");
         // MessageRow -> ChatHistoryRow -> list item wrapper (where selection classes live).
         if let Some(wrapper) = row.parent().and_then(|parent| parent.parent()) {
             wrapper.add_css_class("menu-active");
@@ -2936,7 +3381,6 @@ impl ChatHistory {
 
     pub(crate) fn clear_menu_highlight(&self) {
         let list_view = self.imp().list_view.get();
-        list_view.remove_css_class("menu-dimmed");
         let mut child = list_view.first_child();
         while let Some(widget) = child {
             child = widget.next_sibling();
@@ -2948,17 +3392,18 @@ impl ChatHistory {
         let Some(row) = self.find_message_row(message_id) else {
             return;
         };
-        // Flash the inner message row, not the outer ChatHistoryRow: the group-start top
-        // margin lives inside the outer row's box, so flashing it would paint empty space
-        // above the bubble with none below. The inner row's box hugs the content evenly.
+        // The class goes on the inner message row; the stylesheet pulses the card
+        // inside it (600 ms, see `reply-pulse` in style.css).
         let flash_target = row.child().unwrap_or_else(|| row.clone().upcast());
-        flash_target.add_css_class("message-flash");
+        // Restart the animation when the same message is jumped to twice in a row.
+        flash_target.remove_css_class("reply-pulse");
+        flash_target.add_css_class("reply-pulse");
         glib::timeout_add_local_once(
-            std::time::Duration::from_millis(1500),
+            std::time::Duration::from_millis(700),
             clone!(
                 #[weak]
                 flash_target,
-                move || flash_target.remove_css_class("message-flash")
+                move || flash_target.remove_css_class("reply-pulse")
             ),
         );
     }
@@ -3010,6 +3455,41 @@ impl ChatHistory {
         self.update_pinned_bar();
     }
 
+    /// Shows the pinned bar's slot while the bar itself is shown, except
+    /// under the open in-chat search on the one-pane layout: there the two
+    /// together left about 60 px of the chat above an on-screen keyboard.
+    pub(super) fn update_pinned_bar_slot(&self) {
+        let imp = self.imp();
+        let searching = imp.compact.get() && imp.search_bar.is_visible();
+        imp.pinned_bar_slot
+            .set_visible(imp.pinned_message_bar.is_visible() && !searching);
+    }
+
+    /// What the one-pane (phone) layout changes around the history: the
+    /// pinned bar folds Unpin and Hide into one menu button, and the header
+    /// shows a single back arrow.
+    fn update_compact_chrome(&self) {
+        let imp = self.imp();
+        let compact = imp.compact.get();
+
+        imp.unpin_button.set_visible(!compact);
+        imp.hide_pinned_button.set_visible(!compact);
+        imp.pinned_more_button.set_visible(compact);
+        self.update_pinned_bar_slot();
+
+        // The thread or return arrow and the split view's own back button
+        // sat side by side with the same icon. While the former is shown it
+        // is the only one: it leads back to where the user came from, and
+        // from there the split view's arrow leads on to the chat list.
+        if let Some(header) = imp
+            .back_button
+            .ancestor(adw::HeaderBar::static_type())
+            .and_downcast::<adw::HeaderBar>()
+        {
+            header.set_show_back_button(!(compact && imp.back_button.is_visible()));
+        }
+    }
+
     /// Unpins (for everyone) the pinned message the bar currently shows.
     fn unpin_message(&self) {
         let imp = self.imp();
@@ -3045,114 +3525,8 @@ impl ChatHistory {
         }
     }
 
-    /// Wires the in-chat search panel: result rows, debounced query, reveal on
-    /// activation, and the close affordances.
-    fn setup_search(&self) {
-        let imp = self.imp();
-        let store = gio::ListStore::new::<model::Message>();
-        imp.search_results_view
-            .set_model(Some(&gtk::NoSelection::new(Some(store.clone()))));
-        imp.search_store.set(store).unwrap();
-
-        imp.search_factory.connect_setup(|_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-            let snippet = gtk::Label::builder()
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .xalign(0.0)
-                .build();
-            snippet.add_css_class("small-body");
-            let sender = gtk::Label::builder()
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .build();
-            sender.add_css_class("caption");
-            sender.add_css_class("accent");
-            let date = gtk::Label::builder().build();
-            date.add_css_class("caption");
-            date.add_css_class("dim-label");
-            let head = gtk::Box::builder().spacing(6).build();
-            head.append(&sender);
-            head.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-            head.append(&date);
-            let row = gtk::Box::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .spacing(2)
-                .margin_top(6)
-                .margin_bottom(6)
-                .margin_start(8)
-                .margin_end(8)
-                .build();
-            row.append(&head);
-            row.append(&snippet);
-            item.set_child(Some(&row));
-        });
-        imp.search_factory.connect_bind(|_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-            let Some(row) = item.child().and_downcast::<gtk::Box>() else {
-                return;
-            };
-            let Some(message) = item.item().and_downcast::<model::Message>() else {
-                return;
-            };
-            // Row layout: [head=[sender, separator, date], snippet].
-            let Some(head) = row.first_child().and_downcast::<gtk::Box>() else {
-                return;
-            };
-            let Some(sender) = head.first_child().and_downcast::<gtk::Label>() else {
-                return;
-            };
-            let Some(date) = head.last_child().and_downcast::<gtk::Label>() else {
-                return;
-            };
-            let Some(snippet) = row.last_child().and_downcast::<gtk::Label>() else {
-                return;
-            };
-            sender.set_label(&strings::message_sender(&message.sender(), true));
-            date.set_label(&timestamp_text(message.date() as i64));
-            snippet.set_text(&strings::message_content(&message));
-        });
-
-        let weak = self.downgrade();
-        imp.search_entry.connect_search_changed(move |entry| {
-            let Some(hist) = weak.upgrade() else {
-                return;
-            };
-            let imp = hist.imp();
-            let query = entry.text().to_string();
-            let timer_weak = weak.clone();
-            let source =
-                glib::timeout_add_local(std::time::Duration::from_millis(300), move || {
-                    if let Some(hist) = timer_weak.upgrade() {
-                        hist.imp().search_debounce.replace(None);
-                        hist.run_search(&query);
-                    }
-                    glib::ControlFlow::Break
-                });
-            if let Some(old) = imp.search_debounce.replace(Some(source)) {
-                old.remove();
-            }
-        });
-        imp.search_close_button.connect_clicked({
-            let weak = self.downgrade();
-            move |_| {
-                if let Some(hist) = weak.upgrade() {
-                    hist.close_search();
-                }
-            }
-        });
-        imp.search_results_view.connect_activate({
-            let weak = self.downgrade();
-            move |_, position| {
-                let Some(hist) = weak.upgrade() else {
-                    return;
-                };
-                let store = hist.imp().search_store.get().unwrap().clone();
-                if let Some(message) = store.item(position).and_downcast::<model::Message>() {
-                    hist.close_search();
-                    hist.reveal_message(message.id());
-                }
-            }
-        });
-    }
+    // The in-chat search (setup, paging, navigation, filters) lives in
+    // `chat_history/search.rs`.
 
     /// Flips the forum's view mode (TDLib persists `view_as_topics`); on
     /// success the sidebar re-syncs, so "View as Topics" brings the list back.
@@ -3181,76 +3555,6 @@ impl ChatHistory {
                     && let Some(sidebar) = utils::descendant::<_, ui::Sidebar>(&root)
                 {
                     sidebar.sync_topics_page();
-                }
-            }
-        ));
-    }
-
-    fn open_search(&self) {
-        let imp = self.imp();
-        imp.search_bar.set_visible(true);
-        imp.search_entry.grab_focus();
-    }
-
-    /// Hides the panel and clears its state. Returns whether it was open
-    /// (the Escape ladder rung).
-    pub(crate) fn close_search(&self) -> bool {
-        let imp = self.imp();
-        if !imp.search_bar.is_visible() {
-            return false;
-        }
-        imp.search_bar.set_visible(false);
-        imp.search_entry.set_text("");
-        if let Some(old) = imp.search_debounce.take() {
-            old.remove();
-        }
-        if let Some(store) = imp.search_store.get() {
-            store.remove_all();
-        }
-        true
-    }
-
-    fn run_search(&self, query: &str) {
-        let imp = self.imp();
-        let Some(store) = imp.search_store.get().cloned() else {
-            return;
-        };
-        store.remove_all();
-        if query.trim().is_empty() {
-            return;
-        }
-        let Some(chat) = self.chat() else {
-            return;
-        };
-        let client_id = chat.session_().client_().id();
-        let chat_id = chat.id();
-        let query = query.to_string();
-        let topic = self.current_topic_id().map(|forum_topic_id| {
-            tdlib::enums::MessageTopic::Forum(tdlib::types::MessageTopicForum { forum_topic_id })
-        });
-        let generation = imp.search_generation.get() + 1;
-        imp.search_generation.set(generation);
-        utils::spawn(clone!(
-            #[weak(rename_to = hist)]
-            self,
-            async move {
-                let Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) =
-                    tdlib::functions::search_chat_messages(
-                        chat_id, topic, query, None, 0, 0, 50, None, client_id,
-                    )
-                    .await
-                else {
-                    return;
-                };
-                // A newer query (or another chat) superseded this response.
-                if hist.imp().search_generation.get() != generation
-                    || hist.chat().is_none_or(|c| c.id() != chat_id)
-                {
-                    return;
-                }
-                for td_message in found.messages {
-                    let message = chat.upsert_message(td_message);
-                    store.append(&message);
                 }
             }
         ));
@@ -3483,6 +3787,12 @@ impl ChatHistory {
         }
 
         self.imp().sticky.set(sticky);
+        // The composer casts its upward shadow only over history scrolled beneath it.
+        if sticky {
+            self.remove_css_class("scrolled-up");
+        } else {
+            self.add_css_class("scrolled-up");
+        }
         self.notify("sticky");
     }
 
@@ -4054,6 +4364,53 @@ impl ChatHistory {
         self.imp().outgoing_topic.borrow_mut().take()
     }
 
+    /// Runs the bookkeeping that follows the scroll position (read receipts,
+    /// the pinned bar) now if the last run was long enough ago, else once when
+    /// the interval is over. The trailing run also covers the end of a scroll.
+    fn queue_scroll_flush(&self) {
+        let imp = self.imp();
+        if imp.scroll_flush_source.borrow().is_some() {
+            return;
+        }
+        let wait = scroll_flush_wait(
+            glib::monotonic_time(),
+            imp.scroll_flush_last.get(),
+            SCROLL_FLUSH_INTERVAL,
+        );
+        match wait {
+            None => self.flush_scroll_work(),
+            Some(wait) => {
+                let source = glib::timeout_add_local_once(
+                    std::time::Duration::from_micros(wait as u64),
+                    clone!(
+                        #[weak(rename_to = obj)]
+                        self,
+                        move || {
+                            obj.imp().scroll_flush_source.take();
+                            obj.flush_scroll_work();
+                        }
+                    ),
+                );
+                imp.scroll_flush_source.replace(Some(source));
+            }
+        }
+    }
+
+    fn flush_scroll_work(&self) {
+        let imp = self.imp();
+        imp.scroll_flush_last.set(glib::monotonic_time());
+        // Off screen nothing is being read.
+        if !self.is_mapped() {
+            return;
+        }
+        self.view_messages();
+        // The same conditions the scroll handler applies before it acts on a
+        // position: no window load in flight, no selection-mode relayout.
+        if !imp.is_loading_messages.get() && !imp.selection_transitioning.get() {
+            self.update_pinned_for_scroll();
+        }
+    }
+
     pub(crate) fn view_messages(&self) {
         let imp = self.imp();
 
@@ -4073,11 +4430,11 @@ impl ChatHistory {
         // happen on every open: the first layout briefly maps the whole
         // window, and the realized margin keeps rows "mapped" after they
         // scroll out of view.
-        let visible = self.visible_message_ids();
-        let visible_set: HashSet<i64> = visible.iter().copied().collect();
+        let visible_set = self.visible_message_ids();
         if visible_set.is_empty() || visible_set == *imp.viewed_message_ids.borrow() {
             return;
         }
+        let visible: Vec<i64> = visible_set.iter().copied().collect();
         *imp.viewed_message_ids.borrow_mut() = visible_set;
 
         let chat_id = chat.id();
@@ -4106,48 +4463,88 @@ impl ChatHistory {
     }
 
     /// Message ids of the rows currently intersecting the viewport (albums
-    /// count with all their members).
-    fn visible_message_ids(&self) -> Vec<i64> {
+    /// count with all their members). Only rows that pass the geometry test
+    /// have their ids collected, so rows realized outside the viewport cost
+    /// one bounds computation each.
+    fn visible_message_ids(&self) -> HashSet<i64> {
         let imp = self.imp();
-        let Some(adj) = imp.list_view.vadjustment() else {
-            return Vec::new();
-        };
-        let viewport = adj.page_size();
-        let scrolled = &*imp.scrolled_window;
         let mut ids: HashSet<i64> = HashSet::new();
+        let Some(adj) = imp.list_view.vadjustment() else {
+            return ids;
+        };
+        // The strip under the floating composer is not really on screen.
+        let viewport = adj.page_size() - f64::from(imp.bottom_inset.get());
+        let scrolled = &*imp.scrolled_window;
         self.for_each_row(|row| {
-            // Albums count with all their members; sponsored slots with their id.
-            let message_ids: Vec<i64> = match row.item() {
-                Some(item) if item.downcast_ref::<model::ChatHistoryItem>().is_some() => item
-                    .downcast::<model::ChatHistoryItem>()
-                    .unwrap()
-                    .messages()
-                    .iter()
-                    .map(|message| message.id())
-                    .collect(),
-                Some(item) => item
-                    .downcast::<model::SponsoredMessage>()
-                    .ok()
-                    .map(|message| vec![message.message_id()])
-                    .unwrap_or_default(),
-                None => Vec::new(),
+            let Some(bounds) = row.compute_bounds(scrolled) else {
+                return;
             };
-            if message_ids.is_empty() {
+            if !row_counts_as_seen(f64::from(bounds.y()), f64::from(bounds.height()), viewport) {
                 return;
             }
-            if let Some(bounds) = row.compute_bounds(scrolled) {
-                let top = f64::from(bounds.y());
-                // Rows whose media has not downloaded yet collapse to a sliver
-                // far shorter than the real bubble. Marking them would consume
-                // a stack of messages the user never actually saw, so require
-                // a credible height; grown rows are credited on the next flush.
-                let credible = bounds.height() >= 40.0;
-                if credible && top < viewport && top + f64::from(bounds.height()) > 0.0 {
-                    ids.extend(message_ids);
+            // Albums count with all their members; sponsored slots with their id.
+            let Some(item) = row.item() else {
+                return;
+            };
+            match item.downcast::<model::ChatHistoryItem>() {
+                Ok(item) => ids.extend(item.messages().iter().map(|message| message.id())),
+                Err(item) => {
+                    if let Ok(message) = item.downcast::<model::SponsoredMessage>() {
+                        ids.insert(message.message_id());
+                    }
                 }
             }
         });
-        Vec::from_iter(ids)
+        ids
+    }
+}
+
+/// The per-scroll bookkeeping runs at most this often (µs).
+const SCROLL_FLUSH_INTERVAL: i64 = 100_000;
+
+/// A leading and trailing throttle: `None` when the work may run now (the
+/// last run was at least `interval` ago), else how long to wait for the
+/// trailing run. All in microseconds of the monotonic clock.
+fn scroll_flush_wait(now: i64, last: i64, interval: i64) -> Option<i64> {
+    let elapsed = now.saturating_sub(last);
+    // A clock that went backwards must not block the work.
+    if elapsed < 0 || elapsed >= interval {
+        None
+    } else {
+        Some(interval - elapsed)
+    }
+}
+
+/// Whether a row at `top` (relative to the viewport's top edge) with
+/// `height` is on screen in a `viewport`-high view and tall enough to count.
+/// Rows whose media has not downloaded yet collapse to a sliver far shorter
+/// than the real bubble. Marking them would consume a stack of messages the
+/// user never actually saw, so a credible height is required; grown rows are
+/// credited on the next flush.
+fn row_counts_as_seen(top: f64, height: f64, viewport: f64) -> bool {
+    height >= 40.0 && top < viewport && top + height > 0.0
+}
+
+/// How many older messages to request when the view nears the top of the
+/// loaded window: enough rows to fill about two viewports at the average row
+/// height seen so far, within 20..=50. The trigger fires two viewports from
+/// the top, so one request restores the margin; tall rows (media) need fewer
+/// messages, a dense text chat more. Without a layout yet: 30.
+fn older_page_size(page_height: f64, content_height: f64, loaded_items: u32) -> i32 {
+    const MIN: i32 = 20;
+    const MAX: i32 = 50;
+    const DEFAULT: i32 = 30;
+
+    let usable = |length: f64| length.is_finite() && length > 0.0;
+    if !usable(page_height) || !usable(content_height) || loaded_items == 0 {
+        return DEFAULT;
+    }
+    let row_height = content_height / f64::from(loaded_items);
+    let rows = (2.0 * page_height / row_height).ceil();
+    if rows.is_finite() {
+        (rows as i64).clamp(i64::from(MIN), i64::from(MAX)) as i32
+    } else {
+        DEFAULT
     }
 }
 
@@ -4234,6 +4631,104 @@ where
 #[cfg(test)]
 mod tests {
     use super::claim_return;
+    use super::older_page_size;
+    use super::row_counts_as_seen;
+    use super::scroll_flush_wait;
+
+    #[test]
+    fn older_page_fills_two_viewports() {
+        // A phone: 660 px of viewport, 31 loaded rows of 60 px on average
+        // → 22 rows cover two viewports.
+        assert_eq!(older_page_size(660.0, 31.0 * 60.0, 31), 22);
+        // Dense one-line messages: more rows, capped.
+        assert_eq!(older_page_size(1200.0, 100.0 * 40.0, 100), 50);
+        // A media channel with tall rows: never below a useful page.
+        assert_eq!(older_page_size(660.0, 30.0 * 400.0, 30), 20);
+        // No layout yet, or nonsense from the adjustment.
+        assert_eq!(older_page_size(0.0, 0.0, 0), 30);
+        assert_eq!(older_page_size(660.0, 1800.0, 0), 30);
+        assert_eq!(older_page_size(f64::NAN, 1800.0, 30), 30);
+        assert_eq!(older_page_size(660.0, -5.0, 30), 30);
+    }
+
+    #[test]
+    fn older_page_is_a_real_page() {
+        // Whatever the geometry, a request is never the old 2 messages and
+        // never more than TDLib serves well at once.
+        for page in [1.0, 300.0, 660.0, 2000.0] {
+            for content in [1.0, 500.0, 5000.0, 500_000.0] {
+                for items in [1, 5, 31, 400] {
+                    let size = older_page_size(page, content, items);
+                    assert!((20..=50).contains(&size), "{page} {content} {items}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scroll_flush_runs_first_then_waits() {
+        const INTERVAL: i64 = 100_000;
+        // The first event of a scroll runs at once.
+        assert_eq!(scroll_flush_wait(5_000_000, 0, INTERVAL), None);
+        // A frame later: wait for the rest of the interval.
+        assert_eq!(
+            scroll_flush_wait(1_016_000, 1_000_000, INTERVAL),
+            Some(84_000)
+        );
+        assert_eq!(scroll_flush_wait(1_099_999, 1_000_000, INTERVAL), Some(1));
+        // The interval is over.
+        assert_eq!(scroll_flush_wait(1_100_000, 1_000_000, INTERVAL), None);
+        // A clock oddity never blocks the flush.
+        assert_eq!(scroll_flush_wait(900_000, 1_000_000, INTERVAL), None);
+        assert_eq!(scroll_flush_wait(i64::MAX, i64::MIN, INTERVAL), None);
+    }
+
+    #[test]
+    fn scroll_flush_is_bounded_per_second() {
+        // 60 scroll events a second for a second: at most 11 flushes, and the
+        // last position is flushed within one interval of the last event.
+        const INTERVAL: i64 = 100_000;
+        let mut last = -INTERVAL;
+        let mut pending: Option<i64> = None;
+        let mut flushes = 0;
+        let mut now = 0;
+        for frame in 0..60 {
+            now = frame * 16_667;
+            if let Some(due) = pending
+                && now >= due
+            {
+                last = due;
+                pending = None;
+                flushes += 1;
+            }
+            if pending.is_none() {
+                match scroll_flush_wait(now, last, INTERVAL) {
+                    None => {
+                        last = now;
+                        flushes += 1;
+                    }
+                    Some(wait) => pending = Some(now + wait),
+                }
+            }
+        }
+        assert!(flushes <= 11, "{flushes}");
+        // Whatever is pending after the last event is due soon.
+        assert!(pending.is_some_and(|due| due - now <= INTERVAL));
+    }
+
+    #[test]
+    fn rows_in_the_viewport_count_as_seen() {
+        let viewport = 600.0;
+        assert!(row_counts_as_seen(0.0, 60.0, viewport));
+        // Partly above or below still counts.
+        assert!(row_counts_as_seen(-30.0, 60.0, viewport));
+        assert!(row_counts_as_seen(590.0, 60.0, viewport));
+        // Fully outside does not.
+        assert!(!row_counts_as_seen(-60.0, 60.0, viewport));
+        assert!(!row_counts_as_seen(600.0, 60.0, viewport));
+        // A collapsed row (media not laid out yet) is not credible.
+        assert!(!row_counts_as_seen(100.0, 12.0, viewport));
+    }
 
     #[test]
     fn armed_switch_to_target_claims_return() {

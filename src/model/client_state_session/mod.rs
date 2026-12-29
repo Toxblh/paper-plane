@@ -16,6 +16,12 @@ use crate::types::UserId;
 use crate::utils;
 
 mod downloads;
+mod options;
+mod server_state;
+
+pub(crate) use self::server_state::PendingTermsOfService;
+pub(crate) use self::server_state::ServiceNotification;
+pub(crate) use self::server_state::ServiceNotificationKind;
 
 mod imp {
     use super::*;
@@ -28,8 +34,14 @@ mod imp {
         pub(super) basic_groups: RefCell<HashMap<i64, model::BasicGroup>>,
         pub(super) supergroups: RefCell<HashMap<i64, model::Supergroup>>,
         pub(super) secret_chats: RefCell<HashMap<SecretChatId, model::SecretChat>>,
+        /// Accent colour tables from `updateAccentColors` / `updateProfileAccentColors`.
+        pub(super) accent_colors: RefCell<model::AccentColorTable>,
         pub(super) downloading_files:
             RefCell<HashMap<i32, Vec<async_channel::Sender<tdlib::types::File>>>>,
+        /// The session-wide audio player; see `downloads.rs` for the accessor.
+        pub(super) audio_player: OnceCell<model::AudioPlayer>,
+        /// TDLib's download list; see `downloads.rs` for the accessor.
+        pub(super) downloads: OnceCell<model::DownloadList>,
 
         #[property(get, set, construct_only)]
         pub(super) client: glib::WeakRef<model::Client>,
@@ -41,6 +53,12 @@ mod imp {
         pub(super) archive_chat_list: OnceCell<model::ChatList>,
         #[property(get = Self::chat_folder_list)]
         pub(super) chat_folder_list: OnceCell<model::ChatFolderList>,
+        /// Saved Messages topics, filled by `updateSavedMessagesTopic`.
+        pub(super) saved_messages_topics: OnceCell<model::SavedMessagesTopicList>,
+        /// Calls, video chats and group calls (see `call_manager()`).
+        pub(super) call_manager: OnceCell<model::calls::CallManager>,
+        /// Story lists, active stories and the story cache (see `story_store()`).
+        pub(super) story_store: OnceCell<model::StoryStore>,
         #[property(get)]
         pub(super) private_chats_notification_settings:
             RefCell<model::BoxedScopeNotificationSettings>,
@@ -60,6 +78,39 @@ mod imp {
         /// ready source for the animations the badge just resolved.
         pub(super) emoji_reactions:
             RefCell<HashMap<String, std::rc::Rc<tdlib::types::EmojiReaction>>>,
+        /// Whole Telegram Stars owned by the user, from `updateOwnedStarCount`.
+        #[property(get)]
+        pub(super) star_balance: std::cell::Cell<i64>,
+        /// The full owned Star amount (with nanostars) behind `star-balance`.
+        pub(super) star_amount: RefCell<tdlib::types::StarAmount>,
+        /// Premium/Business state delivered through updates (quick replies).
+        pub(super) premium_state: OnceCell<model::PremiumState>,
+        /// The default chat backgrounds from `updateDefaultBackground`:
+        /// `[light, dark]`; `None` means the built-in one.
+        pub(super) default_backgrounds: RefCell<[Option<tdlib::types::Background>; 2]>,
+        /// Bumped whenever a default background changes, for observers of
+        /// `default_background()`.
+        #[property(get)]
+        pub(super) default_background_serial: std::cell::Cell<u32>,
+        /// TDLib option values from `updateOption` (see `server_state.rs`
+        /// for the accessors and the `option-changed` signal).
+        pub(super) options: RefCell<options::OptionStore>,
+        /// Service notifications not shown yet (`take_service_notification`).
+        pub(super) service_notifications:
+            RefCell<std::collections::VecDeque<server_state::ServiceNotification>>,
+        /// Terms of service waiting for the user's decision.
+        pub(super) terms_of_service: RefCell<Option<server_state::PendingTermsOfService>>,
+        /// The first session waiting for an "Is it you?" answer.
+        pub(super) unconfirmed_session: RefCell<Option<tdlib::types::UnconfirmedSession>>,
+        /// The actions currently suggested by the server.
+        pub(super) suggested_actions: RefCell<Vec<tdlib::enums::SuggestedAction>>,
+        /// The free speech recognition allowance, once announced.
+        pub(super) speech_recognition_trial:
+            RefCell<Option<tdlib::types::UpdateSpeechRecognitionTrial>>,
+        /// The emoji chat themes from `updateEmojiChatThemes`.
+        pub(super) emoji_chat_themes: RefCell<Vec<tdlib::types::EmojiChatTheme>>,
+        /// The emoji usable as reactions, from `updateActiveEmojiReactions`.
+        pub(super) active_emoji_reactions: RefCell<Vec<String>>,
     }
 
     #[glib::object_subclass]
@@ -71,6 +122,12 @@ mod imp {
     impl ObjectImpl for ClientStateSession {
         fn properties() -> &'static [glib::ParamSpec] {
             Self::derived_properties()
+        }
+
+        fn signals() -> &'static [glib::subclass::Signal] {
+            static SIGNALS: std::sync::OnceLock<Vec<glib::subclass::Signal>> =
+                std::sync::OnceLock::new();
+            SIGNALS.get_or_init(server_state::signals)
         }
 
         fn set_property(&self, id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
@@ -156,6 +213,43 @@ impl ClientStateSession {
                 .chat_folder_list()
                 .get_or_create(folder.chat_folder_id.into()),
         }
+    }
+
+    /// The owner of calls, video chats and group calls (created on first
+    /// use; the call updates are routed to it in `handle_update`).
+    pub(crate) fn call_manager(&self) -> model::calls::CallManager {
+        self.imp()
+            .call_manager
+            .get_or_init(|| model::calls::CallManager::new(self))
+            .clone()
+    }
+
+    /// The Saved Messages topic list (created on first use; TDLib fills it
+    /// through `updateSavedMessagesTopic` after `loadSavedMessagesTopics`).
+    pub(crate) fn saved_messages_topics(&self) -> model::SavedMessagesTopicList {
+        self.imp()
+            .saved_messages_topics
+            .get_or_init(model::SavedMessagesTopicList::default)
+            .clone()
+    }
+
+    /// Everything known about stories (created on first use; TDLib fills it
+    /// through the story updates routed in `handle_update`).
+    pub(crate) fn story_store(&self) -> model::StoryStore {
+        self.imp()
+            .story_store
+            .get_or_init(|| model::StoryStore::new(self))
+            .clone()
+    }
+
+    /// The chats with active stories of a story list, in display order.
+    pub(crate) fn story_list(&self, kind: model::StoryListKind) -> Option<model::ActiveStoriesList> {
+        self.story_store().list(kind)
+    }
+
+    /// Returns the `model::SecretChat` of the specified id, if present.
+    pub(crate) fn try_secret_chat(&self, id: SecretChatId) -> Option<model::SecretChat> {
+        self.imp().secret_chats.borrow().get(&id).cloned()
     }
 
     /// Returns the `model::Chat` of the specified id, if present.
@@ -303,6 +397,11 @@ impl ClientStateSession {
         placeholder
     }
 
+    /// The accent colour tables announced by TDLib (profile editor pickers).
+    pub(crate) fn accent_colors(&self) -> std::cell::Ref<'_, model::AccentColorTable> {
+        self.imp().accent_colors.borrow()
+    }
+
     /// Returns the `model::Supergroup` of the specified id, if present.
     pub(crate) fn try_supergroup(&self, id: i64) -> Option<model::Supergroup> {
         self.imp().supergroups.borrow().get(&id).cloned()
@@ -434,6 +533,31 @@ impl ClientStateSession {
         })
     }
 
+    /// The owned Telegram Stars including the nanostar part.
+    pub(crate) fn star_amount(&self) -> tdlib::types::StarAmount {
+        self.imp().star_amount.borrow().clone()
+    }
+
+    /// The default chat background for the light or the dark theme, as chosen
+    /// on the "Chat Background" settings page; `None` is the built-in one.
+    /// `default-background-serial` notifies when it changes.
+    // allow(dead_code): read by the chat background in `ui/session/content`.
+    #[allow(dead_code)]
+    pub(crate) fn default_background(
+        &self,
+        for_dark_theme: bool,
+    ) -> Option<tdlib::types::Background> {
+        self.imp().default_backgrounds.borrow()[usize::from(for_dark_theme)].clone()
+    }
+
+    /// Premium/Business state filled by updates (quick reply shortcuts).
+    pub(crate) fn premium_state(&self) -> model::PremiumState {
+        self.imp()
+            .premium_state
+            .get_or_init(model::PremiumState::default)
+            .clone()
+    }
+
     /// The user's server-side default ("favorite") reaction, if known.
     pub(crate) fn default_reaction_type(&self) -> Option<model::BoxedReactionType> {
         self.imp().default_reaction_type.borrow().clone()
@@ -528,6 +652,14 @@ impl ClientStateSession {
         }
     }
 
+    /// Hands a chat-scoped update to its chat, if the chat is known.
+    fn route_chat_update(&self, chat_id: ChatId, update: tdlib::enums::Update) {
+        match self.try_chat(chat_id) {
+            Some(chat) => chat.handle_update(update),
+            None => log::debug!("Dropping an update for the unknown chat {chat_id}"),
+        }
+    }
+
     pub(crate) fn handle_update(&self, update: tdlib::enums::Update) {
         use tdlib::enums::Update::*;
 
@@ -537,6 +669,8 @@ impl ClientStateSession {
                 // the correct chat positions in other updates later. A
                 // placeholder may already exist (referenced as a message
                 // sender); complete it in place instead of orphaning it.
+                self.call_manager()
+                    .set_chat_video_chat(data.chat.id, &data.chat.video_chat);
                 match self.try_chat(data.chat.id) {
                     Some(chat) => chat.update_from_td(data.chat),
                     None => {
@@ -571,9 +705,25 @@ impl ClientStateSession {
             ChatFolders(_) => self.chat_folder_list().handle_update(update),
             ChatNotificationSettings(ref data) => self.chat(data.chat_id).handle_update(update),
             ChatUnreadMentionCount(ref data) => self.chat(data.chat_id).handle_update(update),
+            ChatUnreadReactionCount(ref data) => {
+                if let Some(chat) = self.try_chat(data.chat_id) {
+                    chat.handle_update(update);
+                }
+            }
+            MessageUnreadReactions(ref data) => {
+                if let Some(chat) = self.try_chat(data.chat_id) {
+                    chat.handle_update(update);
+                }
+            }
+            SavedMessagesTopic(data) => self.saved_messages_topics().apply(data.topic),
+            SavedMessagesTopicCount(data) => {
+                self.saved_messages_topics().set_topic_count(data.topic_count)
+            }
             ChatBlockList(ref data) => self.chat(data.chat_id).handle_update(update),
             ChatIsMarkedAsUnread(ref data) => self.chat(data.chat_id).handle_update(update),
             ChatViewAsTopics(ref data) => self.chat(data.chat_id).handle_update(update),
+            ChatReplyMarkup(ref data) => self.chat(data.chat_id).handle_update(update),
+            ChatHasScheduledMessages(ref data) => self.chat(data.chat_id).handle_update(update),
             ForumTopic(ref data) => {
                 // Only forums whose list is already open track topic updates;
                 // the router must not fetch lists for chats never visited.
@@ -600,6 +750,7 @@ impl ClientStateSession {
             MessageInteractionInfo(ref data) => self.chat(data.chat_id).handle_update(update),
             MessageMentionRead(ref data) => self.chat(data.chat_id).handle_update(update),
             MessageSendSucceeded(ref data) => self.chat(data.message.chat_id).handle_update(update),
+            MessageSendFailed(ref data) => self.chat(data.message.chat_id).handle_update(update),
             NewMessage(ref data) => {
                 let chat = self.chat(data.message.chat_id);
                 // Forums keep their topic snapshots fresh (unread counts and
@@ -607,11 +758,54 @@ impl ClientStateSession {
                 if let Some(list) = chat.try_forum_topic_list() {
                     list.schedule_refresh();
                 }
+                // A ringing invitation to a conference call.
+                if !data.message.is_outgoing
+                    && let tdlib::enums::MessageContent::MessageGroupCall(call) =
+                        &data.message.content
+                    && call.is_active
+                {
+                    self.call_manager().announce_conference_invitation(
+                        data.message.chat_id,
+                        data.message.id,
+                        call.is_video,
+                    );
+                }
                 chat.handle_update(update)
             }
             BasicGroup(data) => self.upsert_basic_group(data.basic_group),
+            BasicGroupFullInfo(data) => {
+                if let Some(basic_group) = self.try_basic_group(data.basic_group_id) {
+                    basic_group.set_full_info(data.basic_group_full_info);
+                }
+            }
+            SupergroupFullInfo(data) => {
+                if let Some(supergroup) = self.try_supergroup(data.supergroup_id) {
+                    supergroup.set_full_info(data.supergroup_full_info);
+                }
+            }
+            UserFullInfo(data) => {
+                if let Some(user) = self.try_user(data.user_id) {
+                    user.set_full_info(data.user_full_info);
+                }
+            }
+            AccentColors(data) => self.imp().accent_colors.borrow_mut().set_accent_colors(data),
+            ProfileAccentColors(data) => self
+                .imp()
+                .accent_colors
+                .borrow_mut()
+                .set_profile_accent_colors(data),
             File(update) => {
                 self.handle_file_update(update.file);
+            }
+            FileDownloads(data) => self.handle_file_downloads_update(data),
+            FileAddedToDownloads(data) => self.handle_file_added_to_downloads(data),
+            FileDownload(data) => self.handle_file_download_update(data),
+            FileRemovedFromDownloads(data) => self.handle_file_removed_from_downloads(data),
+            ReactionNotificationSettings(update) => {
+                model::settings_state::set_reaction_notification_settings(
+                    self.client_().id(),
+                    update.notification_settings,
+                );
             }
             ScopeNotificationSettings(update) => {
                 use tdlib::enums::NotificationSettingsScope::*;
@@ -630,25 +824,39 @@ impl ClientStateSession {
                 }
             }
             SecretChat(data) => {
-                let mut secret_chats = self.imp().secret_chats.borrow_mut();
-                match secret_chats.entry(data.secret_chat.id.into()) {
-                    Entry::Occupied(entry) => entry.get().update(data.secret_chat),
-                    Entry::Vacant(entry) => {
-                        entry.insert(model::SecretChat::new(
+                // The map borrow must end before `update`: it notifies
+                // `state`, and observers may look the secret chat up again.
+                match self.try_secret_chat(data.secret_chat.id.into()) {
+                    Some(secret_chat) => secret_chat.update(data.secret_chat),
+                    None => {
+                        let secret_chat = model::SecretChat::new(
                             self.user_or_fetch(data.secret_chat.user_id),
                             data.secret_chat,
-                        ));
+                        );
+                        self.imp()
+                            .secret_chats
+                            .borrow_mut()
+                            .insert(secret_chat.id().into(), secret_chat);
                     }
                 }
             }
+            Story(_)
+            | StoryDeleted(_)
+            | StoryPostSucceeded(_)
+            | StoryPostFailed(_)
+            | ChatActiveStories(_)
+            | StoryListChatCount(_)
+            | StoryStealthMode(_) => self.story_store().handle_update(update),
             Supergroup(data) => self.upsert_supergroup(data.supergroup),
             UnreadChatCount(data) => {
-                self.chat_list(data.chat_list)
-                    .set_unread_chat_count(data.unread_count);
+                let list = self.chat_list(data.chat_list);
+                list.set_unread_chat_count(data.unread_count);
+                list.set_unread_unmuted_chat_count(data.unread_unmuted_count);
             }
             UnreadMessageCount(data) => {
-                self.chat_list(data.chat_list)
-                    .set_unread_message_count(data.unread_count);
+                let list = self.chat_list(data.chat_list);
+                list.set_unread_message_count(data.unread_count);
+                list.set_unread_unmuted_message_count(data.unread_unmuted_count);
             }
             User(data) => {
                 self.upsert_user(data.user);
@@ -660,12 +868,147 @@ impl ClientStateSession {
                     user.update_status(data.status);
                 }
             }
+            Call(_)
+            | NewCallSignalingData(_)
+            | ChatVideoChat(_)
+            | GroupCall(_)
+            | GroupCallParticipant(_)
+            | GroupCallParticipants(_)
+            | GroupCallVerificationState(_)
+            | NewGroupCallMessage(_)
+            | NewGroupCallPaidReaction(_)
+            | GroupCallMessageSendFailed(_)
+            | GroupCallMessagesDeleted(_)
+            | GroupCallMessageLevels(_)
+            | LiveStoryTopDonors(_) => self.call_manager().handle_update(update),
             DefaultReactionType(data) => {
                 self.imp()
                     .default_reaction_type
                     .replace(Some(model::BoxedReactionType(data.reaction_type)));
             }
-            _ => {}
+            OwnedStarCount(data) => {
+                let star_count = data.star_amount.star_count;
+                self.imp().star_amount.replace(data.star_amount);
+                if self.imp().star_balance.replace(star_count) != star_count {
+                    self.notify_star_balance();
+                }
+            }
+            QuickReplyShortcut(data) => self.premium_state().apply_shortcut(data.shortcut),
+            QuickReplyShortcutDeleted(data) => {
+                self.premium_state().remove_shortcut(data.shortcut_id)
+            }
+            QuickReplyShortcuts(data) => self.premium_state().set_shortcut_order(data.shortcut_ids),
+            QuickReplyShortcutMessages(data) => self
+                .premium_state()
+                .set_shortcut_messages(data.shortcut_id, data.messages),
+            DefaultBackground(data) => {
+                let imp = self.imp();
+                imp.default_backgrounds.borrow_mut()[usize::from(data.for_dark_theme)] =
+                    data.background;
+                imp.default_background_serial
+                    .set(imp.default_background_serial.get().wrapping_add(1));
+                self.notify_default_background_serial();
+            }
+            MessageContentOpened(ref data) => {
+                // Only a loaded message has anything to update.
+                if let Some(chat) = self.try_chat(data.chat_id) {
+                    chat.handle_update(update);
+                }
+            }
+            // Chat state consumed by `Chat::handle_update`. `try_chat`: these
+            // may concern a chat TDLib has not announced to this session.
+            ChatActionBar(ref data) => self.route_chat_update(data.chat_id, update),
+            ChatMessageSender(ref data) => self.route_chat_update(data.chat_id, update),
+            ChatMessageAutoDeleteTime(ref data) => self.route_chat_update(data.chat_id, update),
+            ChatBackground(ref data) => self.route_chat_update(data.chat_id, update),
+            ChatTheme(ref data) => self.route_chat_update(data.chat_id, update),
+            // Account state pushed by the server (`server_state.rs`).
+            Option(data) => self.handle_option_update(data),
+            ServiceNotification(data) => self.handle_service_notification(data),
+            TermsOfService(data) => self.handle_terms_of_service(data),
+            UnconfirmedSession(data) => self.handle_unconfirmed_session(data),
+            SuggestedActions(data) => self.handle_suggested_actions(data),
+            SpeechRecognitionTrial(data) => self.handle_speech_recognition_trial(data),
+            EmojiChatThemes(data) => self.handle_emoji_chat_themes(data),
+            ActiveEmojiReactions(data) => self.handle_active_emoji_reactions(data),
+
+            // Everything below is received and deliberately dropped. The list
+            // is explicit so that a TDLib upgrade adding updates fails to
+            // compile here and forces a decision; move a variant up when a
+            // model starts to consume it.
+
+            // Handled before the session sees updates (`Client::handle_update`).
+            AuthorizationState(_) | ConnectionState(_) | NotificationGroup(_) => {}
+            // Message state without a model field yet.
+            MessageSendAcknowledged(_)
+            | MessageContainsUnreadPollVotes(_)
+            | MessageFactCheck(_)
+            | MessageSuggestedPostInfo(_)
+            | MessageLiveLocationViewed(_)
+            | VideoPublished(_)
+            | PendingMessage(_)
+            | ActiveLiveLocationMessages(_)
+            | AnimatedEmojiMessageClicked(_)
+            | WebAppMessageSent(_) => {}
+            // Chat state without a model field yet.
+            ChatAccentColors(_)
+            | ChatAddedToList(_)
+            | ChatRemovedFromList(_)
+            | ChatBusinessBotManageBar(_)
+            | ChatEmojiStatus(_)
+            | ChatPendingJoinRequests(_)
+            | ChatUnreadPollVoteCount(_)
+            | ChatDefaultDisableNotification(_)
+            | ChatHasProtectedContent(_)
+            | ChatIsTranslatable(_)
+            | ChatOnlineMemberCount(_)
+            | ChatJoinResult(_)
+            | ChatRevenueAmount(_)
+            | DirectMessagesChatTopic(_)
+            | TopicMessageCount(_)
+            | Community(_) => {}
+            // Notifications other than the grouped ones the application shows.
+            Notification(_)
+            | ActiveNotifications(_)
+            | HavePendingNotifications(_)
+            | SpeedLimitNotification(_) => {}
+            // Account, login and server-driven prompts.
+            NewOauthRequest(_)
+            | ApplicationVerificationRequired(_)
+            | ApplicationRecaptchaVerificationRequired(_)
+            | UserPrivacySettingRules(_)
+            | FreezeState(_)
+            | AgeVerificationParameters(_)
+            | ContactCloseBirthdays(_)
+            | AutosaveSettings(_) => {}
+            // Files generated by the application (none are).
+            FileGenerationStart(_) | FileGenerationStop(_) => {}
+            // Stickers, emoji, reactions and appearance: the pickers and
+            // pages ask TDLib when they open.
+            StickerSet(_)
+            | InstalledStickerSets(_)
+            | TrendingStickerSets(_)
+            | RecentStickers(_)
+            | FavoriteStickers(_)
+            | SavedAnimations(_)
+            | SavedNotificationSounds(_)
+            | WebBrowserSettings(_)
+            | LanguagePackStrings(_)
+            | AvailableMessageEffects(_)
+            | DefaultPaidReactionType(_)
+            | SavedMessagesTags(_)
+            | DiceEmojis(_)
+            | StakeDiceState(_)
+            | AnimationSearchParameters(_)
+            | TextCompositionStyles(_) => {}
+            // Bots, mini apps, gifts and revenue.
+            AttachmentMenuBots(_)
+            | TrustedMiniAppBots(_)
+            | GiftAuctionState(_)
+            | ActiveGiftAuctions(_)
+            | OwnedGramCount(_)
+            | StarRevenueStatus(_)
+            | GramRevenueStatus(_) => {}
         }
     }
 }

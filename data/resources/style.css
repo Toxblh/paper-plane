@@ -1,6 +1,17 @@
-/* The incoming message-bubble background, exposed as a named color so the bubble tail
-   (drawn in code, see MessageBubble::snapshot) can match it. Overridden in style-dark. */
+/* The message card backgrounds: the flat equivalent of @card_bg_color over
+   @window_bg_color, so that a card is one opaque layer. Code that paints over a card —
+   the spoiler cover in MessageLabel — looks these up too. Overridden in style-dark.
+
+   Drawing cost rules for everything that sits in or over the scrolling history
+   (it is redrawn on every scroll frame, on a phone GPU):
+   - a card has ONE background layer (a flat colour, no `image()` stacked on a colour)
+     and ONE shadow (`0 1px 3px 1px rgba(0, 0, 6, 0.09)` stands in for the three-layer
+     libadwaita card shadow);
+   - dimming is done with a translucent `color`, not `opacity` (an opacity on a widget
+     with several children can cost an offscreen pass per row);
+   - no `backdrop-filter`, blur or `filter` outside hover/disabled states. */
 @define-color message_bubble_bg #ffffff;
+@define-color message_bubble_own_bg mix(@message_bubble_bg, @accent_color, 0.1);
 
 .regular {
   font-weight: normal;
@@ -165,6 +176,11 @@ chatfolderrow:drop(active) {
   padding: 5px;
 }
 
+/* Chat list rows: inset 8px from the sidebar edges with 8px between rows. */
+chatlist listview.navigation-sidebar > row {
+  margin: 4px 8px;
+}
+
 chatlist row > widget {
   padding: 6px 0;
 }
@@ -184,8 +200,6 @@ messagebubble .topic-chip {
 messagebubble .topic-chip picture {
   min-width: 16px;
   min-height: 16px;
-  max-width: 16px;
-  max-height: 16px;
 }
 
 messagebubble .topic-chip-color-6FB9F0 { background-color: alpha(#6FB9F0, 0.45); }
@@ -214,21 +228,9 @@ chatlist row .forum-chip label {
   font-weight: bold;
 }
 
-/* Cap the decoded emoji: a GtkPicture wants its texture's natural size,
-   which would stretch rows unevenly (the requests only set minimums). */
-.topic-icon picture {
-  min-width: 26px;
-  min-height: 26px;
-  max-width: 26px;
-  max-height: 26px;
-}
-
-chatlist row .forum-chip picture {
-  min-width: 16px;
-  min-height: 16px;
-  max-width: 16px;
-  max-height: 16px;
-}
+/* The custom emoji of a topic icon and of a forum chip are GtkImages with
+   a fixed pixel-size (topic_row.blp, row.blp): GTK CSS has no max-width or
+   max-height to cap a GtkPicture, which wants its texture's natural size. */
 
 .topic-icon-color-6FB9F0 { background-color: #6FB9F0; }
 .topic-icon-color-FFD67E { background-color: #FFD67E; }
@@ -257,16 +259,22 @@ chatlist row .unread-mention-count {
   padding: 2px 0px;
 }
 
+/* Unread badge: an accent pill; muted chats get the same pill dimmed. */
 chatlist row .unread-count {
   font-size: smaller;
+  min-width: 10px;
+  min-height: 20px;
+  padding: 0 6px;
 }
 
 chatlist row .unread-count-unmuted {
-  background-color: @accent_bg_color;
+  background-color: var(--accent-bg-color);
+  color: var(--accent-fg-color);
 }
 
 chatlist row .unread-count-muted {
-  background-color: @light_5;
+  background-color: alpha(currentColor, 0.15);
+  color: inherit;
 }
 
 /* Chat-title badges (verification / external source / mute), shared by the
@@ -303,29 +311,34 @@ sidebarsearchitemrow {
 
 listview.chat-history {
   background: transparent;
-  padding: 3px 0;
 }
 
+/* The message lane is 560px wide and centred (AdwClampScrollable in chat_history.ui).
+   Each row pads its card by 2px so neighbouring card shadows stay visible; inside a
+   same-author run nothing is added on top of that, and .group-start below opens 8px
+   between runs. */
 listview.chat-history > row {
-  margin: 0 4px;
-  /* 6px between consecutive bubbles of a run; .group-start below adds extra
-     separation between runs. */
-  padding-top: 3px;
-  padding-bottom: 3px;
-  border-radius: 9px;
+  margin: 0 6px;
+  padding: 2px 0;
+  border-radius: 12px;
+  outline: none;
 }
 
-/* Consecutive same-sender messages sit almost flush; the first message of each run
-   (and standalone messages) gets a little space to separate groups. */
+listview.chat-history > row:hover,
+listview.chat-history > row:selected {
+  background: none;
+}
+
 .group-start {
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
-/* The message avatar (32px, bottom-aligned) is taller than a single-line bubble; the
-   negative margin shaves its height request so it never stretches a short row (which
-   made intra-group spacing uneven). It simply overflows a couple px upward instead. */
+/* The 32px avatar of a run sits beside its last card, bottom-aligned; its column is
+   reserved on every row of the run (the others keep the avatar at opacity 0). The
+   shortest card (12px padding around one line) is taller than the avatar, so the
+   avatar never stretches a row. */
 .message-avatar {
-  margin-top: -6px;
+  margin: 0;
 }
 
 /* Values for the cairo renderer */
@@ -345,25 +358,30 @@ button.scroll-to-bottom {
   margin: 9px;
 }
 
-/* The bubble background, corners, tail, and shadow are all drawn in code
-   (MessageBubble::snapshot); the CSS only lays out and colors the content on top. */
-
 /* The transient "ghost" shown morphing up from the composer when a message is sent
-   (see ChatHistory::play_send_animation). Two stacked layers cross-fade grey → accent
-   as the ghost springs up and narrows into a bubble. */
+   (see ChatHistory::play_send_animation). Two stacked layers cross-fade from the
+   composer's card to an own-message card as the ghost springs up and narrows. */
 .send-ghost-base {
-  background-color: mix(@window_bg_color, @window_fg_color, 0.1);
+  background-color: @message_bubble_bg;
   color: @window_fg_color;
-  border-radius: 15px;
-  padding: 8px 12px;
+  border-radius: 12px;
+  padding: 12px;
 }
 
 .send-ghost-accent {
-  background-color: @accent_bg_color;
-  color: @accent_fg_color;
-  border-radius: 15px;
-  padding: 8px 12px;
-  box-shadow: 0 2px 6px alpha(black, 0.25);
+  background-color: @message_bubble_own_bg;
+  color: @window_fg_color;
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: 0 1px 3px 1px rgba(0, 0, 6, 0.09);
+}
+
+/* The pinned message: a floating card under the header, tinted 9% with the accent. */
+.pinned-messages-panel {
+  padding: 4px 6px;
+  border-radius: 12px;
+  background-color: mix(@message_bubble_bg, @accent_color, 0.09);
+  box-shadow: 0 1px 3px var(--card-shade-color);
 }
 
 /* The clickable part of the pinned bar (lines + preview + title/text, not the
@@ -436,36 +454,49 @@ listview.chat-history > row.selection-run-end {
   border-bottom-right-radius: 12px;
 }
 
-/* While a message context menu is open, dim every row except the one it was opened for,
-   to spotlight that message. Opacity is applied per-row (not on the list) so the active
-   row can override it — a child can't be more opaque than an opacity-dimmed ancestor. */
-listview.chat-history.menu-dimmed > row {
-  opacity: 0.35;
-  transition: opacity 150ms ease-out;
+/* While a message's context menu is open its card is tinted with the accent
+   (ChatHistory::highlight_message_for_menu marks the list row). Stronger in style-dark. */
+listview.chat-history > row.menu-active messagebubble {
+  background-image: linear-gradient(alpha(@accent_bg_color, 0.15), alpha(@accent_bg_color, 0.15));
 }
 
-listview.chat-history.menu-dimmed > row.menu-active {
-  opacity: 1;
+listview.chat-history > row.menu-active messagesticker {
+  border-radius: 12px;
+  background-color: alpha(@accent_bg_color, 0.15);
 }
 
-/* Briefly flashes a row's background when a reply/jump/link focuses its message. */
-@keyframes message-flash {
-  0% {
-    background-color: transparent;
+/* One 600ms accent pulse on the card a reply/jump/link lands on
+   (ChatHistory::flash_message sets .reply-pulse on the message row). */
+@keyframes reply-message-pulse {
+  0%,
+  100% {
+    background-image: linear-gradient(transparent, transparent);
   }
 
-  20% {
-    background-color: alpha(@accent_bg_color, 0.35);
+  50% {
+    background-image: linear-gradient(alpha(@accent_bg_color, 0.14), alpha(@accent_bg_color, 0.14));
   }
+}
 
+.reply-pulse messagebubble {
+  animation: reply-message-pulse 600ms ease-in-out 1;
+}
+
+/* Stickers have no card: pulse the area behind them instead. */
+@keyframes reply-sticker-pulse {
+  0%,
   100% {
     background-color: transparent;
   }
+
+  50% {
+    background-color: alpha(@accent_bg_color, 0.14);
+  }
 }
 
-.message-flash {
-  border-radius: 9px;
-  animation: message-flash 1.5s ease-out;
+.reply-pulse messagesticker {
+  border-radius: 12px;
+  animation: reply-sticker-pulse 600ms ease-in-out 1;
 }
 
 /* The trailing multi-select checkbox: a round indicator, empty when unchecked and
@@ -484,19 +515,31 @@ listview.chat-history.menu-dimmed > row.menu-active {
   border-radius: 100%;
 }
 
-/* Same-sender grouping (tightened corners) is applied by the code-drawn outline via the
-   run flags; only the text color is set here. */
+/* A message is a card: uniform 12px corners, one soft shadow, no tail. The
+   background is one opaque colour — the flat equivalent of the (translucent) card
+   colour over @window_bg_color — so a card stays readable over the chat wallpaper
+   and costs a single fill. Own messages mix 10% of the accent into the card colour;
+   the text keeps the regular foreground colour on both sides. Every visible row
+   draws this on every scroll frame: keep it at one layer and one shadow. */
+messagebubble {
+  background-color: @message_bubble_bg;
+  border-radius: 12px;
+  box-shadow: 0 1px 3px 1px rgba(0, 0, 6, 0.09);
+}
+
 messagebubble.outgoing {
-  color: @accent_fg_color;
+  background-color: @message_bubble_own_bg;
+}
+
+/* Opt-in for slow GPUs (a toplevel or any ancestor may carry .low-gfx): a hairline
+   ring instead of the blurred shadow. */
+.low-gfx messagebubble {
+  box-shadow: 0 0 0 1px rgba(0, 0, 6, 0.08);
 }
 
 /* The "Forwarded from …" header, clickable like a link. */
 messagebubble .forward-header {
   color: @accent_color;
-}
-
-messagebubble.outgoing .forward-header {
-  color: @accent_fg_color;
 }
 
 /* Code blocks (```…```): tinted rounded box with a language tag and copy button. */
@@ -506,18 +549,12 @@ messagebubble.outgoing .forward-header {
   padding: 4px 8px 6px 8px;
 }
 
-messagebubble.outgoing .code-block {
-  background-color: alpha(@accent_fg_color, 0.12);
-}
-
+/* Dimmed text colour rather than the accent: readable on the tinted block in
+   both themes and on an outgoing (accent-tinted) bubble. */
 .code-block .code-language {
-  color: @accent_color;
+  color: alpha(currentColor, 0.6);
   font-size: smaller;
   font-weight: bold;
-}
-
-messagebubble.outgoing .code-block .code-language {
-  color: @accent_fg_color;
 }
 
 .code-block .code-text {
@@ -551,14 +588,6 @@ messagebubble.outgoing .code-block .code-language {
   background-color: alpha(@window_fg_color, 0.14);
 }
 
-messagebubble.outgoing .inline-keyboard-button {
-  background-color: alpha(@accent_fg_color, 0.14);
-}
-
-messagebubble.outgoing .inline-keyboard-button:hover {
-  background-color: alpha(@accent_fg_color, 0.22);
-}
-
 .code-block button.code-copy {
   min-width: 16px;
   min-height: 16px;
@@ -578,18 +607,10 @@ messagebubble.outgoing .inline-keyboard-button:hover {
   padding: 4px 8px 4px 0;
 }
 
-messagebubble.outgoing .quote-block {
-  background-color: alpha(@accent_fg_color, 0.12);
-}
-
 .quote-block .quote-bar {
   background-color: @accent_bg_color;
   border-radius: 2px;
   min-width: 3px;
-}
-
-messagebubble.outgoing .quote-block .quote-bar {
-  background-color: @accent_fg_color;
 }
 
 .quote-block .quote-chevron {
@@ -597,41 +618,33 @@ messagebubble.outgoing .quote-block .quote-bar {
   margin-top: 2px;
 }
 
-messagebubble:not(.outgoing):dir(ltr),
-messagebubble.outgoing:dir(rtl) {
-  margin-right: 38px;
-}
-
-messagebubble.outgoing:dir(ltr),
-messagebubble:not(.outgoing):dir(rtl) {
-  margin-left: 38px;
-}
-
-messagebubble.outgoing link,
-messagebubble.outgoing messagereply label.message {
-  color: @accent_fg_color;
-}
-
+/* Time and status ticks sit dimmed in the card's corner: MessageLabel reserves a
+   trailing box for them on the last text line and wraps them onto their own line
+   when the text leaves no room. */
 messagebubble messageindicators {
-  opacity: 0.7;
+  /* Dimmed through the colour (text and symbolic icons follow it), not `opacity`:
+     the indicators have several children and sit in every row. */
+  color: alpha(currentColor, 0.55);
 }
 
 messagebubble > box {
-  padding: 6px 9px;
+  padding: 12px;
 }
 
+/* Maps and media bleed through the card's padding up to a thin rim, so their
+   corners follow the card's 12px radius from the inside. */
 messagebubble.location map {
-  border-radius: 15px;
+  border-radius: 10px;
 }
 
 messagebubble.location map,
 messagebubble.venue map {
-  margin: -4px -7px;
+  margin: -10px;
 }
 
 messagebubble.location.live-location map,
 messagebubble.venue map {
-  border-radius: 14px 14px 0 0;
+  border-radius: 10px 10px 0 0;
 }
 
 messagebubble.location map .license,
@@ -641,15 +654,15 @@ messagebubble.venue map .license {
   padding: 1px 6px;
 }
 
-window.location map .license,
-window.venue map .license {
+dialog.location map .license,
+dialog.venue map .license {
   border-radius: 9999px;
   margin: 0 6px 6px 0;
   padding: 1px 6px;
 }
 
 messagebubble.location map .marker,
-window.location map .marker {
+dialog.location map .marker {
   color: @red_3;
 }
 
@@ -665,12 +678,8 @@ messagebubble.venue map iconmapmarker .icon {
 messagebubble.location map avatarmapmarker .hull,
 messagebubble.venue map iconmapmarker .hull,
 messagebubble.venue map .marker,
-window.venue map .marker,
-window.location map avatarmapmarker .hull {
-  color: @accent_bg_color;
-}
-
-messagebubble.outgoing.location circularprogressbar {
+dialog.venue map .marker,
+dialog.location map avatarmapmarker .hull {
   color: @accent_bg_color;
 }
 
@@ -726,11 +735,6 @@ messagebubble.document .file > overlay > statusindicator {
   border-radius: 9999px;
 }
 
-messagebubble.document.outgoing .file > overlay > statusindicator {
-  /* depends on bubble color */
-  color: #79c271;
-}
-
 statusindicator > loadingindicator {
   margin: 2px;
 }
@@ -761,24 +765,10 @@ messagebubble.document .file.with-thumbnail > overlay > picture {
 messagebubble.media mediapicture {
   min-width: 150px;
   min-height: 100px;
-  /* Negate margins to achieve 1px padding with the message bubble */
-  margin: -5px -8px;
-  /* Message bubble border-radius (15px) - padding (1px)  */
-  border-radius: 15px;
-}
-
-/* Grouped media follows the code-drawn bubble outline, which tightens the corners
-   shared with a same-sender neighbour (6px, see MessageBubble::snapshot). */
-.grouped-middle messagebubble.media mediapicture,
-.grouped-bottom messagebubble.media mediapicture {
-  border-top-left-radius: 6px;
-  border-top-right-radius: 6px;
-}
-
-.grouped-top messagebubble.media mediapicture,
-.grouped-middle messagebubble.media mediapicture {
-  border-bottom-left-radius: 6px;
-  border-bottom-right-radius: 6px;
+  /* Negate the card's 12px padding down to a 1px rim */
+  margin: -11px;
+  /* Card border-radius (12px) - rim (1px) */
+  border-radius: 11px;
 }
 
 messagebubble.media.with-reply mediapicture,
@@ -823,8 +813,7 @@ messagebubble.location messageindicators,
 messagesticker messageindicators,
 .osd-indicator {
   background-color: alpha(black, 0.4);
-  color: white;
-  opacity: 1; /* Reset opacity from message bubble */
+  color: white; /* Also resets the dimmed colour from the message bubble */
   border-radius: 9999px;
   padding: 2px 6px;
 }
@@ -836,7 +825,7 @@ messageindicators,
 }
 
 messagebubble messagereply {
-  margin: 3px 0;
+  margin: 0 0 4px;
 }
 
 messagesticker messagereply {
@@ -869,6 +858,27 @@ messagesticker {
   color: white;
   border-radius: 9999px;
   padding: 3px 6px;
+}
+
+/* Day separator: plain dimmed centred text, no pill. Unread divider: an accent
+   caption. ChatHistoryRow adds the classes to the shared event row. */
+.event-row.day-divider,
+.event-row.unread-divider {
+  background: none;
+  box-shadow: none;
+  border-radius: 0;
+  padding: 0;
+}
+
+.event-row.day-divider {
+  margin: 12px 0 8px;
+  color: alpha(@window_fg_color, 0.55);
+  font-weight: normal;
+}
+
+.event-row.unread-divider {
+  margin: 8px 0;
+  color: var(--accent-color);
 }
 
 .event-photo {
@@ -1032,6 +1042,161 @@ messagesticker {
   color: #cd4073;
 }
 
+/* The chat header is transparent and the top of the history fades out under it. */
+headerbar.chat-header {
+  background: none;
+  box-shadow: none;
+}
+
+.chat-top-backdrop {
+  background-image: linear-gradient(to bottom,
+                                    alpha(@window_bg_color, 0.8),
+                                    alpha(@window_bg_color, 0));
+}
+
+/* The composer floats over the history (the toolbar view extends the content under
+   its bottom bar) on a gradient that fades the messages beneath it. */
+.chat-input-backdrop {
+  background-image: linear-gradient(to bottom,
+                                    alpha(@window_bg_color, 0),
+                                    alpha(@window_bg_color, 0.8));
+}
+
+.chat-composer .composer-row {
+  margin: 6px 12px;
+  border-spacing: 8px;
+}
+
+/* The input is a 12px card. Its second shadow layer points upward and is shown only
+   while the history is scrolled up (ChatHistory sets .scrolled-up when not sticky).
+   The composer floats over the history, so it is redrawn with every scroll frame:
+   one flat background and one card shadow, like the message cards. */
+.chat-composer .message-entry > overlay > entry {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background-color: @message_bubble_bg;
+  box-shadow: 0 1px 3px 1px rgba(0, 0, 6, 0.09),
+              0 -8px 16px -8px transparent;
+  transition: box-shadow 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+.scrolled-up .chat-composer .message-entry > overlay > entry {
+  box-shadow: 0 1px 3px 1px rgba(0, 0, 6, 0.09),
+              0 -8px 16px -8px rgba(0, 0, 0, 0.06);
+}
+
+.chat-composer .message-entry > overlay > label {
+  margin: 0 12px;
+}
+
+.chat-composer .message-entry > overlay > entry > image {
+  margin-bottom: 10px;
+}
+
+/* 12px of padding less the 6px the emoji button has around its icon. */
+.chat-composer .message-entry > overlay > entry {
+  padding-right: 6px;
+}
+
+.chat-composer .message-entry > overlay > entry > button.emoji-button {
+  margin-bottom: 4px;
+}
+
+/* 36px circular chips beside the input, each its own small card. */
+.chat-composer button.composer-chip {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  box-shadow: 0 1px 3px 1px rgba(0, 0, 6, 0.09);
+}
+
+.chat-composer button.composer-chip:not(.suggested-action),
+.chat-composer button.small-pill {
+  background-color: @message_bubble_bg;
+}
+
+.chat-composer button.composer-chip:not(.suggested-action):hover,
+.chat-composer button.small-pill:hover {
+  background-image: linear-gradient(alpha(currentColor, 0.06), alpha(currentColor, 0.06));
+}
+
+.chat-composer button.composer-chip:not(.suggested-action):active,
+.chat-composer button.small-pill:active {
+  background-image: linear-gradient(alpha(currentColor, 0.1), alpha(currentColor, 0.1));
+}
+
+.chat-composer button.small-pill {
+  box-shadow: 0 1px 3px 1px rgba(0, 0, 6, 0.09);
+}
+
+/* The reply/edit preview above the input and the notices that replace it. */
+.chat-composer .composer-context,
+.chat-composer .composer-notice {
+  border-radius: 12px;
+  background-color: @message_bubble_bg;
+  box-shadow: 0 1px 3px 1px rgba(0, 0, 6, 0.09);
+}
+
+.chat-composer .composer-context {
+  margin: 6px 12px 0;
+  padding: 6px;
+}
+
+.chat-composer .composer-notice {
+  margin: 6px 12px;
+  padding: 9px 12px;
+}
+
+/* Theme switcher at the top of the main menu (from Ptyxis 50.1, src/style.css). */
+themeselector {
+  margin: 9px;
+}
+
+themeselector checkbutton {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 1px;
+  background-clip: content-box;
+  border-radius: 9999px;
+  box-shadow: inset 0 0 0 1px @borders;
+}
+
+themeselector checkbutton.follow:checked,
+themeselector checkbutton.light:checked,
+themeselector checkbutton.dark:checked {
+  box-shadow: inset 0 0 0 2px var(--accent-bg-color);
+}
+
+themeselector checkbutton.follow {
+  background-image: linear-gradient(to bottom right, #fff 49.99%, #202020 50.01%);
+}
+
+themeselector checkbutton.light {
+  background-color: #fff;
+}
+
+themeselector checkbutton.dark {
+  background-color: #202020;
+}
+
+themeselector checkbutton radio {
+  -gtk-icon-source: none;
+  border: none;
+  background: none;
+  box-shadow: none;
+  min-width: 12px;
+  min-height: 12px;
+  transform: translate(27px, 14px);
+  padding: 2px;
+}
+
+themeselector checkbutton.theme-selector radio:checked {
+  -gtk-icon-source: -gtk-icontheme("object-select-symbolic");
+  background-color: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+}
+
 /* Placeholder */
 .message-entry > overlay > label {
   margin: 0 9px;
@@ -1041,8 +1206,18 @@ messagesticker {
   margin-bottom: 9px;
 }
 
+/* The emoji button keeps the place and the look of the bare 16px icon it
+   replaced: a 28px flat circle around it. The entry gives up 6px of its end
+   padding for it (a negative margin would make GTK warn on every measure). */
+.message-entry > overlay > entry > button.emoji-button {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  margin: 0 0 3px 0;
+}
+
 .message-entry > overlay > entry {
-  padding: 0 9px;
+  padding: 0 3px 0 9px;
 }
 
 .message-entry > overlay > entry > scrolledwindow > scrollbar {
@@ -1097,7 +1272,10 @@ splitbutton.small-pill:dir(ltr) > menubutton > button {
   border-bottom-right-radius: 18px;
 }
 
-/* Sidebar header shimmer shown while the visible chat list is still loading. */
+/* Sidebar header shimmer shown while the visible chat list is still loading. It
+   runs a bounded number of times (9 s) and then rests at full opacity: a load that
+   never finishes (offline) must not keep the frame clock running forever. CSS
+   animations only tick while the widget is mapped. */
 @keyframes chatlist-title-shimmer {
   0%,
   100% {
@@ -1110,7 +1288,7 @@ splitbutton.small-pill:dir(ltr) > menubutton > button {
 }
 
 .chatlist-loading {
-  animation: chatlist-title-shimmer 1.5s ease-in-out infinite;
+  animation: chatlist-title-shimmer 1.5s ease-in-out 6;
 }
 /* Draggable divider strips for the resizable chat list and content picker panels. */
 .panel-resize-handle {
@@ -1281,3 +1459,822 @@ mediaviewer {
   color: white;
   font-weight: bold;
 }
+
+/* --- Stage 2 content cards: link previews, contact, game, invoice, paid media,
+   story, giveaway, checklist, dice. --- */
+
+/* Link preview: a tinted card with the accent bar on its leading edge. */
+.link-preview {
+  margin-top: 6px;
+  padding: 6px 8px 6px 10px;
+  border-radius: 6px;
+  background-color: alpha(@accent_bg_color, 0.1);
+  box-shadow: inset 3px 0 0 0 @accent_color;
+}
+
+.link-preview:hover {
+  background-color: alpha(@accent_bg_color, 0.16);
+}
+
+.link-preview-site {
+  color: @accent_color;
+}
+
+.link-preview-picture,
+.content-card-picture {
+  border-radius: 6px;
+}
+
+.link-preview-badge,
+.content-card-badge {
+  border-radius: 9999px;
+  padding: 1px 7px;
+  font-size: 8pt;
+  font-weight: bold;
+}
+
+.link-preview-badge {
+  background-color: alpha(black, 0.55);
+  color: white;
+}
+
+.content-card-badge {
+  background-color: alpha(@warning_color, 0.25);
+}
+
+.link-preview-action {
+  margin-top: 2px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background-color: alpha(@accent_bg_color, 0.14);
+  color: @accent_color;
+  font-weight: bold;
+}
+
+messagebubble .content-card {
+  min-width: 220px;
+}
+
+/* Locked paid media: only the blurred placeholder exists, dim it under the price. */
+.paid-media-picture.locked {
+  filter: brightness(0.75);
+}
+
+.paid-media-price {
+  border-radius: 9999px;
+  padding: 4px 12px;
+  background-color: alpha(black, 0.6);
+  color: white;
+  font-weight: bold;
+}
+
+messagestory.expired .story-picture {
+  opacity: 0.35;
+}
+
+.story-picture {
+  background-color: alpha(currentColor, 0.08);
+}
+
+.giveaway-emoji {
+  font-size: 40px;
+}
+
+.dice-emoji {
+  font-size: 72px;
+}
+
+.dice-info {
+  border-radius: 9999px;
+  padding: 2px 8px;
+  background-color: alpha(black, 0.4);
+  color: white;
+  font-size: smaller;
+}
+
+messagedice {
+  border-spacing: 6px;
+}
+
+messagedice messageindicators {
+  background-color: alpha(black, 0.4);
+  color: white;
+  border-radius: 9999px;
+  padding: 2px 6px;
+}
+
+messagedice messagereply {
+  background: alpha(currentColor, 0.08);
+  border-radius: 6px;
+  padding: 3px 6px;
+}
+
+/* Reaction chips: reactor avatars, Saved Messages tags, paid reactions. */
+/* No negative margin here: GTK warns on every measure of a widget whose
+   margins take it below its minimum size ("PaplAvatar adjusted size … must
+   not decrease below min 22"). Overlapping avatars need a layout that
+   overlaps (message_row/reactions.rs), not CSS. */
+.reaction-chip-avatars > *:not(:first-child) {
+  margin-left: 2px;
+}
+
+.reaction-chip-avatars > *:first-child {
+  margin-left: 0;
+}
+
+.reaction-chip.tag {
+  border-radius: 6px 13px 13px 6px;
+  padding-right: 9px;
+}
+
+.reaction-chip.paid {
+  background-color: alpha(#f5b400, 0.22);
+}
+
+.reaction-chip.paid.chosen {
+  background-color: #f5b400;
+  color: black;
+}
+
+.translation-popover label {
+  padding: 2px;
+}
+
+/* --- Stage 6 audio: music/voice rows and the session player bar --- */
+
+.audio-cover {
+  border-radius: 8px;
+  background-color: alpha(currentColor, 0.1);
+}
+
+scale.audio-seek {
+  padding: 2px 0;
+  min-height: 12px;
+}
+
+.voice-unlistened-dot {
+  border-radius: 9999px;
+  background-color: var(--accent-bg-color);
+}
+
+audioplayerbar {
+  background-color: var(--headerbar-bg-color);
+  border-bottom: 1px solid var(--border-color);
+}
+
+audioplayerbar progressbar.osd trough,
+audioplayerbar progressbar.osd progress {
+  min-height: 2px;
+}
+
+audioplayerbar .audio-player-bar-rate {
+  min-width: 36px;
+  padding: 2px 6px;
+  font-weight: bold;
+  font-size: smaller;
+}
+
+/* --- Stage 6 media: album mosaic, video badges, media viewer --- */
+
+/* The mosaic bleeds to the card rim like a single photo does. */
+messagebubble.media mosaicbox {
+  margin: -11px;
+  border-radius: 11px;
+}
+
+messagebubble.media.with-reply mosaicbox,
+messagebubble.media.with-forward mosaicbox {
+  border-top-right-radius: 0;
+  border-top-left-radius: 0;
+  margin-top: 3px;
+}
+
+messagebubble.media.with-label mosaicbox {
+  border-bottom-right-radius: 0;
+  border-bottom-left-radius: 0;
+  margin-bottom: 6px;
+}
+
+/* What a cell shows until its photo is decoded, when the message carries no
+   minithumbnail: a neutral tile that reads as "a picture comes here" on both
+   bubble colours, not a hole in the card. */
+.album-cell {
+  background-color: alpha(currentColor, 0.14);
+}
+
+.album-cell-play {
+  border-radius: 9999px;
+  padding: 8px;
+}
+
+/* The media viewer: an opaque dark stage with OSD controls. */
+mediaviewer.image-viewer {
+  background-color: #161616;
+  color: #fafafa;
+}
+
+.image-viewer .viewer-header {
+  padding: 10px 12px 28px 16px;
+  background-image: linear-gradient(to bottom, alpha(black, 0.6), transparent);
+}
+
+.image-viewer .viewer-dim {
+  opacity: 0.7;
+}
+
+.image-viewer .viewer-control {
+  color: #fafafa;
+  background-color: alpha(#303030, 0.88);
+}
+
+.image-viewer .viewer-control:hover {
+  background-color: #484848;
+}
+
+.image-viewer .viewer-control:active,
+.image-viewer .viewer-control:checked {
+  background-color: #5c5c5c;
+}
+
+.image-viewer .viewer-arrow {
+  min-width: 40px;
+  min-height: 40px;
+  color: #fafafa;
+  background-color: alpha(#303030, 0.88);
+}
+
+.image-viewer .viewer-arrow:hover {
+  background-color: #484848;
+}
+
+.image-viewer .viewer-arrow:active {
+  background-color: #5c5c5c;
+}
+
+.image-viewer .viewer-arrow:disabled {
+  opacity: 0.32;
+}
+
+.image-viewer .viewer-caption,
+.image-viewer .viewer-status {
+  padding: 10px 16px;
+  border-radius: 14px;
+  background-color: rgba(22, 22, 22, 0.86);
+  color: #fafafa;
+}
+
+.image-viewer .viewer-video-controls {
+  padding: 6px 12px;
+}
+
+.image-viewer .viewer-caption link {
+  color: #78aeed;
+}
+
+/* ==== Stories and secret chats (ui/session/stories, ui/session/secret_chat) ==== */
+
+storiesstrip {
+  padding: 4px 0;
+}
+
+storiesstrip listview.stories-strip {
+  background: none;
+  padding: 0 6px;
+}
+
+storiesstrip listview.stories-strip > row {
+  padding: 4px 2px;
+  border-radius: 12px;
+}
+
+storycell label {
+  opacity: 0.8;
+}
+
+/* The viewer is always dark, whatever the application theme. */
+dialog.story-viewer sheet,
+.story-viewer {
+  background-color: black;
+  color: white;
+}
+
+.story-viewer .story-top {
+  padding: 10px 12px 28px 12px;
+  background-image: linear-gradient(to bottom, alpha(black, 0.55), alpha(black, 0));
+}
+
+.story-viewer .story-bottom {
+  padding: 28px 12px 12px 12px;
+  background-image: linear-gradient(to top, alpha(black, 0.65), alpha(black, 0));
+}
+
+.story-viewer .story-top button,
+.story-viewer .story-bottom button {
+  color: white;
+}
+
+.story-viewer .story-privacy-badge {
+  padding: 1px 8px;
+  border-radius: 9999px;
+  background-color: alpha(white, 0.2);
+}
+
+.story-viewer .story-bottom entry {
+  border-radius: 9999px;
+  background-color: alpha(white, 0.15);
+  color: white;
+}
+
+.story-viewer button.story-reacted {
+  color: #ff3b30;
+}
+
+gridview.story-grid {
+  padding: 2px;
+}
+
+gridview.story-grid > child {
+  padding: 1px;
+  border-radius: 0;
+}
+
+storythumb {
+  background-color: alpha(currentColor, 0.08);
+}
+
+keypicture {
+  border-radius: 6px;
+}
+
+secretchatstatebar {
+  padding: 8px 12px;
+  color: alpha(currentColor, 0.7);
+}
+
+selfdestructbadge {
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background-color: alpha(black, 0.45);
+  color: white;
+  font-size: smaller;
+  font-feature-settings: "tnum";
+}
+
+/* ==== End of stories and secret chats ==== */
+
+/* Composer: the voice recording strip (a card like the entry it replaces) and
+   the bot reply keyboard under the entry. */
+.chat-composer .composer-recording {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background-color: @message_bubble_bg;
+  box-shadow: 0 1px 3px 1px rgba(0, 0, 6, 0.09);
+}
+
+.chat-composer .composer-keyboard {
+  margin: 0 12px 6px;
+}
+
+/* ---- calls (src/ui/session/calls) ---- */
+
+.call-window .call-state {
+  font-size: 1.1em;
+  font-feature-settings: "tnum";
+  opacity: 0.75;
+}
+
+.call-window .call-emojis {
+  font-size: 1.6em;
+  letter-spacing: 4px;
+}
+
+.call-notice {
+  padding: 9px 12px;
+  border-radius: 12px;
+  background-color: alpha(@warning_bg_color, 0.25);
+  font-size: smaller;
+}
+
+button.call-button {
+  min-width: 52px;
+  min-height: 52px;
+}
+
+.call-bar,
+.video-chat-bar {
+  padding: 4px 9px;
+  border-bottom: 1px solid alpha(currentColor, 0.12);
+}
+
+.call-bar {
+  background-color: alpha(@success_bg_color, 0.18);
+}
+
+.video-chat-bar {
+  padding: 6px 12px;
+  background-color: alpha(@accent_bg_color, 0.1);
+}
+
+row.call-speaking .title {
+  color: @success_color;
+}
+
+/* ---- end of calls ---- */
+
+/* Inline video in the feed: play/cancel button and the progress line. */
+.video-play-button {
+  min-width: 48px;
+  min-height: 48px;
+}
+
+progressbar.video-progress {
+  margin: 0 4px;
+}
+
+/* ===== Instant View, payments, premium, business (stage 11) — begin ===== */
+
+.instant-view .iv-text {
+  line-height: 1.45;
+}
+
+.instant-view.serif .iv-text {
+  font-family: serif;
+}
+
+.instant-view .iv-paragraph {
+  font-size: 1.08em;
+}
+
+.instant-view .iv-title {
+  margin-top: 6px;
+}
+
+.instant-view .iv-header {
+  margin-top: 10px;
+}
+
+.instant-view .iv-kicker {
+  letter-spacing: 0.06em;
+}
+
+.instant-view .iv-credit {
+  font-style: italic;
+}
+
+.instant-view .iv-card {
+  padding: 12px;
+}
+
+.instant-view .iv-picture,
+.instant-view .iv-thumbnail {
+  border-radius: 8px;
+  background-color: alpha(currentColor, 0.06);
+}
+
+.instant-view .iv-author-photo {
+  border-radius: 9999px;
+}
+
+/* Half of the column wide, centred: the width is set in code
+   (instant_view/mod.rs), GTK CSS takes no percentages in margins. */
+.instant-view .iv-divider {
+  margin: 8px 0;
+}
+
+.instant-view .iv-blockquote {
+  border-left: 3px solid @accent_bg_color;
+  padding: 2px 0 2px 14px;
+}
+
+.instant-view .iv-blockquote:dir(rtl) {
+  border-left: none;
+  border-right: 3px solid @accent_bg_color;
+  padding: 2px 14px 2px 0;
+}
+
+.instant-view .iv-pullquote {
+  padding: 8px 24px;
+}
+
+.instant-view .iv-pullquote-text {
+  font-style: italic;
+}
+
+.instant-view .iv-table .iv-cell {
+  padding: 6px 10px;
+}
+
+.instant-view .iv-table.bordered .iv-cell {
+  border: 1px solid alpha(currentColor, 0.15);
+}
+
+.instant-view .iv-table .iv-cell.header {
+  background-color: alpha(currentColor, 0.08);
+}
+
+.instant-view .iv-table .iv-cell.striped {
+  background-color: alpha(currentColor, 0.04);
+}
+
+.gift-cell {
+  padding: 8px 4px;
+  border-radius: 12px;
+}
+
+/* ===== Instant View, payments, premium, business (stage 11) — end ===== */
+
+/* ===== Integration wiring (chat title badges, profile extras) — begin ===== */
+.chat-premium {
+  color: #8e85ee;
+}
+
+.profile-status-badge .chat-badge {
+  -gtk-icon-size: 20px;
+}
+/* ===== Integration wiring (chat title badges, profile extras) — end ===== */
+
+/* ===== Chat content wiring (header bars, badges, clickable lines) — begin ===== */
+/* The time under a link preview card. */
+messagebubble .bubble-footer {
+  margin-top: 4px;
+}
+
+/* The countdown pill on a self-destructing photo or video. */
+messagebubble selfdestructbadge.media-self-destruct {
+  margin: 6px;
+}
+
+/* Service lines that open something (a receipt, a giveaway). */
+.event-row.activatable:hover {
+  background-color: alpha(black, 0.3);
+}
+/* ===== Chat content wiring (header bars, badges, clickable lines) — end ===== */
+
+/* ===== Chat content: wallpaper, code blocks, touch (swipe reply, menu sheet) — begin ===== */
+/* Code block header: the language name and the copy button over the code. */
+.code-block .code-header {
+  margin-bottom: 2px;
+  min-height: 20px;
+}
+
+/* The self-destruct countdown of content without a picture (text, voice
+   notes, files) sits before the time, in the indicators' own colour. */
+messageindicators selfdestructbadge.inline-self-destruct {
+  padding: 0 5px;
+  background-color: alpha(currentColor, 0.14);
+  color: inherit;
+}
+
+/* The reply icon uncovered at the trailing edge while a message is swiped
+   left on a touch screen. */
+.swipe-reply-icon {
+  min-width: 20px;
+  min-height: 20px;
+  padding: 6px;
+  margin: 0 12px;
+  border-radius: 9999px;
+  background-color: alpha(black, 0.28);
+  color: white;
+  transition: background-color 120ms ease-out;
+}
+
+/* Far enough: releasing now replies. */
+.swipe-reply-icon.armed {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+/* The message context menu as a bottom sheet (narrow windows): the sheet is
+   the surface, so the reactions bar and the card lose their own. */
+dialog.message-menu-sheet scrolledwindow > viewport > box {
+  margin: 12px;
+}
+
+dialog.message-menu-sheet .message-menu-card,
+dialog.message-menu-sheet .reaction-bar {
+  box-shadow: none;
+  border: none;
+  animation: none;
+}
+
+dialog.message-menu-sheet .message-menu-card {
+  padding: 0;
+  background: none;
+}
+
+dialog.message-menu-sheet .reaction-bar {
+  background-color: alpha(@window_fg_color, 0.06);
+}
+
+/* Finger-sized rows. */
+dialog.message-menu-sheet .message-menu-item {
+  min-height: 32px;
+  padding: 8px 10px;
+}
+
+/* In the sheet the reactions divide the width between them (the box is
+   homogeneous there), so eight fit a 360 px window; taller for the finger. */
+dialog.message-menu-sheet .reaction-bar-item,
+dialog.message-menu-sheet .reaction-bar-expand {
+  min-width: 0;
+  min-height: 44px;
+  padding: 0;
+}
+/* ===== Chat content: wallpaper, code blocks, touch (swipe reply, menu sheet) — end ===== */
+
+/* ===== Account prompts: sidebar banners, reactions editor — begin ===== */
+/* The banners above the chat list (new login, suggested actions). */
+.sidebar-banner {
+  padding: 10px 12px;
+}
+
+/* An emoji toggle of the chat reactions editor. */
+button.reaction-choice {
+  padding: 0;
+  font-size: 1.4em;
+}
+/* ===== Account prompts: sidebar banners, reactions editor — end ===== */
+
+/* ===== Chat content: composer extras, new-chat bar, jump buttons, transcription — begin ===== */
+/* The stickers suggested for a typed emoji, above the composer. */
+.sticker-suggestions {
+  padding: 4px 8px;
+}
+
+/* The "send as" identity next to the composer. */
+button.send-as-button {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+}
+
+/* The bar a new chat gets (report, block, add contact, ...). */
+.new-chat-bar {
+  padding: 4px 8px;
+  background-color: alpha(@window_fg_color, 0.04);
+  border-bottom: 1px solid alpha(@window_fg_color, 0.08);
+}
+
+.new-chat-bar-button {
+  min-height: 34px;
+  padding: 2px 12px;
+  font-weight: 600;
+}
+
+/* The auto-delete timer shown in the chat header. */
+.auto-delete-indicator {
+  padding: 0 4px;
+}
+
+/* The "@" and heart of the jump-to-unread buttons. */
+.jump-glyph {
+  font-size: 1.2em;
+  font-weight: 700;
+}
+
+/* Voice and video note transcription. */
+button.transcribe-button {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  font-size: 0.8em;
+  font-weight: 700;
+}
+
+.transcription {
+  padding: 4px 2px 0 2px;
+}
+/* ===== Chat content: composer extras, new-chat bar, jump buttons, transcription — end ===== */
+
+/* ===== Mobile fixes — begin ===== */
+/* The window carries `.narrow` on the one-pane (phone) layout and on devices
+   whose only pointer is a touchscreen (Session::apply_adaptive_layout). Under
+   it every control that is tapped is at least 44 px in the direction it has
+   neighbours; the desktop density is untouched. `min-width`/`min-height` are
+   content-box sizes: a button with 5 px padding needs 34 px to be 44. */
+
+/* Composer: the chips beside the entry and the emoji button inside it. */
+.narrow .chat-composer button.composer-chip {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.narrow .message-entry > overlay > entry > button.emoji-button {
+  min-width: 44px;
+  min-height: 44px;
+  margin: 0;
+}
+
+/* Header bars keep their height; the buttons get the width, which is where
+   their neighbours are (back next to the avatar, search next to the menu). */
+.narrow headerbar button.image-button,
+.narrow headerbar menubutton.image-button > button,
+.narrow headerbar button.flat:not(.text-button) {
+  min-width: 34px;
+}
+
+/* The app's own bars under the chat header: pinned message, in-chat search,
+   selection. */
+.narrow .pinned-messages-panel button,
+.narrow .pinned-messages-panel menubutton > button,
+.narrow .chat-search-bar button,
+.narrow .chat-search-bar menubutton > button,
+.narrow .chat-search-bar dropdown > button {
+  min-width: 34px;
+  min-height: 34px;
+}
+
+/* Buttons at the end of list box rows (Call next to Video Call, Approve next
+   to Decline, Reschedule next to Delete): the rows are 56 px, so 44 fits.
+   `list` is GtkListBox only: the history's rows are a `listview`. */
+.narrow list > row button.flat,
+.narrow list > row menubutton.flat > button,
+.narrow list > row button.circular {
+  min-width: 34px;
+  min-height: 34px;
+}
+
+/* Reaction chips under a message: a 32 px pill in a 44 px cell. */
+.narrow .reaction-chip {
+  min-height: 28px;
+  min-width: 32px;
+  margin-top: 6px;
+  margin-bottom: 6px;
+}
+
+/* Filter strips (global search, shared media), picker tabs, sticker rail. */
+.narrow .filter-strip > button,
+.narrow .filter-strip > togglebutton {
+  min-height: 34px;
+}
+
+.narrow contentpicker toggle-group > toggle {
+  min-height: 34px;
+}
+
+.narrow .sticker-pack-rail-item,
+.narrow .rail-item {
+  min-width: 36px;
+  min-height: 36px;
+}
+
+/* Popover menus (chat row menu, attach menu, header menus). */
+.narrow popover.menu modelbutton {
+  min-height: 44px;
+}
+
+/* Check buttons: forward and send options, folder editor, checklist tasks. */
+.narrow checkbutton {
+  min-height: 44px;
+}
+
+/* Controls inside bubbles. */
+.narrow .inline-keyboard-button {
+  min-height: 28px;
+}
+
+.narrow button.transcribe-button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+/* A 40 px touch target that still takes one text line of the header: the
+   negative margins let it overhang the block's padding instead of growing it. */
+.narrow .code-block button.code-copy {
+  min-width: 40px;
+  min-height: 40px;
+  margin: -10px -8px -10px 0;
+}
+
+/* Story viewer: pause, menu, close, like. */
+.narrow dialog.story-viewer button.circular,
+.narrow dialog.story-viewer menubutton.circular > button {
+  min-width: 34px;
+  min-height: 34px;
+}
+
+/* The stories strip on the one-pane sidebar: the same cells, less air. */
+storiesstrip.compact {
+  padding: 0;
+}
+
+storiesstrip.compact listview.stories-strip > row {
+  padding: 2px;
+}
+
+/* The options of the Send Files sheet, wrapped onto as many lines as needed. */
+.send-media-options {
+  padding: 0 6px;
+}
+
+/* A text view that is part of a boxed-list row (group description). */
+textview.inline-text-view,
+textview.inline-text-view > text {
+  background: none;
+}
+
+textview.inline-text-view {
+  min-height: 3em;
+}
+/* ===== Mobile fixes — end ===== */

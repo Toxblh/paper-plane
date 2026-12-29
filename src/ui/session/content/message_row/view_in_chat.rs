@@ -69,6 +69,15 @@ impl MessageViewInChatBar {
         glib::Object::new()
     }
 
+    /// Whether `message` gets the bar: it mirrors an original living in another
+    /// chat (`forward_info.source`). The bubble creates the bar only then.
+    pub(crate) fn applies_to(message: &model::Message) -> bool {
+        message
+            .forward_info()
+            .and_then(|info| info.view_in_chat(message.chat_().id()))
+            .is_some()
+    }
+
     /// Binds the bar to a message: shown only when the message mirrors an
     /// original living in another chat (`forward_info.source`).
     pub(crate) fn set_message(&self, message: Option<&model::Message>) {
@@ -77,9 +86,7 @@ impl MessageViewInChatBar {
         // mirror, not at its already-unwrapped forward source (passing the
         // source made it see a plain, non-forwarded message and open the bare
         // discussion, where a non-member gets a bogus "Join").
-        let has_target = message
-            .and_then(|message| message.forward_info()?.view_in_chat(message.chat_().id()))
-            .is_some();
+        let has_target = message.is_some_and(Self::applies_to);
 
         match message {
             Some(message) if has_target => {

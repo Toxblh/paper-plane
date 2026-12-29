@@ -12,6 +12,9 @@ use gtk::glib;
 
 use super::sticker_cache;
 use crate::model;
+use crate::ui::activity;
+use crate::ui::playback::GatedMedia;
+use crate::ui::playback::Priority;
 use crate::utils;
 
 mod imp {
@@ -28,6 +31,9 @@ mod imp {
         pub(super) sticker: RefCell<Option<tdlib::types::Sticker>>,
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         pub(super) looped: Cell<bool>,
+        /// The player of a video (`Webm`) sticker; it decides when a
+        /// pipeline exists (see `ui::playback`).
+        pub(super) gated: RefCell<Option<GatedMedia>>,
 
         #[property(get, set = Self::set_longer_side_size)]
         pub(super) longer_side_size: Cell<i32>,
@@ -59,10 +65,23 @@ mod imp {
             Self::derived_property(self, id, pspec)
         }
 
+        fn constructed(&self) {
+            self.parent_constructed();
+            // Animate only in a window somebody looks at: a covered window
+            // or a locked screen leaves the sticker mapped.
+            activity::bind_animate(&*self.obj(), |obj, animate| {
+                if animate {
+                    obj.resume_animation();
+                } else {
+                    obj.pause_animation();
+                }
+            });
+        }
+
         fn dispose(&self) {
             self.generation.set(self.generation.get().wrapping_add(1));
+            self.gated.take();
             if let Some(child) = self.child.replace(None) {
-                super::Sticker::retire_media_of(&child);
                 child.unparent();
             }
         }
@@ -99,14 +118,13 @@ mod imp {
         fn map(&self) {
             self.parent_map();
             self.demand.set(true);
+            // Playback follows through `activity::bind_animate`.
             self.obj().start_loading();
-            self.obj().resume_animation();
         }
 
         fn unmap(&self) {
             self.demand.set(false);
             self.generation.set(self.generation.get().wrapping_add(1));
-            self.obj().pause_animation();
             self.parent_unmap();
         }
     }
@@ -148,7 +166,9 @@ impl Sticker {
         self.begin_update(&sticker);
         self.imp().sticker.replace(Some(sticker));
         self.imp().session.set(Some(&session));
-        self.imp().looped.set(looped);
+        // The "loop animated stickers" setting and power saving apply to
+        // every sticker and emoji, wherever it is shown.
+        self.imp().looped.set(looped && activity::loop_stickers());
         if self.is_mapped() {
             self.imp().demand.set(true);
             self.start_loading();
@@ -172,6 +192,16 @@ impl Sticker {
         let format = sticker.format;
         let generation = imp.generation.get();
         let looped = imp.looped.get();
+        // The still of a video sticker, for while it has no turn to play.
+        let still = sticker.thumbnail.filter(|thumbnail| {
+            matches!(format, tdlib::enums::StickerFormat::Webm)
+                && matches!(
+                    thumbnail.format,
+                    tdlib::enums::ThumbnailFormat::Jpeg
+                        | tdlib::enums::ThumbnailFormat::Png
+                        | tdlib::enums::ThumbnailFormat::Webp
+                )
+        });
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
@@ -181,6 +211,10 @@ impl Sticker {
                 if let Some(path) = sticker_cache::download_sticker_path(file, &session).await {
                     obj.install_full_media(path, file_id, generation, looped, format)
                         .await;
+                    if let Some(thumbnail) = still {
+                        obj.load_video_still(thumbnail.file, file_id, generation, &session)
+                            .await;
+                    }
                 }
             }
         ));
@@ -211,8 +245,9 @@ impl Sticker {
                 let animation = rlt::Animation::from_filename(&path);
                 animation.set_loop(looped);
                 animation.use_cache(looped);
-                // Only animate while on-screen; map()/unmap() drive play/pause.
-                if self.is_mapped() {
+                // Only animate while on screen in a window somebody looks
+                // at; `activity::bind_animate` drives play/pause afterwards.
+                if activity::should_animate(self) {
                     animation.play();
                 }
                 if !looped {
@@ -276,15 +311,24 @@ impl Sticker {
                 picture.upcast()
             }
             tdlib::enums::StickerFormat::Webm => {
-                let media = gtk::MediaFile::for_file(&gio::File::for_path(path));
-                media.set_loop(looped);
-                media.set_muted(true);
-                if self.is_mapped() {
-                    media.play();
-                }
-                let picture = gtk::Picture::for_paintable(&media);
+                // A video sticker is a GStreamer pipeline: it plays only
+                // when `ui::playback` gives it a turn.
+                let picture = gtk::Picture::new();
                 picture.set_content_fit(gtk::ContentFit::Contain);
                 picture.set_can_shrink(true);
+                if self.is_current(file_id, generation) {
+                    let gated = GatedMedia::new(self, {
+                        let picture = picture.downgrade();
+                        move |paintable| {
+                            if let Some(picture) = picture.upgrade() {
+                                picture.set_paintable(Some(paintable));
+                            }
+                        }
+                    });
+                    gated.set_source(&path, looped, Priority::Autoplay);
+                    gated.attach();
+                    self.imp().gated.replace(Some(gated));
+                }
                 picture.upcast()
             }
         };
@@ -313,36 +357,66 @@ impl Sticker {
         }
     }
 
-    /// Resume playback when the sticker scrolls back into view.
+    /// Shows the thumbnail of a video sticker until (and whenever) the video
+    /// itself does not play.
+    async fn load_video_still(
+        &self,
+        thumbnail: tdlib::types::File,
+        file_id: i32,
+        generation: u64,
+        session: &model::ClientStateSession,
+    ) {
+        let size = self.longer_side_size().max(1) * self.scale_factor().max(1);
+        let demand = std::rc::Rc::new(Cell::new(true));
+        let Ok(texture) =
+            sticker_cache::load_picker_file_preview(thumbnail, size, session, demand).await
+        else {
+            return;
+        };
+        if !self.is_current(file_id, generation) {
+            return;
+        }
+        let child = self.imp().child.borrow();
+        if let Some(picture) = child.as_ref().and_then(|child| child.downcast_ref::<gtk::Picture>())
+            && picture.paintable().is_none()
+        {
+            picture.set_paintable(Some(&texture));
+        }
+    }
+
+    /// Resume playback when the sticker is back on screen in a window
+    /// somebody looks at.
     fn resume_animation(&self) {
+        if let Some(gated) = self.imp().gated.borrow().as_ref() {
+            gated.attach();
+        }
         let child = self.imp().child.borrow();
         let Some(child) = child.as_ref() else {
             return;
         };
         if let Some(animation) = child.downcast_ref::<rlt::Animation>() {
-            if !animation.is_playing() {
+            // `play()` restarts a one-shot that already ran to its end; scrolling it
+            // back into view must not replay it (`play_animation` does that on demand).
+            let finished = !animation.is_loop() && animation.progress() >= 1.0;
+            if !animation.is_playing() && !finished {
                 animation.play();
             }
-        } else if let Some(picture) = child.downcast_ref::<gtk::Picture>()
-            && let Some(media) = picture.paintable().and_downcast::<gtk::MediaFile>()
-        {
-            media.play();
         }
     }
 
-    /// Pause playback (keeping the last frame on screen) while off-screen so a chat
-    /// full of animated stickers doesn't keep every decoder running.
+    /// Pause playback (keeping the last frame on screen) while off-screen or in a
+    /// window nobody looks at, so a chat full of animated stickers doesn't keep
+    /// every decoder running. A video sticker's pipeline is released after a grace.
     fn pause_animation(&self) {
+        if let Some(gated) = self.imp().gated.borrow().as_ref() {
+            gated.detach();
+        }
         let child = self.imp().child.borrow();
         let Some(child) = child.as_ref() else {
             return;
         };
         if let Some(animation) = child.downcast_ref::<rlt::Animation>() {
             animation.pause();
-        } else if let Some(picture) = child.downcast_ref::<gtk::Picture>()
-            && let Some(media) = picture.paintable().and_downcast::<gtk::MediaFile>()
-        {
-            media.pause();
         }
     }
 
@@ -351,19 +425,13 @@ impl Sticker {
         if let Some(ref child) = child {
             child.set_parent(self);
         }
-        if let Some(old) = imp.child.replace(child) {
-            Self::retire_media_of(&old);
-            old.unparent();
+        // The player belongs to the child being replaced; a new video child
+        // installs its own right after.
+        if child.is_none() {
+            imp.gated.take();
         }
-    }
-
-    /// A replaced or disposed child may still own a running `GtkMediaFile`
-    /// (webm sticker); retire it through the playbin-safe path.
-    fn retire_media_of(child: &gtk::Widget) {
-        if let Some(picture) = child.downcast_ref::<gtk::Picture>()
-            && let Some(media) = picture.paintable().and_downcast::<gtk::MediaFile>()
-        {
-            utils::retire_media(&media);
+        if let Some(old) = imp.child.replace(child) {
+            old.unparent();
         }
     }
 }

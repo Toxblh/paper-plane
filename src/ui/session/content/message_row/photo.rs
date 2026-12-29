@@ -5,16 +5,20 @@ use glib::clone;
 use glib::closure;
 use gtk::CompositeTemplate;
 use gtk::gdk;
-use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
 use super::base::MessageHandler;
 use crate::model;
+use crate::model::auto_download::MediaKind;
 use crate::types::MessageId;
 use crate::ui;
+use crate::ui::session::content::media;
 use crate::utils;
+use crate::utils::texture_cache;
+use crate::utils::texture_cache::Pool;
+use crate::utils::texture_cache::TextureKey;
 
 mod imp {
     use super::*;
@@ -30,6 +34,14 @@ mod imp {
         pub(super) generation: Cell<u64>,
         pub(super) demand: Cell<bool>,
         pub(super) loaded_file_id: Cell<Option<i32>>,
+        /// The pixel box the texture in place was decoded for.
+        pub(super) loaded_target: Cell<(i32, i32)>,
+        /// Keeps the photo file wanted while its download is in flight;
+        /// dropped on unmap, which lets a still-queued download be cancelled.
+        pub(super) hold: RefCell<Option<utils::Defer>>,
+        /// The message whose photo the user asked for by clicking it, which
+        /// overrides the auto-download settings.
+        pub(super) requested_message: Cell<Option<i64>>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
@@ -91,6 +103,14 @@ mod imp {
                     };
                     if let Some(window) = utils::ancestor::<_, ui::Window>(&*obj.obj()) {
                         gesture.set_state(gtk::EventSequenceState::Claimed);
+                        // A photo the auto-download settings held back is
+                        // fetched now that the user asked for it.
+                        if obj.loaded_file_id.get().is_none()
+                            && obj.requested_message.replace(Some(message.id()))
+                                != Some(message.id())
+                        {
+                            obj.obj().update_photo(&message);
+                        }
                         window.open_media_viewer(&message);
                     }
                 }
@@ -117,6 +137,7 @@ mod imp {
         fn unmap(&self) {
             self.demand.set(false);
             self.generation.set(self.generation.get().wrapping_add(1));
+            self.hold.take();
             self.parent_unmap();
         }
     }
@@ -186,121 +207,175 @@ impl MessagePhoto {
         self.imp().message.upgrade().map(|message| message.id())
     }
 
+    /// The device-pixel box the photo is shown in: the picture's natural
+    /// size (see [`ui::MediaPicture::natural_size`]) inside the window, times
+    /// the surface scale. The texture is chosen and decoded for this box; the
+    /// full resolution is the media viewer's business.
+    fn target_pixels(&self, aspect_ratio: f64) -> (i32, i32) {
+        let (viewport_width, _) = texture_cache::viewport_size(self);
+        texture_cache::to_pixels(
+            ui::MediaPicture::natural_size(aspect_ratio, f64::from(viewport_width)),
+            texture_cache::pixel_scale(self),
+        )
+    }
+
     fn update_photo(&self, message: &model::Message) {
-        if let tdlib::enums::MessageContent::MessagePhoto(mut data) = message.content().0 {
+        if let tdlib::enums::MessageContent::MessagePhoto(data) = message.content().0 {
             let imp = self.imp();
             imp.generation.set(imp.generation.get().wrapping_add(1));
             let generation = imp.generation.get();
-            // Choose the right photo size based on the screen scale factor.
-            // See https://core.telegram.org/api/files#image-thumbnail-types for more
-            // information about photo sizes.
-            let photo_size = if self.scale_factor() > 2 {
-                data.photo.sizes.pop()
-            } else {
-                let type_ = if self.scale_factor() > 1 { "y" } else { "x" };
 
-                match data.photo.sizes.iter().position(|s| s.r#type == type_) {
-                    Some(pos) => Some(data.photo.sizes.swap_remove(pos)),
-                    None => data.photo.sizes.pop(),
-                }
-            };
-            let Some(photo_size) = photo_size else {
+            // Every stored size has the photo's aspect ratio; the largest one
+            // states it most precisely.
+            let Some(largest) = data
+                .photo
+                .sizes
+                .iter()
+                .max_by_key(|size| i64::from(size.width) * i64::from(size.height))
+            else {
                 imp.picture.set_aspect_ratio(1.0);
                 log::warn!("Photo message {} has no available sizes", message.id());
                 return;
             };
 
-            if photo_size.width <= 0 || photo_size.height <= 0 {
+            if largest.width <= 0 || largest.height <= 0 {
                 imp.picture.set_aspect_ratio(1.0);
                 log::warn!(
                     "Photo message {} has invalid dimensions {}x{}",
                     message.id(),
-                    photo_size.width,
-                    photo_size.height
+                    largest.width,
+                    largest.height
                 );
                 return;
             }
 
-            imp.picture
-                .set_aspect_ratio(photo_size.width as f64 / photo_size.height as f64);
+            let aspect_ratio = largest.width as f64 / largest.height as f64;
+            imp.picture.set_aspect_ratio(aspect_ratio);
 
-            if imp.loaded_file_id.get() == Some(photo_size.photo.id)
-                && imp.picture.paintable().is_some()
+            // Choose the stored size by the pixels the cell really shows
+            // (not the largest one): see
+            // https://core.telegram.org/api/files#image-thumbnail-types for
+            // the size ladder.
+            let target = self.target_pixels(aspect_ratio);
+            let Some(photo_size) = utils::pick_photo_size(&data.photo.sizes, target) else {
+                return;
+            };
+            let file = photo_size.photo.clone();
+
+            let has_picture = imp.picture.paintable().is_some();
+            if imp.loaded_file_id.get() == Some(file.id)
+                && imp.loaded_target.get() == target
+                && has_picture
             {
                 return;
             }
-            imp.loaded_file_id.set(None);
-            imp.picture.set_paintable(gdk::Paintable::NONE);
 
-            if photo_size.photo.local.is_downloading_completed {
-                if imp.demand.get() {
-                    self.load_photo(photo_size.photo.local.path, photo_size.photo.id, generation);
-                }
+            let session = message.chat_().session_();
+            let key = TextureKey::new(session.client_().id(), file.id, target);
+            if let Some(texture) = texture_cache::cached(Pool::Media, &key) {
+                // Decoded before (this row scrolled back, or another row
+                // shows the same photo): no decode, no placeholder frame.
+                imp.hold.take();
+                imp.picture.set_paintable(Some(&texture));
+                imp.loaded_file_id.set(Some(file.id));
+                imp.loaded_target.set(target);
+                return;
+            }
+
+            // A texture of this very photo at another size (scale change, or
+            // a different stored size) stays until its replacement is ready.
+            let shows_this_photo = has_picture
+                && imp
+                    .loaded_file_id
+                    .get()
+                    .is_some_and(|file_id| self.has_photo_file_id(file_id));
+            if !shows_this_photo {
+                imp.loaded_file_id.set(None);
+                imp.picture.set_paintable(gdk::Paintable::NONE);
+            }
+
+            if !imp.demand.get() {
+                return;
+            }
+
+            if !shows_this_photo {
+                imp.picture.set_paintable(
+                    data.photo
+                        .minithumbnail
+                        .as_ref()
+                        .and_then(texture_cache::minithumbnail)
+                        .as_ref(),
+                );
+            }
+
+            if file.local.is_downloading_completed {
+                imp.hold.take();
+                self.load_photo(file.local.path, key, generation);
             } else {
-                if imp.demand.get() {
-                    imp.picture.set_paintable(
-                        data.photo
-                            .minithumbnail
-                            .and_then(|m| {
-                                gdk::Texture::from_bytes(&glib::Bytes::from_owned(
-                                    glib::base64_decode(&m.data),
-                                ))
-                                .ok()
-                            })
-                            .as_ref(),
-                    );
-                }
-
-                if !imp.demand.get() {
+                // The auto-download settings decide, unless the user asked
+                // for this photo by clicking it.
+                if imp.requested_message.get() != Some(message.id())
+                    && !media::may_auto_download(message, MediaKind::Photo, media::file_size(&file))
+                {
+                    imp.hold.take();
                     return;
                 }
-                let file_id = photo_size.photo.id;
-                let session = message.chat_().session_();
+                // Taken before the task starts, so an unmap that comes first
+                // drops it.
+                imp.hold.replace(Some(session.hold_download(file.id)));
                 utils::spawn(clone!(
                     #[weak(rename_to = obj)]
                     self,
                     #[weak]
                     session,
                     async move {
-                        obj.download_photo(file_id, generation, &session).await;
+                        obj.download_photo(key, generation, &session).await;
                     }
                 ));
             }
         }
     }
 
+    fn is_current(&self, generation: u64) -> bool {
+        let imp = self.imp();
+        imp.demand.get() && self.is_mapped() && imp.generation.get() == generation
+    }
+
     async fn download_photo(
         &self,
-        file_id: i32,
+        key: TextureKey,
         generation: u64,
         session: &model::ClientStateSession,
     ) {
-        match session.download_file(file_id).await {
-            Ok(file) => {
-                self.load_photo(file.local.path, file_id, generation);
+        let result = session
+            .download_held_file(key.file_id, model::ClientStateSession::PRIORITY_VISIBLE)
+            .await;
+        if !self.is_current(generation) {
+            // Scrolled away or rebound meanwhile: nothing to decode for, and
+            // the request may have been cancelled on purpose.
+            return;
+        }
+        self.imp().hold.take();
+        match result {
+            Ok(file) if file.local.is_downloading_completed => {
+                self.load_photo(file.local.path, key, generation);
             }
+            Ok(_) => {}
             Err(e) => {
                 log::warn!("Failed to download a photo: {e:?}");
             }
         }
     }
 
-    fn load_photo(&self, path: String, file_id: i32, generation: u64) {
+    fn load_photo(&self, path: String, key: TextureKey, generation: u64) {
         if let Some(message_id) = self.message_id() {
             utils::spawn(clone!(
                 #[weak(rename_to = obj)]
                 self,
                 async move {
-                    let result =
-                        match gio::spawn_blocking(move || utils::decode_image_from_path(&path))
-                            .await
-                        {
-                            Ok(result) => result,
-                            Err(error) => {
-                                log::warn!("Photo decoder task failed: {error:?}");
-                                return;
-                            }
-                        };
+                    // Decoded on a worker thread at the size of the cell, once
+                    // for every row that asks for this file.
+                    let texture = texture_cache::load(Pool::Media, key, path).await;
 
                     // Check if the current message id is the same as the one at
                     // the time of the request. It may be changed because of the
@@ -308,21 +383,14 @@ impl MessagePhoto {
                     // that the message has been already removed from the history
                     // and the WeakRef is None (after successful sent)
                     let imp = obj.imp();
-                    if imp.demand.get()
-                        && obj.is_mapped()
-                        && imp.generation.get() == generation
+                    if let Some(texture) = texture
+                        && obj.is_current(generation)
                         && obj.message_id().filter(|id| *id == message_id).is_some()
-                        && obj.has_photo_file_id(file_id)
+                        && obj.has_photo_file_id(key.file_id)
                     {
-                        match result {
-                            Ok(texture) => {
-                                obj.imp().picture.set_paintable(Some(&texture));
-                                obj.imp().loaded_file_id.set(Some(file_id));
-                            }
-                            Err(e) => {
-                                log::warn!("Error decoding a photo: {e:?}");
-                            }
-                        }
+                        imp.picture.set_paintable(Some(&texture));
+                        imp.loaded_file_id.set(Some(key.file_id));
+                        imp.loaded_target.set((key.width as i32, key.height as i32));
                     }
                 }
             ));

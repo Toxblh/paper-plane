@@ -7,6 +7,10 @@ template $PaplMessageLabel {
     wrap-mode: word_char;
     xalign: 0;
     yalign: 0;
-    selectable: true;
+    // Never selectable by itself: a selectable label has a drag gesture that
+    // takes a touch away from the list, so a finger on the text would select
+    // instead of scroll. "Select Text" in the message menu turns it on for
+    // one message (`Row::select_text`). Links work without it.
+    selectable: false;
   }
 }

@@ -1,15 +1,29 @@
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::cell::RefCell;
+use std::rc::Rc;
 
+use gettextrs::gettext;
 use glib::clone;
 use gtk::CompositeTemplate;
 use gtk::glib;
-use gtk::prelude::*;
+use adw::prelude::*;
 use gtk::subclass::prelude::*;
 
+use super::base::MessageHandler;
+use super::transcription::Transcription;
 use crate::model;
+use crate::model::auto_download::MediaKind;
 use crate::ui;
+use crate::ui::session::content::media;
 use crate::utils;
+use crate::utils::playlist;
+use crate::utils::waveform;
+
+/// Width of one waveform bar and the gap between bars, in pixels (the
+/// proportions of Android's `SeekBarWaveform`).
+const BAR_WIDTH: f64 = 2.0;
+const BAR_GAP: f64 = 1.0;
 
 mod imp {
     use super::*;
@@ -20,14 +34,23 @@ mod imp {
     pub(crate) struct MessageVoiceNote {
         #[property(get, set = Self::set_message, explicit_notify)]
         pub(super) message: glib::WeakRef<model::Message>,
-        pub(super) media: RefCell<Option<gtk::MediaFile>>,
-        // File id of a not-yet-downloaded voice note, fetched on first play; 0
-        // once downloaded.
-        pub(super) pending_file_id: Cell<i32>,
-        pub(super) generation: Cell<u64>,
+        /// Connection to the session's audio player; alive only while mapped.
+        pub(super) watch: model::AudioPlayerWatch,
         pub(super) demand: Cell<bool>,
         pub(super) duration: Cell<i32>,
         pub(super) samples: RefCell<Vec<u8>>,
+        /// Played fraction painted over the waveform; 0 unless this note is
+        /// the one loaded in the player.
+        pub(super) progress: Cell<f64>,
+        /// TDLib's `is_listened` of an incoming note.
+        pub(super) unlistened: Cell<bool>,
+        /// Follows `updateMessageContent` for the speech recognition result.
+        pub(super) handler: MessageHandler,
+        pub(super) transcription: OnceCell<Rc<Transcription>>,
+        #[template_child]
+        pub(super) voice_note_row: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub(super) transcript_slot: TemplateChild<adw::Bin>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
@@ -36,6 +59,8 @@ mod imp {
         pub(super) waveform: TemplateChild<gtk::DrawingArea>,
         #[template_child]
         pub(super) duration_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) unlistened_dot: TemplateChild<gtk::Box>,
     }
 
     #[glib::object_subclass]
@@ -69,6 +94,11 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
 
+            let transcription = Transcription::new();
+            self.voice_note_row.append(&transcription.button);
+            self.transcript_slot.set_child(Some(&transcription.panel));
+            let _ = self.transcription.set(transcription);
+
             self.play_button.connect_clicked(clone!(
                 #[weak(rename_to = obj)]
                 self,
@@ -81,9 +111,45 @@ mod imp {
                 #[weak(rename_to = obj)]
                 self,
                 move |area, cr, width, height| {
-                    draw_waveform(&obj.samples.borrow(), area, cr, width, height);
+                    draw_waveform(
+                        &obj.samples.borrow(),
+                        obj.progress.get(),
+                        area,
+                        cr,
+                        width,
+                        height,
+                    );
                 }
             ));
+            self.waveform.set_cursor_from_name(Some("pointer"));
+
+            // Click or drag on the waveform seeks (and starts the note when
+            // it is not the one playing).
+            let drag = gtk::GestureDrag::new();
+            drag.set_button(1);
+            drag.connect_drag_begin(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |gesture, x, _| {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    obj.obj().seek_to_x(x, true);
+                }
+            ));
+            drag.connect_drag_update(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |gesture, offset_x, _| {
+                    if let Some((start_x, _)) = gesture.start_point() {
+                        obj.obj().seek_to_x(start_x + offset_x, false);
+                    }
+                }
+            ));
+            self.waveform.add_controller(drag);
+        }
+
+        fn dispose(&self) {
+            self.watch.disconnect();
+            self.handler.disconnect();
         }
     }
 
@@ -97,14 +163,15 @@ mod imp {
         fn map(&self) {
             self.parent_map();
             self.demand.set(true);
+            self.obj().connect_player();
+            self.obj().prefetch();
         }
 
         fn unmap(&self) {
+            // Playback belongs to the session player and goes on; only this
+            // row's mirroring of it stops.
             self.demand.set(false);
-            self.generation.set(self.generation.get().wrapping_add(1));
-            if let Some(media) = self.media.borrow().as_ref() {
-                media.pause();
-            }
+            self.watch.disconnect();
             self.parent_unmap();
         }
     }
@@ -126,16 +193,11 @@ impl ui::MessageBaseExt for MessageVoiceNote {
         if imp.message.upgrade().as_ref() == Some(message) {
             return;
         }
-        imp.generation.set(imp.generation.get().wrapping_add(1));
-
-        // Reset any previous playback state.
-        if let Some(media) = imp.media.take() {
-            utils::retire_media(&media);
-        }
-        imp.play_button
-            .set_icon_name("media-playback-start-symbolic");
 
         imp.message_bubble.update_from_message(message, true);
+        imp.duration.set(0);
+        imp.unlistened.set(false);
+        imp.samples.borrow_mut().clear();
 
         if let tdlib::enums::MessageContent::MessageVoiceNote(data) = message.content().0 {
             imp.message_bubble
@@ -143,187 +205,204 @@ impl ui::MessageBaseExt for MessageVoiceNote {
 
             let voice_note = data.voice_note;
             imp.duration.set(voice_note.duration);
-            imp.duration_label
-                .set_label(&utils::format_duration(voice_note.duration));
-
-            imp.samples.replace(decode_waveform(&voice_note.waveform));
-            imp.waveform.queue_draw();
-
-            if voice_note.voice.local.is_downloading_completed {
-                imp.pending_file_id.set(0);
-            } else {
-                imp.pending_file_id.set(voice_note.voice.id);
+            imp.unlistened
+                .set(!data.is_listened && !message.is_outgoing());
+            imp.samples
+                .replace(waveform::decode_waveform(&glib::base64_decode(
+                    &voice_note.waveform,
+                )));
+            if let Some(transcription) = imp.transcription.get() {
+                transcription.bind(
+                    message,
+                    voice_note.duration,
+                    voice_note.speech_recognition_result.as_ref(),
+                );
             }
         }
 
+        // The recognition result arrives with `updateMessageContent`.
+        let handler_id = message.connect_content_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |message| {
+                if let tdlib::enums::MessageContent::MessageVoiceNote(data) = message.content().0
+                    && let Some(transcription) = obj.imp().transcription.get()
+                {
+                    transcription.update(data.voice_note.speech_recognition_result.as_ref());
+                }
+            }
+        ));
+        imp.handler.set(message, handler_id);
+
         imp.message.set(Some(message));
+
+        // A row rebound while on screen follows its new message at once.
+        if imp.demand.get() {
+            self.connect_player();
+            self.prefetch();
+        } else {
+            self.sync(None);
+        }
+
         self.notify("message");
     }
 }
 
 impl MessageVoiceNote {
-    fn toggle_playback(&self) {
-        let imp = self.imp();
-        if !imp.demand.get() || !self.is_mapped() {
-            return;
-        }
+    fn player(&self) -> Option<model::AudioPlayer> {
+        self.imp()
+            .message
+            .upgrade()
+            .map(|message| message.chat_().session_().audio_player())
+    }
 
-        // Already have a player: just toggle play/pause.
-        if let Some(media) = imp.media.borrow().clone() {
-            if media.is_playing() {
-                media.pause();
-            } else {
-                media.play();
-            }
-            return;
-        }
-
-        // First play: download (if needed) then start.
-        let Some(message) = imp.message.upgrade() else {
+    /// Fetches the note ahead of the tap on play when the auto-download
+    /// settings allow it (small notes, on any network), so that playback
+    /// starts at once. Only for rows on screen.
+    fn prefetch(&self) {
+        let Some(message) = self.imp().message.upgrade() else {
             return;
         };
-        let file_id = imp.pending_file_id.get();
-        let generation = imp.generation.get();
-        let message_id = message.id();
+        let tdlib::enums::MessageContent::MessageVoiceNote(data) = message.content().0 else {
+            return;
+        };
+        let file = data.voice_note.voice;
+        if file.local.is_downloading_completed
+            || file.local.is_downloading_active
+            || !file.local.can_be_downloaded
+            || !media::may_auto_download(&message, MediaKind::VoiceNote, media::file_size(&file))
+        {
+            return;
+        }
         let session = message.chat_().session_();
-
-        utils::spawn(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            async move {
-                let path = if file_id == 0 {
-                    // Already downloaded; re-read the current content for the path.
-                    match obj.imp().message.upgrade().map(|m| m.content().0) {
-                        Some(tdlib::enums::MessageContent::MessageVoiceNote(data))
-                            if data.voice_note.voice.local.is_downloading_completed =>
-                        {
-                            data.voice_note.voice.local.path
-                        }
-                        _ => return,
-                    }
-                } else {
-                    match session.download_file(file_id).await {
-                        Ok(file) => file.local.path,
-                        Err(e) => {
-                            log::warn!("Failed to download a voice note: {e:?}");
-                            return;
-                        }
-                    }
-                };
-
-                if obj.is_current(message_id, file_id, generation) {
-                    obj.start_playback(&path);
-                }
+        utils::spawn(async move {
+            if let Err(e) = session.download_file(file.id).await {
+                log::debug!("Failed to fetch a voice note ahead: {}", e.message);
             }
-        ));
+        });
     }
 
-    fn start_playback(&self, path: &str) {
+    fn connect_player(&self) {
         let imp = self.imp();
-
-        let media = gtk::MediaFile::for_filename(path);
-        media.play();
-
-        // Reflect play/pause in the button icon.
-        media.connect_playing_notify(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |media| {
-                let icon = if media.is_playing() {
-                    "media-playback-pause-symbolic"
-                } else {
-                    "media-playback-start-symbolic"
-                };
-                obj.imp().play_button.set_icon_name(icon);
-            }
-        ));
-
-        // Show elapsed time while playing; reset to the full duration at the end.
-        media.connect_timestamp_notify(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |media| {
-                let imp = obj.imp();
-                if media.is_ended() {
-                    imp.duration_label
-                        .set_label(&utils::format_duration(imp.duration.get()));
-                } else {
-                    let seconds = (media.timestamp() / 1_000_000) as i32;
-                    imp.duration_label
-                        .set_label(&utils::format_duration(seconds));
-                }
-            }
-        ));
-
-        imp.pending_file_id.set(0);
-        imp.media.replace(Some(media));
+        let Some(player) = self.player() else {
+            imp.watch.disconnect();
+            return;
+        };
+        imp.watch.connect(
+            &player,
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |player| obj.sync(Some(player))
+            ),
+        );
+        self.sync(Some(&player));
     }
 
-    fn is_current(
-        &self,
-        message_id: crate::types::MessageId,
-        file_id: i32,
-        generation: u64,
-    ) -> bool {
+    /// Mirrors the player: play/pause icon, played part of the waveform,
+    /// elapsed time and the "not listened yet" dot.
+    fn sync(&self, player: Option<&model::AudioPlayer>) {
         let imp = self.imp();
-        imp.demand.get()
-            && self.is_mapped()
-            && imp.generation.get() == generation
-            && imp.message.upgrade().is_some_and(|message| {
-                message.id() == message_id
-                    && matches!(message.content().0, tdlib::enums::MessageContent::MessageVoiceNote(data) if file_id == 0 || data.voice_note.voice.id == file_id)
-            })
+        let message = imp.message.upgrade();
+        let current = player.filter(|player| {
+            message
+                .as_ref()
+                .is_some_and(|message| player.is_current(message))
+        });
+
+        let playing = current.is_some_and(|player| player.playing());
+        let (icon, tooltip) = if playing {
+            ("media-playback-pause-symbolic", gettext("Pause"))
+        } else {
+            ("media-playback-start-symbolic", gettext("Play"))
+        };
+        if imp.play_button.icon_name().as_deref() != Some(icon) {
+            imp.play_button.set_icon_name(icon);
+            imp.play_button.set_tooltip_text(Some(&tooltip));
+        }
+
+        let (progress, seconds) = match current {
+            Some(player) => (
+                playlist::progress_fraction(player.position(), player.duration()),
+                player.position(),
+            ),
+            None => (0.0, imp.duration.get() as f64),
+        };
+        if (imp.progress.replace(progress) - progress).abs() > f64::EPSILON {
+            imp.waveform.queue_draw();
+        }
+        let text = playlist::format_clock(seconds);
+        if imp.duration_label.label() != text {
+            imp.duration_label.set_label(&text);
+        }
+
+        let listened = match (player, message.as_ref()) {
+            (Some(player), Some(message)) => player.was_listened(message),
+            _ => false,
+        };
+        imp.unlistened_dot
+            .set_visible(imp.unlistened.get() && !listened);
+    }
+
+    fn toggle_playback(&self) {
+        if let (Some(player), Some(message)) = (self.player(), self.imp().message.upgrade()) {
+            player.play(&message);
+        }
+    }
+
+    /// Seeks to the pointer position `x` inside the waveform. `start` is true
+    /// for the press that begins a drag: only that one may start playback of
+    /// a note that is not loaded yet.
+    fn seek_to_x(&self, x: f64, start: bool) {
+        let imp = self.imp();
+        let (Some(player), Some(message)) = (self.player(), imp.message.upgrade()) else {
+            return;
+        };
+        if player.is_current(&message) {
+            player.seek_fraction(playlist::seek_fraction(x, imp.waveform.width() as f64));
+        } else if start {
+            player.play(&message);
+        }
     }
 }
 
-/// Decodes TDLib's base64 waveform (5 bits per sample) into 0..=31 amplitudes.
-fn decode_waveform(waveform: &str) -> Vec<u8> {
-    let data = glib::base64_decode(waveform);
-    let sample_count = data.len() * 8 / 5;
-
-    (0..sample_count)
-        .map(|i| {
-            let bit = i * 5;
-            let byte = bit / 8;
-            let shift = bit % 8;
-            let mut value = u16::from(data[byte]) >> shift;
-            if shift > 3 && byte + 1 < data.len() {
-                value |= u16::from(data[byte + 1]) << (8 - shift);
-            }
-            (value & 0x1f) as u8
-        })
-        .collect()
-}
-
+/// Paints the waveform as rounded-off bars: the played part in the full
+/// foreground colour, the rest dimmed.
 fn draw_waveform(
     samples: &[u8],
+    progress: f64,
     area: &gtk::DrawingArea,
     cr: &gtk::cairo::Context,
     width: i32,
     height: i32,
 ) {
-    if samples.is_empty() {
+    let bars = waveform::resample_waveform(
+        samples,
+        waveform::bar_count(width as f64, BAR_WIDTH, BAR_GAP),
+    );
+    if bars.is_empty() {
         return;
     }
 
     let color = area.color();
-    cr.set_source_rgba(
+    let (r, g, b) = (
         color.red() as f64,
         color.green() as f64,
         color.blue() as f64,
-        0.6,
     );
-
-    let n = samples.len() as f64;
-    let bar_gap = 1.0;
-    let bar_width = (width as f64 / n - bar_gap).max(1.0);
     let h = height as f64;
+    let played_until = progress.clamp(0.0, 1.0) * width as f64;
 
-    for (i, &sample) in samples.iter().enumerate() {
-        let bar_height = ((sample as f64 / 31.0) * h).max(2.0);
-        let x = i as f64 * (bar_width + bar_gap);
-        cr.rectangle(x, (h - bar_height) / 2.0, bar_width, bar_height);
+    for played in [true, false] {
+        cr.set_source_rgba(r, g, b, if played { 0.95 } else { 0.4 });
+        for (i, &sample) in bars.iter().enumerate() {
+            let x = i as f64 * (BAR_WIDTH + BAR_GAP);
+            if (x + BAR_WIDTH / 2.0 < played_until) != played {
+                continue;
+            }
+            let bar_height = ((sample as f64 / 31.0) * h).max(2.0);
+            cr.rectangle(x, (h - bar_height) / 2.0, BAR_WIDTH, bar_height);
+        }
+        let _ = cr.fill();
     }
-
-    let _ = cr.fill();
 }

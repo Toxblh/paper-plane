@@ -5,7 +5,6 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use glib::clone;
 use gtk::CompositeTemplate;
-use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
 use shumate::prelude::*;
@@ -23,6 +22,8 @@ mod imp {
     pub(crate) struct MapWindow {
         pub(super) center_marker_animations: [RefCell<Option<adw::TimedAnimation>>; 3],
         pub(super) zoom_animation: RefCell<Option<adw::TimedAnimation>>,
+        /// The window the dialog is presented over.
+        pub(super) parent: glib::WeakRef<gtk::Window>,
         #[template_child]
         pub(super) map: TemplateChild<ui::Map>,
     }
@@ -31,11 +32,10 @@ mod imp {
     impl ObjectSubclass for MapWindow {
         const NAME: &'static str = "PaplMapWindow";
         type Type = super::MapWindow;
-        type ParentType = adw::Window;
+        type ParentType = adw::Dialog;
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
-            klass.bind_template_callbacks();
 
             klass.install_action("map-window.center-marker", None, move |widget, _, _| {
                 widget.animate_center_marker();
@@ -96,41 +96,27 @@ mod imp {
     }
 
     impl WidgetImpl for MapWindow {}
-    impl WindowImpl for MapWindow {}
-    impl AdwWindowImpl for MapWindow {}
-
-    #[gtk::template_callbacks]
-    impl MapWindow {
-        #[template_callback]
-        fn on_key_pressed(
-            &self,
-            key: gdk::Key,
-            _: u32,
-            modifier: gdk::ModifierType,
-            _: &gtk::EventControllerKey,
-        ) -> glib::Propagation {
-            if key == gdk::Key::Escape
-                || (key == gdk::Key::w && modifier == gdk::ModifierType::CONTROL_MASK)
-            {
-                self.obj().close();
-            }
-
-            glib::Propagation::Proceed
-        }
-    }
+    impl AdwDialogImpl for MapWindow {}
 }
 
 glib::wrapper! {
     pub(crate) struct MapWindow(ObjectSubclass<imp::MapWindow>)
-        @extends gtk::Widget, gtk::Window, adw::Window,
-        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Native, gtk::Root, gtk::ShortcutManager;
+        @extends gtk::Widget, adw::Dialog,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::ShortcutManager;
 }
 
 impl MapWindow {
     pub(crate) fn new(parent: Option<&gtk::Window>) -> Self {
-        glib::Object::builder()
-            .property("transient-for", parent)
-            .build()
+        let obj: Self = glib::Object::new();
+        obj.imp().parent.set(parent);
+        obj
+    }
+
+    /// Shows the map over the window given at construction: full-height on a
+    /// phone, a floating dialog on a wide window.
+    pub(crate) fn present(&self) {
+        let parent = self.imp().parent.upgrade();
+        AdwDialogExt::present(self, parent.as_ref());
     }
 
     pub(crate) fn open(&self) {

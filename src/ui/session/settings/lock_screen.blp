@@ -1,0 +1,48 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsLockScreen : Adw.Bin {
+  styles ["background"]
+
+  child: Adw.StatusPage {
+    icon-name: "system-lock-screen-symbolic";
+    title: _("Paper Plane Is Locked");
+    description: _("Enter your passcode to continue.");
+
+    child: Adw.Clamp {
+      maximum-size: 300;
+      tightening-threshold: 200;
+
+      Box {
+        orientation: vertical;
+        spacing: 12;
+
+        ListBox {
+          styles ["boxed-list"]
+
+          selection-mode: none;
+
+          Adw.PasswordEntryRow entry_row {
+            title: _("Passcode");
+          }
+        }
+
+        Button unlock_button {
+          styles ["suggested-action", "pill"]
+
+          label: _("_Unlock");
+          use-underline: true;
+          halign: center;
+        }
+
+        Label error_label {
+          styles ["error", "caption"]
+
+          wrap: true;
+          justify: center;
+          visible: false;
+        }
+      }
+    };
+  };
+}

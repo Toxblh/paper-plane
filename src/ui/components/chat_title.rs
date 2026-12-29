@@ -15,6 +15,8 @@ use crate::utils;
 
 /// Longer-side size, in pixels, of the leading external-verifier badge.
 const VERIFIER_SIZE: i32 = 18;
+/// Longer-side size, in pixels, of the trailing emoji status.
+const STATUS_SIZE: i32 = 18;
 
 mod imp {
     use super::*;
@@ -31,8 +33,16 @@ mod imp {
         /// The custom-emoji id currently shown (or requested) as the external
         /// verifier, so an in-flight fetch that raced a retarget is dropped.
         pub(super) verifier_id: Cell<i64>,
+        /// The custom-emoji id of the emoji status to show, and the one
+        /// already requested (the request waits for the widget to be mapped).
+        pub(super) status_id: Cell<i64>,
+        pub(super) status_requested_id: Cell<i64>,
         #[template_child]
         pub(super) verifier_icon: TemplateChild<ui::Sticker>,
+        #[template_child]
+        pub(super) status_icon: TemplateChild<ui::Sticker>,
+        #[template_child]
+        pub(super) premium_icon: TemplateChild<gtk::Image>,
         #[template_child]
         pub(super) title_label: TemplateChild<gtk::Label>,
         #[template_child]
@@ -92,7 +102,13 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for ChatTitle {}
+    impl WidgetImpl for ChatTitle {
+        fn map(&self) {
+            self.parent_map();
+            // Per-row work starts on map: resolve the emoji status now.
+            self.obj().load_status();
+        }
+    }
 
     impl BoxImpl for ChatTitle {}
 }
@@ -191,13 +207,90 @@ impl ChatTitle {
                 move |_, _| obj.update_verification()
             ),
         );
+        // Only users have these two; a supergroup target never notifies them.
+        for property in ["is-premium", "emoji-status-custom-emoji-id"] {
+            verify_group.connect_notify_local(
+                Some(property),
+                clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_, _| obj.update_status()
+                ),
+            );
+        }
         imp.verify_group.set(verify_group).ok();
     }
 
     fn update_all(&self) {
         self.update_title();
         self.update_verification();
+        self.update_status();
         self.update_mute();
+    }
+
+    /// The user of the chat whose Premium state the title shows.
+    fn status_user(&self) -> Option<model::User> {
+        let chat = self.chat()?;
+        if chat.is_own_chat() {
+            return None;
+        }
+        match chat.chat_type() {
+            model::ChatType::Private(user) => Some(user),
+            model::ChatType::Secret(_)
+            | model::ChatType::BasicGroup(_)
+            | model::ChatType::Supergroup(_) => None,
+        }
+    }
+
+    /// Trailing emoji status of a user, or the Premium star when the user is
+    /// a subscriber without a status.
+    fn update_status(&self) {
+        let imp = self.imp();
+        let user = self.status_user();
+        let emoji_id = user
+            .as_ref()
+            .map_or(0, |user| user.emoji_status_custom_emoji_id());
+        let premium = user.as_ref().is_some_and(|user| user.is_premium());
+
+        imp.premium_icon.set_visible(premium && emoji_id == 0);
+        imp.status_icon.set_visible(emoji_id != 0);
+        if imp.status_id.replace(emoji_id) != emoji_id {
+            imp.status_requested_id.set(0);
+        }
+        if self.is_mapped() {
+            self.load_status();
+        }
+    }
+
+    /// Resolves the emoji status into its sticker once per status. The stored
+    /// id guards against an answer that raced a retarget to another chat.
+    fn load_status(&self) {
+        let imp = self.imp();
+        let emoji_id = imp.status_id.get();
+        if emoji_id == 0 || imp.status_requested_id.replace(emoji_id) == emoji_id {
+            return;
+        }
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let session = chat.session_();
+        let client_id = session.client_().id();
+        imp.status_icon.set_longer_side_size(STATUS_SIZE);
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let sticker = model::resolve_custom_emoji_sticker(client_id, emoji_id).await;
+                if obj.imp().status_id.get() != emoji_id {
+                    return;
+                }
+                match sticker {
+                    Some(sticker) => obj.imp().status_icon.update_sticker(sticker, true, session),
+                    // Let a later map try again.
+                    None => obj.imp().status_requested_id.set(0),
+                }
+            }
+        ));
     }
 
     fn update_title(&self) {

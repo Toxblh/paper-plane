@@ -14,6 +14,8 @@
         "--share=network",
         "--share=ipc",
         "--device=dri",
+        "--system-talk-name=org.freedesktop.login1",
+        "--system-talk-name=org.freedesktop.UPower",
         "--env=G_MESSAGES_DEBUG=none",
         "--env=RUST_BACKTRACE=1"
     ],

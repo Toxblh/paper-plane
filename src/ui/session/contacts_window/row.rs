@@ -25,6 +25,8 @@ mod imp {
         pub(super) name_label: TemplateChild<gtk::Inscription>,
         #[template_child]
         pub(super) status_label: TemplateChild<gtk::Inscription>,
+        #[template_child]
+        pub(super) menu_button: TemplateChild<gtk::MenuButton>,
     }
 
     #[glib::object_subclass]
@@ -36,6 +38,19 @@ mod imp {
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
             klass.set_css_name("contactrow");
+
+            klass.install_action("contact-row.profile", None, |row, _, _| {
+                row.with_window(|window, user| window.show_profile(user));
+            });
+            klass.install_action("contact-row.share-phone", None, |row, _, _| {
+                row.with_window(|window, user| window.share_phone_number(user));
+            });
+            klass.install_action("contact-row.block", None, |row, _, _| {
+                row.with_window(|window, user| window.block_user(user));
+            });
+            klass.install_action("contact-row.delete", None, |row, _, _| {
+                row.with_window(|window, user| window.delete_contact(user));
+            });
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -83,4 +98,17 @@ glib::wrapper! {
     pub(crate) struct Row(ObjectSubclass<imp::Row>)
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl Row {
+    /// Runs `f` with the contacts window this row lives in and its user.
+    fn with_window(&self, f: impl FnOnce(&super::ContactsWindow, &model::User)) {
+        if let Some(window) = self
+            .ancestor(super::ContactsWindow::static_type())
+            .and_downcast::<super::ContactsWindow>()
+            && let Some(user) = self.user()
+        {
+            f(&window, &user);
+        }
+    }
 }

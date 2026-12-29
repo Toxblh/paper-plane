@@ -40,9 +40,113 @@ menu model {
   }
 
   section {
+    submenu {
+      label: _("Mu_te");
+
+      item {
+        label: _("For 1 Hour");
+        action: "sidebar-row.mute";
+        target: "3600";
+      }
+
+      item {
+        label: _("For 8 Hours");
+        action: "sidebar-row.mute";
+        target: "28800";
+      }
+
+      item {
+        label: _("For 2 Days");
+        action: "sidebar-row.mute";
+        target: "172800";
+      }
+
+      item {
+        label: _("Forever");
+        action: "sidebar-row.mute";
+        target: "forever";
+      }
+    }
+
+    item {
+      label: _("U_nmute");
+      action: "sidebar-row.unmute";
+      hidden-when: "action-disabled";
+    }
+  }
+
+  // Filled right before the menu pops up: "Add to Folder" and
+  // "Remove from Folder" depend on the account's folders.
+  section folder_section {}
+
+  section {
     item {
       label: _("Open in Separate _Window");
       action: "sidebar-row.open-in-window";
+    }
+
+    item {
+      label: _("View _Stories");
+      action: "sidebar-row.view-stories";
+      hidden-when: "action-disabled";
+    }
+  }
+
+  section {
+    item {
+      label: _("_Call");
+      action: "sidebar-row.call";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Video Call");
+      action: "sidebar-row.video-call";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("Start S_ecret Chat");
+      action: "sidebar-row.secret-chat";
+      hidden-when: "action-disabled";
+    }
+  }
+
+  section {
+    item {
+      label: _("_Block User");
+      action: "sidebar-row.block-user";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("Un_block User");
+      action: "sidebar-row.unblock-user";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Clear History");
+      action: "sidebar-row.clear-history";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Delete Chat");
+      action: "sidebar-row.delete-chat";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Leave Group");
+      action: "sidebar-row.leave-group";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Leave Channel");
+      action: "sidebar-row.leave-channel";
+      hidden-when: "action-disabled";
     }
   }
 }

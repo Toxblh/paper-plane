@@ -124,6 +124,7 @@ impl MentionPopup {
     fn build_row(user: &model::User) -> gtk::ListBoxRow {
         let row_content = adw::ActionRow::builder()
             .title(strings::user_display_name(user, true))
+            .use_markup(false)
             .activatable(false)
             .build();
         let avatar = ui::Avatar::new();

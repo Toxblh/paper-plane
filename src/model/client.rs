@@ -31,6 +31,36 @@ impl AuthorizationUpdateTracker {
     }
 }
 
+/// How long the network has to stay unchanged before TDLib is told.
+const NETWORK_CHANGE_SETTLE_TIME: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// The state of the connection to the Telegram servers, from
+/// `updateConnectionState`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, glib::Enum)]
+#[enum_type(name = "PaplConnectionState")]
+pub(crate) enum ConnectionState {
+    WaitingForNetwork,
+    ConnectingToProxy,
+    /// Also the state before TDLib's first `updateConnectionState`.
+    #[default]
+    Connecting,
+    Updating,
+    Ready,
+}
+
+impl From<&tdlib::enums::ConnectionState> for ConnectionState {
+    fn from(state: &tdlib::enums::ConnectionState) -> Self {
+        use tdlib::enums::ConnectionState as Td;
+        match state {
+            Td::WaitingForNetwork => Self::WaitingForNetwork,
+            Td::ConnectingToProxy => Self::ConnectingToProxy,
+            Td::Connecting => Self::Connecting,
+            Td::Updating => Self::Updating,
+            Td::Ready => Self::Ready,
+        }
+    }
+}
+
 /// A struct for storing information about a session's database.
 #[derive(Clone, Debug)]
 pub(crate) struct DatabaseInfo {
@@ -62,7 +92,17 @@ mod imp {
         pub(super) active: Cell<bool>,
         #[property(get)]
         pub(super) connection_online: Cell<bool>,
+        /// The full connection state, for the sidebar header.
+        #[property(get, builder(ConnectionState::default()))]
+        pub(super) connection_state: Cell<ConnectionState>,
         pub(super) proxies: OnceCell<model::ProxyManager>,
+        /// The handlers on the default `gio::NetworkMonitor` that keep
+        /// TDLib's network type current.
+        pub(super) network_handlers: RefCell<Vec<glib::SignalHandlerId>>,
+        /// The network type last sent with `setNetworkType`.
+        pub(super) network_type: RefCell<Option<tdlib::enums::NetworkType>>,
+        /// Collects a burst of network change signals into one request.
+        pub(super) network_change_source: RefCell<Option<glib::SourceId>>,
     }
 
     #[glib::object_subclass]
@@ -95,6 +135,17 @@ mod imp {
                 }
             ));
             obj.set_state(model::ClientStateAuth::from(obj).upcast());
+            obj.watch_network();
+        }
+
+        fn dispose(&self) {
+            let monitor = gtk::gio::NetworkMonitor::default();
+            for id in self.network_handlers.take() {
+                monitor.disconnect(id);
+            }
+            if let Some(source) = self.network_change_source.take() {
+                source.remove();
+            }
         }
     }
 }
@@ -169,12 +220,78 @@ impl Client {
             application_opts.client_id,
             application_opts.client_secret.to_string(),
             system_language_code,
-            "Desktop".into(),
-            String::new(),
+            model::system_info::device_model(),
+            model::system_info::system_version(),
             config::VERSION.into(),
             self.id(),
         )
         .await
+    }
+
+    /// Tells TDLib the network type now and whenever the system's network
+    /// changes. TDLib reconnects at once on a type change instead of waiting
+    /// for its own timeouts, and stops trying while there is no network.
+    fn watch_network(&self) {
+        let monitor = gtk::gio::NetworkMonitor::default();
+        // One change of network makes the monitor signal several times (the
+        // old route goes, the new one comes, metering follows). Every
+        // `setNetworkType` reopens all connections, so wait for the burst
+        // to end.
+        let on_change = clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move || {
+                let imp = obj.imp();
+                if let Some(source) = imp.network_change_source.take() {
+                    source.remove();
+                }
+                let source = glib::timeout_add_local_once(
+                    NETWORK_CHANGE_SETTLE_TIME,
+                    clone!(
+                        #[weak]
+                        obj,
+                        move || {
+                            obj.imp().network_change_source.take();
+                            obj.send_network_type(false);
+                        }
+                    ),
+                );
+                imp.network_change_source.replace(Some(source));
+            }
+        );
+        let ids = vec![
+            monitor.connect_network_changed({
+                let on_change = on_change.clone();
+                move |_, _| on_change()
+            }),
+            monitor.connect_network_metered_notify(move |_| on_change()),
+        ];
+        self.imp().network_handlers.replace(ids);
+        self.send_network_type(true);
+    }
+
+    /// Sends `setNetworkType` when the type differs from the last one sent.
+    /// `network-changed` also fires when the type stays the same (a new
+    /// route, another access point): the same type is then sent again on
+    /// purpose, TDLib takes it as "the network changed, reconnect".
+    fn send_network_type(&self, initial: bool) {
+        let status = model::system_info::network_status();
+        let network_type = model::system_info::network_type(status);
+        let previous = self
+            .imp()
+            .network_type
+            .replace(Some(network_type.clone()));
+        // The fallback monitor has nothing to report after the first call.
+        if !initial && !status.is_known && previous.as_ref() == Some(&network_type) {
+            return;
+        }
+        let client_id = self.id();
+        utils::spawn(async move {
+            if let Err(e) = tdlib::functions::set_network_type(Some(network_type), client_id).await
+            {
+                log::warn!("Failed to set the network type: {e:?}");
+            }
+        });
     }
 
     fn set_state(&self, state: glib::Object) {
@@ -245,6 +362,7 @@ impl Client {
                             async move {
                                 if let Err(e) = obj.send_tdlib_parameters().await {
                                     log::error!("Failed sensing tdlib parameters: {e:?}");
+                                    report_database_error(&e.message);
                                 }
                             }
                         ));
@@ -303,8 +421,12 @@ impl Client {
                 }
             }
             Update::ConnectionState(state) => {
-                let online = matches!(state.state, tdlib::enums::ConnectionState::Ready);
-                self.set_connection_online(online);
+                let connection_state = ConnectionState::from(&state.state);
+                let imp = self.imp();
+                if imp.connection_state.replace(connection_state) != connection_state {
+                    self.notify_connection_state();
+                }
+                self.set_connection_online(connection_state == ConnectionState::Ready);
             }
             _ => match self.state().and_downcast::<model::ClientStateSession>() {
                 Some(state) => self.handle_session_update(&state, update),
@@ -379,4 +501,32 @@ mod tests {
         assert!(!updates.is_current(first_ready));
         assert!(updates.is_current(second_ready));
     }
+}
+
+/// Without this the window stays empty when TDLib cannot open its database
+/// (another instance holds the lock, the disk is full, the files are broken):
+/// no authorization state follows a failed `setTdlibParameters`.
+fn report_database_error(message: &str) {
+    use adw::prelude::*;
+    use gettextrs::gettext;
+
+    let Some(window) = gtk::gio::Application::default()
+        .and_downcast::<gtk::Application>()
+        .and_then(|app| app.active_window())
+    else {
+        return;
+    };
+
+    let body = if message.contains("already in use") {
+        gettext("Another running Telegram client is using this profile. Close it and start Paper Plane again.")
+    } else {
+        message.to_owned()
+    };
+
+    let dialog = adw::AlertDialog::builder()
+        .heading(gettext("Can’t Open the Telegram Database"))
+        .body(body)
+        .build();
+    dialog.add_response("close", &gettext("_Close"));
+    dialog.present(Some(&window));
 }

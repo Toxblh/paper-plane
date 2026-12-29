@@ -126,6 +126,7 @@ impl CommandPopup {
         let row_content = adw::ActionRow::builder()
             .title(format!("/{}", command.command))
             .subtitle(&command.description)
+            .use_markup(false)
             .activatable(false)
             .build();
         let row = gtk::ListBoxRow::builder().activatable(true).build();

@@ -1,0 +1,113 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsDataStoragePage : Adw.NavigationPage {
+  title: _("Data and Storage");
+  tag: "data-storage";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup {
+        title: _("Disk and Network Usage");
+
+        Adw.ActionRow storage_row {
+          title: _("Storage Usage");
+          activatable: true;
+
+          [suffix]
+          Image {
+            icon-name: "go-next-symbolic";
+          }
+        }
+
+        Adw.ActionRow network_usage_row {
+          title: _("Network Usage");
+          activatable: true;
+
+          [suffix]
+          Image {
+            icon-name: "go-next-symbolic";
+          }
+        }
+
+        Adw.ActionRow downloads_row {
+          title: _("Downloads");
+          activatable: true;
+
+          [suffix]
+          Image {
+            icon-name: "go-next-symbolic";
+          }
+        }
+      }
+
+      Adw.PreferencesGroup {
+        title: _("Automatic Media Download");
+        description: _("A metered connection counts as mobile data; roaming is not detected and is kept for completeness.");
+
+        Adw.ComboRow network_row {
+          title: _("When Using");
+
+          model: StringList {
+            strings [
+              _("Wi-Fi or Ethernet"),
+              _("Mobile Data"),
+              _("Roaming"),
+            ]
+          };
+        }
+
+        Adw.SwitchRow enabled_row {
+          title: _("Auto-Download Media");
+        }
+      }
+
+      Adw.PreferencesGroup photos_group {
+        title: _("Photos");
+      }
+
+      Adw.PreferencesGroup videos_group {
+        title: _("Videos and GIFs");
+
+        Adw.SpinRow video_size_row {
+          title: _("Maximum Size (MB)");
+          digits: 1;
+
+          adjustment: Adjustment {
+            lower: 0.1;
+            upper: 4000;
+            step-increment: 0.5;
+            page-increment: 10;
+          };
+        }
+      }
+
+      Adw.PreferencesGroup files_group {
+        title: _("Files");
+
+        Adw.SpinRow file_size_row {
+          title: _("Maximum Size (MB)");
+          digits: 1;
+
+          adjustment: Adjustment {
+            lower: 0.1;
+            upper: 4000;
+            step-increment: 0.5;
+            page-increment: 10;
+          };
+        }
+      }
+
+      Adw.PreferencesGroup {
+        description: _("Voice messages up to 512 KB are always downloaded while auto-download is on.");
+
+        Adw.ButtonRow reset_row {
+          title: _("Reset Auto-Download Settings");
+        }
+      }
+    };
+  };
+}

@@ -4,7 +4,6 @@
 
 use gettextrs::gettext;
 use glib::clone;
-use gtk::gio;
 use gtk::glib;
 use gtk::pango;
 use gtk::prelude::*;
@@ -54,7 +53,12 @@ fn photo_block(
     spoiler_key: (i64, i64),
 ) -> gtk::Widget {
     use std::cell::Cell;
+    use std::cell::RefCell;
     use std::rc::Rc;
+
+    use utils::texture_cache;
+    use utils::texture_cache::Pool;
+    use utils::texture_cache::TextureKey;
 
     let root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -62,19 +66,25 @@ fn photo_block(
         .css_classes(["rich-photo"])
         .build();
 
-    let best = photo.sizes.iter().max_by_key(|size| size.width);
+    let best = photo
+        .sizes
+        .iter()
+        .max_by_key(|size| i64::from(size.width) * i64::from(size.height));
 
     if let Some(size) = best {
         // MediaPicture caps its own height and keeps the aspect ratio, so the
         // photo shrinks with a narrow bubble instead of forcing an allocation
         // wider than the row can give it.
         let picture = ui::MediaPicture::new();
-        picture.set_aspect_ratio(f64::from(size.width.max(1)) / f64::from(size.height.max(1)));
+        let aspect_ratio = f64::from(size.width.max(1)) / f64::from(size.height.max(1));
+        picture.set_aspect_ratio(aspect_ratio);
         picture.set_halign(gtk::Align::Fill);
 
-        let file_id = size.photo.id;
         let demand = Rc::new(Cell::new(false));
         let loaded = Rc::new(Cell::new(false));
+        // Keeps the file wanted while its download is in flight; dropped on
+        // unmap, which lets a still-queued download be cancelled.
+        let hold = Rc::new(RefCell::new(None::<utils::Defer>));
         let session = session.clone();
 
         picture.connect_map(clone!(
@@ -83,16 +93,47 @@ fn photo_block(
             #[strong]
             loaded,
             #[strong]
+            hold,
+            #[strong]
             session,
             move |picture| {
                 if loaded.get() {
                     return;
                 }
                 demand.set(true);
+
+                // The stored size and the decode follow the pixels the cell
+                // shows, not the largest size there is.
+                let (viewport_width, _) = texture_cache::viewport_size(picture);
+                let target = texture_cache::to_pixels(
+                    ui::MediaPicture::natural_size(aspect_ratio, f64::from(viewport_width)),
+                    texture_cache::pixel_scale(picture),
+                );
+                let Some(size) = utils::pick_photo_size(&photo.sizes, target) else {
+                    return;
+                };
+                let file_id = size.photo.id;
+                let key = TextureKey::new(session.client_().id(), file_id, target);
+                if let Some(texture) = texture_cache::cached(Pool::Media, &key) {
+                    loaded.set(true);
+                    picture.set_paintable(Some(&texture));
+                    return;
+                }
+                if picture.paintable().is_none()
+                    && let Some(texture) = photo
+                        .minithumbnail
+                        .as_ref()
+                        .and_then(texture_cache::minithumbnail)
+                {
+                    picture.set_paintable(Some(&texture));
+                }
+
+                hold.replace(Some(session.hold_download(file_id)));
                 let picture = picture.clone();
                 let session = session.clone();
                 let demand = demand.clone();
                 let loaded = loaded.clone();
+                let hold = hold.clone();
                 let (content_chat_id, content_message_id) = spoiler_key;
                 utils::spawn(async move {
                     // TDLib only registers the files inside a rich message (and
@@ -104,27 +145,29 @@ fn photo_block(
                         session.client_().id(),
                     )
                     .await;
-                    let Ok(file) = session.download_file(file_id).await else {
-                        log::warn!("Rich photo {file_id} download failed");
-                        return;
-                    };
-                    let path = file.local.path;
-                    let result =
-                        match gio::spawn_blocking(move || utils::decode_image_from_path(&path))
-                            .await
-                        {
-                            Ok(result) => result,
-                            Err(error) => {
-                                log::warn!("Rich photo decoder task failed: {error:?}");
-                                return;
-                            }
-                        };
+                    let result = session
+                        .download_held_file(file_id, model::ClientStateSession::PRIORITY_VISIBLE)
+                        .await;
                     // Unmapped while the bytes were in flight: the row is off
-                    // screen again, nothing to paint into.
+                    // screen again, nothing to paint into (and the request
+                    // may have been cancelled on purpose).
                     if !demand.get() {
                         return;
                     }
-                    if let Ok(texture) = result {
+                    hold.take();
+                    let path = match result {
+                        Ok(file) if file.local.is_downloading_completed => file.local.path,
+                        Ok(_) | Err(_) => {
+                            log::warn!("Rich photo {file_id} download failed");
+                            return;
+                        }
+                    };
+                    // Decoded on a worker thread, at the size of the cell.
+                    let texture = texture_cache::load(Pool::Media, key, path).await;
+                    if !demand.get() {
+                        return;
+                    }
+                    if let Some(texture) = texture {
                         loaded.set(true);
                         picture.set_paintable(Some(&texture));
                     }
@@ -134,7 +177,12 @@ fn photo_block(
         picture.connect_unmap(clone!(
             #[strong]
             demand,
-            move |_| demand.set(false)
+            #[strong]
+            hold,
+            move |_| {
+                demand.set(false);
+                hold.take();
+            }
         ));
         root.append(&picture);
     }
@@ -148,18 +196,40 @@ fn photo_block(
     root.upcast()
 }
 
-/// A tinted, rounded code block with a language tag and a copy button.
+/// A tinted, rounded code block: a header with the language name and a copy
+/// button, and the code, syntax-highlighted when the language is known.
 fn code_block(code: &str, language: &str) -> gtk::Widget {
+    use std::cell::Cell;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use utils::syntax_highlight;
+
     let root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .css_classes(["code-block"])
         .build();
 
-    let header = gtk::Box::builder().spacing(6).build();
+    let syntax = syntax_highlight::language(language);
+
+    let header = gtk::Box::builder()
+        .spacing(6)
+        .css_classes(["code-header"])
+        .build();
+    // The canonical name when known ("C++" for `cpp`), else the tag as sent;
+    // a block without a language still names itself, so the header is never
+    // an empty band with a lone button.
+    let language_name = syntax.map_or(language.trim(), |syntax| syntax.name);
     let language_label = gtk::Label::builder()
-        .label(language)
+        .label(if language_name.is_empty() {
+            gettext("Code")
+        } else {
+            language_name.to_string()
+        })
         .xalign(0.0)
         .hexpand(true)
+        .valign(gtk::Align::Center)
+        .single_line_mode(true)
         .ellipsize(pango::EllipsizeMode::End)
         .css_classes(["code-language"])
         .build();
@@ -168,7 +238,7 @@ fn code_block(code: &str, language: &str) -> gtk::Widget {
     let copy_button = gtk::Button::builder()
         .icon_name("edit-copy-symbolic")
         .tooltip_text(gettext("Copy code"))
-        .valign(gtk::Align::Start)
+        .valign(gtk::Align::Center)
         .css_classes(["flat", "code-copy"])
         .build();
     let code_owned = code.to_string();
@@ -184,12 +254,84 @@ fn code_block(code: &str, language: &str) -> gtk::Widget {
         .xalign(0.0)
         .wrap(true)
         .wrap_mode(pango::WrapMode::WordChar)
-        .selectable(true)
-        .css_classes(["code-text"])
+        // Selectable only through "Select Text" in the message menu.
+        .selectable(false)
+        .css_classes(["code-text", super::label::SELECTABLE_TEXT_CLASS])
         .build();
     root.append(&code_label);
 
+    let Some(syntax) = syntax else {
+        return root.upcast();
+    };
+    let tokens = syntax_highlight::tokenize(code, syntax);
+    if tokens.is_empty() {
+        return root.upcast();
+    }
+
+    // The colours depend on the colour scheme. Following it is per-row work:
+    // the scheme is watched only while the block is mapped, and re-read on map.
+    let tokens = Rc::new(tokens);
+    let applied_dark = Rc::new(Cell::new(None::<bool>));
+    let apply = {
+        let applied_dark = applied_dark.clone();
+        move |label: &gtk::Label| {
+            let dark = adw::StyleManager::default().is_dark();
+            if applied_dark.replace(Some(dark)) != Some(dark) {
+                label.set_attributes(Some(&highlight_attributes(&tokens, dark)));
+            }
+        }
+    };
+    let handler = Rc::new(RefCell::new(None::<glib::SignalHandlerId>));
+    code_label.connect_map(clone!(
+        #[strong]
+        handler,
+        #[strong]
+        apply,
+        move |label| {
+            apply(label);
+            let id = adw::StyleManager::default().connect_dark_notify(clone!(
+                #[weak]
+                label,
+                #[strong]
+                apply,
+                move |_| apply(&label)
+            ));
+            if let Some(old) = handler.replace(Some(id)) {
+                adw::StyleManager::default().disconnect(old);
+            }
+        }
+    ));
+    code_label.connect_unmap(move |_| {
+        if let Some(id) = handler.take() {
+            adw::StyleManager::default().disconnect(id);
+        }
+    });
+
     root.upcast()
+}
+
+/// Pango foreground attributes for highlighted `tokens` (byte ranges of the
+/// label text).
+fn highlight_attributes(tokens: &[utils::syntax_highlight::Token], dark: bool) -> pango::AttrList {
+    use utils::syntax_highlight::TokenKind;
+
+    let attributes = pango::AttrList::new();
+    for token in tokens {
+        let color = token.kind.color(dark);
+        let channel = |shift: u32| (((color >> shift) & 0xff) * 0x101) as u16;
+        let mut attribute = pango::AttrColor::new_foreground(channel(16), channel(8), channel(0));
+        attribute.set_start_index(token.range.start as u32);
+        attribute.set_end_index(token.range.end as u32);
+        attributes.insert(attribute);
+
+        if token.kind == TokenKind::Comment {
+            let mut attribute = pango::AttrInt::new_style(pango::Style::Italic);
+            attribute.set_start_index(token.range.start as u32);
+            attribute.set_end_index(token.range.end as u32);
+            attributes.insert(attribute);
+        }
+    }
+    attributes
 }
 
 /// An accent-tinted block quote with a leading bar; expandable quotes collapse to

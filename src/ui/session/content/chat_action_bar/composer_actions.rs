@@ -23,7 +23,15 @@ impl super::ChatActionBar {
                 };
             let topic = utils::ancestor::<_, ui::ChatHistory>(self).and_then(|h| h.send_topic());
             let formatted_text = self.imp().message_entry.formatted_text();
-            Self::save_draft_for(chat, reply_to_message_id, formatted_text, topic).await;
+            let reply_quote = self.imp().reply_quote.borrow().clone();
+            Self::save_draft_for(
+                chat,
+                reply_to_message_id,
+                reply_quote,
+                formatted_text,
+                topic,
+            )
+            .await;
         }
     }
 
@@ -35,6 +43,7 @@ impl super::ChatActionBar {
     pub(super) async fn save_draft_for(
         chat: model::Chat,
         reply_to_message_id: MessageId,
+        reply_quote: Option<tdlib::types::InputTextQuote>,
         formatted_text: Option<model::BoxedFormattedText>,
         topic: Option<tdlib::enums::MessageTopic>,
     ) {
@@ -52,6 +61,7 @@ impl super::ChatActionBar {
                         tdlib::enums::InputMessageReplyTo::Message(
                             tdlib::types::InputMessageReplyToMessage {
                                 message_id: reply_to_message_id,
+                                quote: reply_quote,
                                 ..Default::default()
                             },
                         )
@@ -94,8 +104,16 @@ impl super::ChatActionBar {
             _ => 0,
         };
         let formatted_text = imp.message_entry.formatted_text();
+        let reply_quote = imp.reply_quote.borrow().clone();
         utils::spawn(async move {
-            Self::save_draft_for(chat, reply_to_message_id, formatted_text, outgoing).await;
+            Self::save_draft_for(
+                chat,
+                reply_to_message_id,
+                reply_quote,
+                formatted_text,
+                outgoing,
+            )
+            .await;
         });
         match incoming {
             Some(draft) => self.load_draft_message(draft),
@@ -106,12 +124,12 @@ impl super::ChatActionBar {
     pub(super) fn load_draft_message(&self, message: model::BoxedDraftMessage) {
         let imp = self.imp();
 
-        let reply_to_message_id = match &message.0.reply_to {
-            Some(tdlib::enums::InputMessageReplyTo::Message(m)) => m.message_id,
-            _ => 0,
+        let (reply_to_message_id, reply_quote) = match &message.0.reply_to {
+            Some(tdlib::enums::InputMessageReplyTo::Message(m)) => (m.message_id, m.quote.clone()),
+            _ => (0, None),
         };
         if reply_to_message_id != 0 {
-            self.set_state(ChatActionBarState::Replying(reply_to_message_id));
+            self.reply_with_quote_silently(reply_to_message_id, reply_quote);
         } else {
             self.set_state(ChatActionBarState::Composing);
         }
@@ -163,12 +181,27 @@ impl super::ChatActionBar {
         }
     }
 
+    /// Restores a reply (and its quote) from a draft without moving focus.
+    fn reply_with_quote_silently(
+        &self,
+        id: MessageId,
+        quote: Option<tdlib::types::InputTextQuote>,
+    ) {
+        self.set_state(ChatActionBarState::Replying(id));
+        self.imp().reply_quote.replace(quote);
+        self.update_top_bar();
+    }
+
     pub(crate) fn handle_paste_action(&self) {
         if let Some(chat) = self.chat() {
             utils::spawn(clone!(
                 #[weak(rename_to = obj)]
                 self,
                 async move {
+                    // Copied files are attachments; a copied image is next.
+                    if obj.paste_files().await {
+                        return;
+                    }
                     if let Err(e) = obj.handle_image_clipboard(chat).await {
                         log::warn!("Error on pasting an image: {e:?}");
                     }
@@ -198,14 +231,15 @@ impl super::ChatActionBar {
             let parent = self.root().and_downcast().unwrap();
             let path = path.to_str().unwrap().to_string();
             let topic = utils::ancestor::<_, ui::ChatHistory>(self).and_then(|h| h.send_topic());
-            ui::SendMediaWindow::new(
+            let window = ui::SendMediaWindow::new(
                 &parent,
                 &chat,
                 vec![path],
                 self.imp().state.get().replying(),
                 topic,
-            )
-            .present();
+            );
+            window.set_reply_quote(self.imp().reply_quote.borrow().clone());
+            window.present();
         }
 
         Ok(())

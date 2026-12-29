@@ -1,4 +1,5 @@
 mod avatar;
+mod banners;
 mod chat_folder;
 mod chat_list;
 mod mini_thumbnail;
@@ -22,6 +23,8 @@ use gtk::subclass::prelude::*;
 
 pub(crate) use self::avatar::Avatar;
 pub(crate) use self::chat_folder::Bar as ChatFolderBar;
+pub(crate) use self::chat_folder::EditWindow as ChatFolderEditWindow;
+pub(crate) use self::chat_folder::NEW_FOLDER_ID as NEW_CHAT_FOLDER_ID;
 pub(crate) use self::chat_folder::Icon as ChatFolderIcon;
 pub(crate) use self::chat_folder::Row as ChatFolderRow;
 pub(crate) use self::chat_folder::Selection as ChatFolderSelection;
@@ -73,6 +76,26 @@ mod imp {
         // shield's "proxy on" styling across session switches.
         pub(super) proxy_handler:
             RefCell<Option<(glib::WeakRef<model::ProxyManager>, glib::SignalHandlerId)>>,
+        // The session whose Star balance the main menu shows, with its handler.
+        pub(super) star_handler:
+            RefCell<Option<(glib::WeakRef<model::ClientStateSession>, glib::SignalHandlerId)>>,
+        /// Holds the bar of the account's running call below the chat list.
+        /// Shown on the collapsed layout only: otherwise the chat header's
+        /// bar is on screen at the same time.
+        pub(super) call_bar: RefCell<Option<adw::Bin>>,
+        /// The session's banners above the chat list (new login, suggested
+        /// actions); see `banners.rs`.
+        pub(super) banners: RefCell<Option<gtk::Box>>,
+        /// The session's client and its connection state handler, driving
+        /// the header title.
+        pub(super) connection_handler:
+            RefCell<Option<(glib::WeakRef<model::Client>, glib::SignalHandlerId)>>,
+        #[template_child]
+        pub(super) header_title_stack: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub(super) connection_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) premium_section: TemplateChild<gtk::gio::Menu>,
         #[template_child]
         pub(super) proxy_shield_button: TemplateChild<gtk::Button>,
         #[template_child]
@@ -108,6 +131,8 @@ mod imp {
         type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
+            // The template instantiates the stories strip by type name.
+            crate::ui::session::stories::StoriesStrip::ensure_type();
             klass.bind_template();
             klass.bind_template_callbacks();
 
@@ -213,7 +238,57 @@ mod imp {
             }
             obj.update_shield_styling(false);
 
+            if let Some((weak, id)) = self.star_handler.take()
+                && let Some(session) = weak.upgrade()
+            {
+                session.disconnect(id);
+            }
+            obj.fill_premium_section(session.map_or(0, |session| session.star_balance()));
+
+            if let Some(bar) = self.call_bar.take() {
+                self.main_view.remove(&bar);
+            }
+            if let Some(banners) = self.banners.take() {
+                self.main_view.remove(&banners);
+            }
+            if let Some((weak, id)) = self.connection_handler.take()
+                && let Some(client) = weak.upgrade()
+            {
+                client.disconnect(id);
+            }
+            obj.show_connection_state(model::ConnectionState::Ready);
+
             if let Some(session) = session {
+                let banners = banners::new(session);
+                self.main_view.add_top_bar(&banners);
+                self.banners.replace(Some(banners));
+
+                let client = session.client_();
+                let id = client.connect_connection_state_notify(clone!(
+                    #[weak]
+                    obj,
+                    move |client| obj.show_connection_state(client.connection_state())
+                ));
+                obj.show_connection_state(client.connection_state());
+                self.connection_handler
+                    .replace(Some((client.downgrade(), id)));
+
+                // The bar hides itself while there is no call (see `CallBar`).
+                let bar = adw::Bin::new();
+                bar.set_child(Some(&ui::session::calls::CallBar::new(session)));
+                obj.bind_property("compact", &bar, "visible")
+                    .sync_create()
+                    .build();
+                self.main_view.add_bottom_bar(&bar);
+                self.call_bar.replace(Some(bar));
+
+                let id = session.connect_star_balance_notify(clone!(
+                    #[weak]
+                    obj,
+                    move |session| obj.fill_premium_section(session.star_balance())
+                ));
+                self.star_handler.replace(Some((session.downgrade(), id)));
+
                 let list = session.archive_chat_list();
                 let id = list.connect_items_changed(clone!(
                     #[weak]
@@ -314,6 +389,13 @@ mod imp {
 
             let obj = &*self.obj();
 
+            // Every page (chats, search, sessions, archive) gets the width of
+            // the widest one: the sidebar must not jump when a page is pushed.
+            self.navigation_view.set_hhomogeneous(true);
+
+            // Until a session says otherwise the header shows its title.
+            obj.show_connection_state(model::ConnectionState::Ready);
+
             // Place the chat-folder bar either along the top (horizontal) or as a rail
             // on the far left (vertical), following the setting live.
             let settings = utils::PaperPlaneSettings::default();
@@ -328,7 +410,23 @@ mod imp {
                     }
                 ),
             );
+            // The theme switcher at the top of the main menu: three radios driven by
+            // the `color-scheme` setting, applied as soon as it changes.
+            let theme_actions = gtk::gio::SimpleActionGroup::new();
+            theme_actions.add_action(&settings.create_action("color-scheme"));
+            obj.insert_action_group("theme", Some(&theme_actions));
+            settings.connect_changed(Some("color-scheme"), |settings, _| {
+                adw::StyleManager::default().set_color_scheme(
+                    match settings.string("color-scheme").as_str() {
+                        "light" => adw::ColorScheme::ForceLight,
+                        "dark" => adw::ColorScheme::ForceDark,
+                        _ => adw::ColorScheme::PreferLight,
+                    },
+                );
+            });
             let _ = self.settings.set(settings);
+
+            obj.fill_premium_section(obj.session().map_or(0, |session| session.star_balance()));
 
             let session_expr = Self::Type::this_expression("session");
 
@@ -387,10 +485,20 @@ mod imp {
             if let Some((watched, id)) = self.is_forum_handler.take() {
                 watched.disconnect(id);
             }
+            if let Some((weak, id)) = self.star_handler.take()
+                && let Some(session) = weak.upgrade()
+            {
+                session.disconnect(id);
+            }
             if let Some((weak, id)) = self.loading_handler.take()
                 && let Some(list) = weak.upgrade()
             {
                 list.disconnect(id);
+            }
+            if let Some((weak, id)) = self.connection_handler.take()
+                && let Some(client) = weak.upgrade()
+            {
+                client.disconnect(id);
             }
             self.dispose_template();
         }
@@ -413,7 +521,59 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
+/// The header text for a connection state; `None` while connected.
+pub(crate) fn connection_state_label(state: model::ConnectionState) -> Option<String> {
+    use gettextrs::gettext;
+
+    match state {
+        model::ConnectionState::WaitingForNetwork => Some(gettext("Waiting for network…")),
+        model::ConnectionState::ConnectingToProxy => Some(gettext("Connecting to proxy…")),
+        model::ConnectionState::Connecting => Some(gettext("Connecting…")),
+        model::ConnectionState::Updating => Some(gettext("Updating…")),
+        model::ConnectionState::Ready => None,
+    }
+}
+
 impl Sidebar {
+    /// Swaps the header title for the connection state while TDLib is not
+    /// connected, as the official apps do.
+    fn show_connection_state(&self, state: model::ConnectionState) {
+        let imp = self.imp();
+        match connection_state_label(state) {
+            Some(label) => {
+                imp.connection_label.set_label(&label);
+                imp.header_title_stack.set_visible_child_name("connection");
+            }
+            None => imp.header_title_stack.set_visible_child_name("title"),
+        }
+    }
+
+    /// Rebuilds the Premium part of the main menu; the Stars entry carries
+    /// the balance once the account owns any.
+    fn fill_premium_section(&self, star_balance: i64) {
+        use gettextrs::gettext;
+
+        let section = self.imp().premium_section.get();
+        section.remove_all();
+        section.append(
+            Some(&gettext("Telegram Pre_mium")),
+            Some("session.show-premium"),
+        );
+        let stars = if star_balance > 0 {
+            crate::i18n::gettext_f(
+                "Telegram St_ars ({count})",
+                &[("count", &star_balance.to_string())],
+            )
+        } else {
+            gettext("Telegram St_ars")
+        };
+        section.append(Some(&stars), Some("session.show-stars"));
+        section.append(
+            Some(&gettext("Telegram _Business")),
+            Some("session.business-settings"),
+        );
+    }
+
     /// Keeps the topic list in step with the selection: a forum collapses the
     /// chat list to an avatar rail and opens the topic column next to it
     /// (tdesktop) — the header and folder bar never leave; anything else

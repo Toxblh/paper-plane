@@ -276,7 +276,7 @@ impl ClientManagerView {
                 if let Some(client) = obj.active_client()
                     && let Some(window) = obj.root().and_downcast::<gtk::Window>()
                 {
-                    client.set_online(window.is_active()).await;
+                    client.set_online(ui::activity::window_online(&window)).await;
                 }
             }
         ));

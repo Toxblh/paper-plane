@@ -53,6 +53,21 @@ template $PaplProxyWindow : Adw.PreferencesDialog {
       ListBox proxy_list {
         css-classes: ["boxed-list"];
         activate-on-single-click: true;
+
+        [placeholder]
+        Label {
+          label: _("No proxies yet. Add one with the + button.");
+          wrap: true;
+          justify: center;
+          margin-top: 18;
+          margin-bottom: 18;
+          margin-start: 12;
+          margin-end: 12;
+
+          styles [
+            "dim-label",
+          ]
+        }
       }
     }
   }

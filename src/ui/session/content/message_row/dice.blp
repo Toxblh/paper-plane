@@ -1,0 +1,50 @@
+using Gtk 4.0;
+
+template $PaplMessageDice : $PaplMessageBase {
+  layout-manager: BoxLayout {};
+
+  Overlay overlay {
+    GestureClick {
+      button: 1;
+
+      released => $on_released() swapped;
+    }
+
+    Box {
+      orientation: vertical;
+      spacing: 4;
+      margin-bottom: 8;
+
+      $PaplSticker sticker {
+        visible: false;
+      }
+
+      // As large as the dice sticker it stands in for. Colour emoji fonts
+      // can draw wider than the width Pango reports for them, which used to
+      // push the glyph over the edge of the message lane.
+      Label emoji_label {
+        styles ["dice-emoji"]
+
+        visible: false;
+        width-request: 128;
+        height-request: 128;
+        xalign: 0.5;
+        yalign: 0.5;
+      }
+
+      Label info_label {
+        styles ["dice-info"]
+
+        visible: false;
+        halign: center;
+        justify: center;
+      }
+    }
+
+    [overlay]
+    $PaplMessageIndicators indicators {
+      halign: end;
+      valign: end;
+    }
+  }
+}

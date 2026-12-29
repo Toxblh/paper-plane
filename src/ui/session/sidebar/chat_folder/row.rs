@@ -314,10 +314,7 @@ impl Row {
 
         // Drive the lazily-loaded list to completion so the whole folder is marked, not
         // just the currently-visible subset.
-        chat_list.fetch();
-        while chat_list.loading() {
-            glib::timeout_future(std::time::Duration::from_millis(50)).await;
-        }
+        chat_list.load_all().await;
 
         // Snapshot the chats before awaiting: mark_as_read() yields the main loop, during
         // which the live model can reorder and shift indices, causing skips.

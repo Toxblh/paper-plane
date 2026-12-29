@@ -1,5 +1,3 @@
-use std::cell::Cell;
-
 use gtk::CompositeTemplate;
 use gtk::glib;
 use gtk::prelude::*;
@@ -26,10 +24,6 @@ mod imp {
         pub(super) count_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) icon: TemplateChild<gtk::Image>,
-        /// Set on the anchor post's bar while its thread is open: a tree query
-        /// cannot answer that at bind time (content widgets bind detached), so
-        /// the thread view suppresses the bar explicitly.
-        pub(super) suppressed: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -73,13 +67,16 @@ impl MessageCommentsBar {
         glib::Object::new()
     }
 
-    /// Permanently hides the bar on this bubble (used for the thread anchor post,
-    /// where opening the thread from inside it is pointless).
-    pub(crate) fn set_suppressed(&self, suppressed: bool) {
-        self.imp().suppressed.set(suppressed);
-        if suppressed {
-            self.set_visible(false);
-        }
+    /// Whether `message` gets a comments bar: a post in a channel that has a
+    /// discussion thread. The bubble creates the bar only for such a message
+    /// (and never for a thread's own anchor post, see
+    /// `MessageBubble::set_comments_suppressed`).
+    pub(crate) fn applies_to(message: &model::Message) -> bool {
+        let is_channel = matches!(
+            message.chat_().chat_type(),
+            model::ChatType::Supergroup(data) if data.is_channel()
+        );
+        is_channel && message.interaction_info().has_thread()
     }
 
     /// Binds the bar to a message: shown only for posts in a channel that has a
@@ -92,20 +89,11 @@ impl MessageCommentsBar {
             return;
         };
 
-        if imp.suppressed.get() {
+        if !Self::applies_to(message) {
             self.set_visible(false);
             return;
         }
-
-        let is_channel = matches!(
-            message.chat_().chat_type(),
-            model::ChatType::Supergroup(data) if data.is_channel()
-        );
         let interaction = message.interaction_info();
-        if !is_channel || !interaction.has_thread() {
-            self.set_visible(false);
-            return;
-        }
 
         let reply_count = interaction.reply_count();
         if reply_count == 0 {

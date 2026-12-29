@@ -1,31 +1,12 @@
 using Gtk 4.0;
-using Adw 1;
 
+// The reaction chips of a message and, in the bottom trailing corner, its
+// indicators (timestamp etc.). Both are placed by the widget itself (see
+// `reactions.rs`): the chips flow and wrap like text.
 template $PaplMessageReactions: Widget {
-  layout-manager: BoxLayout {
-    spacing: 6;
-  };
-
   visible: false;
 
-  FlowBox flow_box {
-    hexpand: true;
-    valign: end;
-    selection-mode: none;
-    column-spacing: 2;
-    row-spacing: 2;
-    max-children-per-line: 20;
-
-    styles [
-      "message-reactions",
-    ]
-  }
-
-  // Trailing slot for the message indicators (timestamp etc.) so, when a message has
-  // reactions, the time sits in the bottom-right corner of the reaction row.
-  Adw.Bin indicators_bin {
-    halign: end;
-    valign: end;
-    visible: false;
-  }
+  styles [
+    "message-reactions",
+  ]
 }

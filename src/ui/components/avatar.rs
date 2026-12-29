@@ -13,6 +13,9 @@ use gtk::prelude::*;
 use crate::model;
 use crate::strings;
 use crate::utils;
+use crate::utils::texture_cache;
+use crate::utils::texture_cache::Pool;
+use crate::utils::texture_cache::TextureKey;
 
 mod imp {
     use super::*;
@@ -26,6 +29,11 @@ mod imp {
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) generation: Cell<u64>,
         pub(super) demand: Cell<bool>,
+        /// Keeps the avatar file wanted while its download is in flight;
+        /// dropped on unmap, which lets a still-queued download be cancelled.
+        pub(super) hold: RefCell<Option<utils::Defer>>,
+        /// The `(file id, pixel size)` of the custom image in place.
+        pub(super) shown: Cell<Option<(i32, i32)>>,
         #[template_child]
         pub(super) avatar: TemplateChild<adw::Avatar>,
     }
@@ -102,6 +110,7 @@ mod imp {
         fn unmap(&self) {
             self.demand.set(false);
             self.generation.set(self.generation.get().wrapping_add(1));
+            self.hold.take();
             self.parent_unmap();
         }
     }
@@ -195,37 +204,104 @@ impl Avatar {
         imp.chat_signal_group.set(chat_signal_group).unwrap();
     }
 
+    /// The edge of the avatar in device pixels (0 when the size is unset).
+    fn pixel_size(&self) -> i32 {
+        let size = self.size();
+        if size <= 0 {
+            return 0;
+        }
+        (f64::from(size) * texture_cache::pixel_scale(self)).ceil() as i32
+    }
+
+    fn clear_image(&self) {
+        let imp = self.imp();
+        imp.hold.take();
+        imp.shown.set(None);
+        imp.avatar.set_custom_image(gdk::Paintable::NONE);
+    }
+
+    /// Shows the avatar picture. A texture that is already decoded — by this
+    /// row earlier, or by any other row showing the same chat or user — is put
+    /// in place at once; otherwise the initials stand in until the file is
+    /// downloaded and decoded on a worker thread, and only while mapped.
     fn load_image(
         &self,
         avatar: Option<model::Avatar>,
         session: model::ClientStateSession,
         generation: u64,
     ) {
-        if let Some(avatar) = avatar {
-            let file = avatar.0;
-            if file.local.is_downloading_completed {
-                if self.is_current(file.id, generation) {
-                    match gdk::Texture::from_filename(&file.local.path) {
-                        Ok(texture) => self.imp().avatar.set_custom_image(Some(&texture)),
-                        Err(error) => log::warn!("Failed to load an avatar: {error:?}"),
-                    }
-                }
-            } else {
-                let file_id = file.id;
+        let imp = self.imp();
+        let Some(model::Avatar(file)) = avatar else {
+            self.clear_image();
+            return;
+        };
 
-                utils::spawn(clone!(
-                    #[weak(rename_to = obj)]
-                    self,
-                    #[weak]
-                    session,
-                    async move {
-                        obj.download_avatar(file_id, generation, &session).await;
-                    }
-                ));
-            }
-        } else {
-            self.imp().avatar.set_custom_image(gdk::Paintable::NONE);
+        let pixel_size = self.pixel_size();
+        let shown = Some((file.id, pixel_size));
+        if imp.shown.get() == shown {
+            return;
         }
+
+        let key = TextureKey::new(session.client_().id(), file.id, (pixel_size, pixel_size));
+        if let Some(texture) = texture_cache::cached(Pool::Avatars, &key) {
+            imp.hold.take();
+            imp.avatar.set_custom_image(Some(&texture));
+            imp.shown.set(shown);
+            return;
+        }
+
+        // The same picture at another size (a scale change) stays until its
+        // replacement is ready; anything else gives way to the initials.
+        if imp.shown.get().map(|(file_id, _)| file_id) != Some(file.id) {
+            self.clear_image();
+        }
+        if !imp.demand.get() {
+            return;
+        }
+
+        let file_id = file.id;
+        let needs_download = !file.local.is_downloading_completed;
+        // Taken before the task starts, so an unmap that comes first drops it.
+        imp.hold
+            .replace(needs_download.then(|| session.hold_download(file_id)));
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
+                let path = if needs_download {
+                    let result = session
+                        .download_held_file(file_id, model::ClientStateSession::PRIORITY_THUMBNAIL)
+                        .await;
+                    if !obj.is_current(file_id, generation) {
+                        // Unmapped or rebound meanwhile; the request may have
+                        // been cancelled on purpose.
+                        return;
+                    }
+                    obj.imp().hold.take();
+                    match result {
+                        Ok(file) if file.local.is_downloading_completed => file.local.path,
+                        Ok(_) => return,
+                        Err(e) => {
+                            log::warn!("Failed to download an avatar: {e:?}");
+                            return;
+                        }
+                    }
+                } else {
+                    file.local.path
+                };
+
+                let texture = texture_cache::load(Pool::Avatars, key, path).await;
+                if let Some(texture) = texture
+                    && obj.is_current(file_id, generation)
+                {
+                    obj.imp().avatar.set_custom_image(Some(&texture));
+                    obj.imp().shown.set(shown);
+                }
+            }
+        ));
     }
 
     fn update_avatar(&self) {
@@ -233,30 +309,34 @@ impl Avatar {
         imp.generation.set(imp.generation.get().wrapping_add(1));
         let generation = imp.generation.get();
 
-        imp.avatar.set_custom_image(gdk::Paintable::NONE);
-        imp.avatar.set_icon_name(None);
-        imp.avatar.set_show_initials(true);
+        let Some(item) = self.item() else {
+            imp.avatar.set_icon_name(None);
+            imp.avatar.set_show_initials(true);
+            self.clear_image();
+            return;
+        };
 
-        if let Some(item) = self.item() {
-            if let Some(user) = item.downcast_ref::<model::User>() {
-                if user.user_type().0 == tdlib::enums::UserType::Deleted {
-                    imp.avatar.set_icon_name(Some("ghost-symbolic"));
-                    imp.avatar.set_show_initials(false);
-                } else {
-                    if imp.demand.get() {
-                        self.load_image(user.avatar(), user.session_(), generation);
-                    }
-                }
-            } else if let Some(chat) = item.downcast_ref::<model::Chat>() {
-                if chat.is_own_chat() {
-                    imp.avatar.set_icon_name(Some("user-bookmarks-symbolic"));
-                    imp.avatar.set_show_initials(false);
-                } else {
-                    if imp.demand.get() {
-                        self.load_image(chat.avatar(), chat.session_(), generation);
-                    }
-                }
+        let (icon, source) = if let Some(user) = item.downcast_ref::<model::User>() {
+            if user.user_type().0 == tdlib::enums::UserType::Deleted {
+                (Some("ghost-symbolic"), None)
+            } else {
+                (None, Some((user.avatar(), user.session_())))
             }
+        } else if let Some(chat) = item.downcast_ref::<model::Chat>() {
+            if chat.is_own_chat() {
+                (Some("user-bookmarks-symbolic"), None)
+            } else {
+                (None, Some((chat.avatar(), chat.session_())))
+            }
+        } else {
+            (None, None)
+        };
+
+        imp.avatar.set_icon_name(icon);
+        imp.avatar.set_show_initials(icon.is_none());
+        match source {
+            Some((avatar, session)) => self.load_image(avatar, session, generation),
+            None => self.clear_image(),
         }
     }
 
@@ -278,27 +358,6 @@ impl Avatar {
                     imp.avatar.set_text(Some(&title));
                     self.set_tooltip_text(Some(&title));
                 };
-            }
-        }
-    }
-
-    async fn download_avatar(
-        &self,
-        file_id: i32,
-        generation: u64,
-        session: &model::ClientStateSession,
-    ) {
-        match session.download_file(file_id).await {
-            Ok(file) => {
-                if self.is_current(file_id, generation) {
-                    match gdk::Texture::from_filename(file.local.path) {
-                        Ok(texture) => self.imp().avatar.set_custom_image(Some(&texture)),
-                        Err(error) => log::warn!("Failed to load an avatar: {error:?}"),
-                    }
-                }
-            }
-            Err(e) => {
-                log::warn!("Failed to download an avatar: {e:?}");
             }
         }
     }

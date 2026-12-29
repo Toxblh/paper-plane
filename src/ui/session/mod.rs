@@ -1,9 +1,23 @@
+mod adaptive;
+pub(crate) mod calls;
+pub(crate) mod business;
 mod contacts_window;
 mod content;
 mod forum;
+pub(crate) mod instant_view;
+mod keyboard_nav;
+mod link_handler;
+pub(crate) mod payments;
 mod preferences_window;
+pub(crate) mod premium;
+mod profile;
 mod row;
+mod saved_messages;
+mod server_prompts;
+pub(crate) mod secret_chat;
+pub(crate) mod settings;
 mod sidebar;
+pub(crate) mod stories;
 mod switcher;
 
 use std::cell::Cell;
@@ -56,6 +70,15 @@ pub(crate) use self::content::MessageRow;
 pub(crate) use self::content::MessageSticker;
 pub(crate) use self::content::MessageText;
 pub(crate) use self::content::MessageVenue;
+pub(crate) use self::content::MessageChecklist;
+pub(crate) use self::content::MessageContact;
+pub(crate) use self::content::MessageDice;
+pub(crate) use self::content::MessageGame;
+pub(crate) use self::content::MessageGiveaway;
+pub(crate) use self::content::MessageInvoice;
+pub(crate) use self::content::MessageLinkPreview;
+pub(crate) use self::content::MessagePaidMedia;
+pub(crate) use self::content::MessageStory;
 pub(crate) use self::content::MessageVideo;
 pub(crate) use self::content::MessageVideoNote;
 pub(crate) use self::content::MessageViewInChatBar;
@@ -107,6 +130,13 @@ mod imp {
         pub(super) sidebar_resize_handle: TemplateChild<gtk::Separator>,
         #[template_child]
         pub(super) picker_resize_handle: TemplateChild<gtk::Separator>,
+        #[template_child]
+        pub(super) collapse_breakpoint: TemplateChild<adw::Breakpoint>,
+        #[template_child]
+        pub(super) picker_breakpoint: TemplateChild<adw::Breakpoint>,
+        /// The pinned widths of the two resizable panels, in pixels.
+        pub(super) sidebar_width: Cell<i32>,
+        pub(super) picker_width: Cell<i32>,
         pub(super) content_picker_popover: RefCell<Option<gtk::Popover>>,
         pub(super) popup_content_picker: RefCell<Option<ui::ContentPicker>>,
         pub(super) content_picker_close_timeout: RefCell<Option<glib::SourceId>>,
@@ -124,6 +154,35 @@ mod imp {
             klass.install_action("session.show-preferences", None, move |widget, _, _| {
                 let preferences = ui::PreferencesWindow::new(widget);
                 preferences.present(Some(widget));
+            });
+            klass.install_action("session.new-group", None, |widget, _, _| {
+                profile::present_new_chat(widget, profile::NewChatKind::Group);
+            });
+            klass.install_action("session.new-channel", None, |widget, _, _| {
+                profile::present_new_chat(widget, profile::NewChatKind::Channel);
+            });
+            klass.install_action("session.new-secret-chat", None, |widget, _, _| {
+                profile::present_new_chat(widget, profile::NewChatKind::SecretChat);
+            });
+            // Starts a secret chat with the user given by its identifier
+            // (the chat list's context menu).
+            klass.install_action(
+                "session.new-secret-chat-with",
+                Some(glib::VariantTy::INT64),
+                |widget, _, param| {
+                    if let Some(user_id) = param.and_then(|param| param.get::<i64>()) {
+                        widget.start_secret_chat(user_id);
+                    }
+                },
+            );
+            klass.install_action("session.show-saved-messages", None, |widget, _, _| {
+                if let Some(model) = widget.model() {
+                    widget.select_chat(model.me_().id());
+                    widget.show_chat_content();
+                }
+            });
+            klass.install_action("session.edit-profile", None, |widget, _, _| {
+                profile::present_own_profile(widget);
             });
             klass.install_action("session.show-contacts", None, move |widget, _, _| {
                 let parent = widget.root().and_then(|r| r.downcast().ok());
@@ -157,6 +216,104 @@ mod imp {
             klass.install_action("session.paste", None, move |widget, _, _| {
                 widget.handle_paste_action();
             });
+            klass.install_action("session.show-saved-topics", None, |widget, _, _| {
+                widget.show_saved_messages_topics();
+            });
+
+            // Premium, Stars, gifts, business, payments and Instant View.
+            klass.install_action("session.show-premium", None, |widget, _, _| {
+                premium::show_premium(widget);
+            });
+            klass.install_action("session.show-stars", None, |widget, _, _| {
+                premium::show_stars(widget);
+            });
+            klass.install_action("session.set-emoji-status", None, |widget, _, _| {
+                premium::pick_emoji_status(widget);
+            });
+            klass.install_action("session.business-settings", None, |widget, _, _| {
+                business::show_business_settings(widget);
+            });
+            klass.install_action(
+                "session.send-gift",
+                Some(glib::VariantTy::INT64),
+                |widget, _, param| {
+                    if let Some(user_id) = param.and_then(|param| param.get::<i64>()) {
+                        premium::send_gift(widget, user_id);
+                    }
+                },
+            );
+            klass.install_action(
+                "session.show-gifts",
+                Some(glib::VariantTy::INT64),
+                |widget, _, param| {
+                    if let Some(chat_id) = param.and_then(|param| param.get::<i64>()) {
+                        premium::show_chat_gifts(widget, chat_id);
+                    }
+                },
+            );
+            klass.install_action(
+                "session.show-chat-boosts",
+                Some(glib::VariantTy::INT64),
+                |widget, _, param| {
+                    if let Some(chat_id) = param.and_then(|param| param.get::<i64>()) {
+                        premium::show_chat_boosts(widget, chat_id);
+                    }
+                },
+            );
+            klass.install_action(
+                "session.show-giveaway-info",
+                Some(glib::VariantTy::new("(xx)").unwrap()),
+                |widget, _, param| {
+                    if let Some((chat_id, message_id)) =
+                        param.and_then(|param| param.get::<(i64, i64)>())
+                    {
+                        premium::show_giveaway_info(widget, chat_id, message_id);
+                    }
+                },
+            );
+            klass.install_action(
+                "session.open-instant-view",
+                Some(glib::VariantTy::STRING),
+                |widget, _, param| {
+                    if let Some(url) = param.and_then(|param| param.get::<String>()) {
+                        instant_view::open(widget, &url);
+                    }
+                },
+            );
+            klass.install_action(
+                "session.pay-invoice-message",
+                Some(glib::VariantTy::new("(xx)").unwrap()),
+                |widget, _, param| {
+                    if let Some((chat_id, message_id)) =
+                        param.and_then(|param| param.get::<(i64, i64)>())
+                    {
+                        payments::open_invoice_message(widget, chat_id, message_id);
+                    }
+                },
+            );
+            klass.install_action(
+                "session.pay-invoice-link",
+                Some(glib::VariantTy::STRING),
+                |widget, _, param| {
+                    if let Some(name) = param.and_then(|param| param.get::<String>()) {
+                        payments::open_invoice_name(widget, name);
+                    }
+                },
+            );
+            klass.install_action(
+                "session.show-payment-receipt",
+                Some(glib::VariantTy::new("(xx)").unwrap()),
+                |widget, _, param| {
+                    if let Some((chat_id, message_id)) =
+                        param.and_then(|param| param.get::<(i64, i64)>())
+                    {
+                        payments::open_receipt(widget, chat_id, message_id);
+                    }
+                },
+            );
+            calls::install_actions(klass);
+            secret_chat::install_actions(klass);
+            stories::install_actions(klass);
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -193,6 +350,10 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             self.obj().setup_resizable_panels();
+            self.obj().setup_adaptive_layout();
+            self.obj().setup_saved_messages_action();
+            calls::setup(&self.obj());
+            server_prompts::setup(&self.obj());
         }
 
         fn dispose(&self) {
@@ -245,7 +406,9 @@ impl Session {
         let split = imp.split_view.get();
         split.set_min_sidebar_width(sidebar_width);
         split.set_max_sidebar_width(sidebar_width);
+        imp.sidebar_width.set(sidebar_width as i32);
         let split_apply = split.downgrade();
+        let obj_weak = self.downgrade();
         self.setup_panel_resize(
             imp.sidebar_resize_handle.upcast_ref(),
             true,
@@ -257,6 +420,10 @@ impl Session {
                     split.set_min_sidebar_width(width);
                     split.set_max_sidebar_width(width);
                 }
+                if let Some(obj) = obj_weak.upgrade() {
+                    obj.imp().sidebar_width.set(width as i32);
+                    obj.update_breakpoints();
+                }
             },
         );
 
@@ -267,7 +434,9 @@ impl Session {
         let picker_split = imp.content_picker_split.get();
         picker_split.set_min_sidebar_width(picker_width);
         picker_split.set_max_sidebar_width(picker_width);
+        imp.picker_width.set(picker_width as i32);
         let picker_apply = picker_split.downgrade();
+        let obj_weak = self.downgrade();
         let picker_reflow = imp.content_picker.downgrade();
         self.setup_panel_resize(
             imp.picker_resize_handle.upcast_ref(),
@@ -280,6 +449,10 @@ impl Session {
                     split.set_min_sidebar_width(width);
                     split.set_max_sidebar_width(width);
                 }
+                if let Some(obj) = obj_weak.upgrade() {
+                    obj.imp().picker_width.set(width as i32);
+                    obj.update_breakpoints();
+                }
                 // The picker's own `size_allocate` override does not reliably fire for the
                 // templated BoxLayout widget, so re-chunk the sticker/emoji grid to the new
                 // width from here — the only place the (pinned) picker width changes.
@@ -288,6 +461,98 @@ impl Session {
                 }
             },
         );
+    }
+
+    /// Points the two breakpoints at the widths the panes really need (see
+    /// [`adaptive`]): both panels are pinned to their saved pixel widths, so a
+    /// fixed threshold is wrong as soon as one of them is resized.
+    fn update_breakpoints(&self) {
+        let imp = self.imp();
+        let (sidebar, picker) = (imp.sidebar_width.get(), imp.picker_width.get());
+        let max_width = |px: i32| {
+            adw::BreakpointCondition::new_length(
+                adw::BreakpointConditionLengthType::MaxWidth,
+                px as f64,
+                adw::LengthUnit::Px,
+            )
+        };
+        imp.collapse_breakpoint
+            .set_condition(Some(&max_width(adaptive::collapse_threshold(sidebar))));
+        imp.picker_breakpoint
+            .set_condition(Some(&max_width(adaptive::picker_overlay_threshold(
+                sidebar, picker,
+            ))));
+    }
+
+    /// Keeps the phone layout in step with the split view: the `narrow` style
+    /// class on the window (finger-sized targets, see the "Mobile fixes" block
+    /// of the stylesheet), `low-gfx` with it (a phone GPU draws the bubbles
+    /// with a hairline instead of a blurred shadow), and a content picker that
+    /// takes the whole width instead of leaving a strip of the chat beside it.
+    fn setup_adaptive_layout(&self) {
+        self.update_breakpoints();
+        let imp = self.imp();
+        imp.split_view.connect_collapsed_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| obj.apply_adaptive_layout()
+        ));
+        // The window is only known once the view is in it; another account's
+        // view leaving the window takes the classes with it, so re-apply
+        // whenever this one comes on screen.
+        self.connect_map(|obj| obj.apply_adaptive_layout());
+        self.connect_unrealize(|obj| obj.set_window_touch_classes(false));
+        self.apply_adaptive_layout();
+    }
+
+    fn apply_adaptive_layout(&self) {
+        let imp = self.imp();
+        let collapsed = imp.split_view.is_collapsed();
+
+        let picker_split = imp.content_picker_split.get();
+        if collapsed {
+            // One pane: the picker is a page of its own, as wide as the window.
+            picker_split.set_min_sidebar_width(PICKER_MIN_WIDTH as f64);
+            picker_split.set_max_sidebar_width(f64::from(i16::MAX));
+            picker_split.set_sidebar_width_fraction(1.0);
+        } else {
+            let width = imp.picker_width.get() as f64;
+            picker_split.set_min_sidebar_width(width);
+            picker_split.set_max_sidebar_width(width);
+            picker_split.set_sidebar_width_fraction(0.35);
+        }
+        imp.picker_resize_handle.set_visible(!collapsed);
+        imp.content_picker.reflow_now();
+
+        let (has_touch, has_pointer) = self
+            .display()
+            .default_seat()
+            .map(|seat| {
+                let capabilities = seat.capabilities();
+                (
+                    capabilities.contains(gdk::SeatCapabilities::TOUCH),
+                    capabilities.contains(gdk::SeatCapabilities::POINTER),
+                )
+            })
+            .unwrap_or((false, true));
+        self.set_window_touch_classes(adaptive::wants_touch_density(
+            collapsed,
+            has_touch,
+            has_pointer,
+        ));
+    }
+
+    fn set_window_touch_classes(&self, touch: bool) {
+        let Some(root) = self.root() else {
+            return;
+        };
+        for class in ["narrow", "low-gfx"] {
+            if touch {
+                root.add_css_class(class);
+            } else {
+                root.remove_css_class(class);
+            }
+        }
     }
 
     /// Wires a resizable panel divider. `from_start` is true for a sidebar on the left
@@ -361,9 +626,16 @@ impl Session {
         handle.add_controller(drag);
     }
 
+    /// Opens the chat `id`: selects it in the sidebar and reveals the chat
+    /// page, which on a collapsed (phone) layout is not on screen while the
+    /// chat list is. Every programmatic open (contacts, profiles,
+    /// notifications, links, stories, search results) goes through here.
     pub(crate) fn select_chat(&self, id: ChatId) {
         match self.model().unwrap().try_chat(id) {
-            Some(chat) => self.imp().sidebar.set_selected_chat(Some(&chat)),
+            Some(chat) => {
+                self.imp().sidebar.set_selected_chat(Some(&chat));
+                self.show_chat_content();
+            }
             None => utils::spawn(clone!(
                 #[weak(rename_to = obj)]
                 self,
@@ -375,10 +647,13 @@ impl Session {
                         match tdlib::functions::create_private_chat(id, true, model.client_().id())
                             .await
                         {
-                            Ok(tdlib::enums::Chat::Chat(data)) => obj
-                                .imp()
-                                .sidebar
-                                .set_selected_chat(model.try_chat(data.id).as_ref()),
+                            Ok(tdlib::enums::Chat::Chat(data)) => {
+                                let chat = model.try_chat(data.id);
+                                obj.imp().sidebar.set_selected_chat(chat.as_ref());
+                                if chat.is_some() {
+                                    obj.show_chat_content();
+                                }
+                            }
                             Err(e) => log::warn!("Failed to create private chat: {e:?}"),
                         }
                         return;
@@ -389,6 +664,7 @@ impl Session {
                     // so materialize the chat through `getChat` instead.
                     if let Some(chat) = model.chat_or_fetch(id).await {
                         obj.imp().sidebar.set_selected_chat(Some(&chat));
+                        obj.show_chat_content();
                     }
                 }
             )),
@@ -432,6 +708,7 @@ impl Session {
             .is_some_and(|chat| chat.id() == channel)
         {
             self.imp().content.jump_to_thread(post, comment);
+            self.show_chat_content();
             return;
         }
         // Warm the anchor post in TDLib's cache while the UI switches: the
@@ -463,6 +740,7 @@ impl Session {
             if let Some(chat) = imp.content.chat() {
                 imp.content.open_topic(&chat, forum_topic_id, message_id);
             }
+            self.show_chat_content();
             return;
         }
         imp.content
@@ -527,6 +805,29 @@ impl Session {
                         match model.try_chat(chat.id) {
                             Some(chat) => obj.present_chat_info(&chat),
                             None => obj.select_chat(chat_id),
+                        }
+                    }
+                    Err(e) => utils::show_toast(&obj, e.message),
+                }
+            }
+        ));
+    }
+
+    /// Creates a secret chat with `user_id` and opens it.
+    pub(crate) fn start_secret_chat(&self, user_id: i64) {
+        let Some(model) = self.model() else {
+            return;
+        };
+        let client_id = model.client_().id();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                match tdlib::functions::create_new_secret_chat(user_id, client_id).await {
+                    Ok(tdlib::enums::Chat::Chat(chat)) => {
+                        if model.chat_or_fetch(chat.id).await.is_some() {
+                            obj.select_chat(chat.id);
+                            obj.show_chat_content();
                         }
                     }
                     Err(e) => utils::show_toast(&obj, e.message),

@@ -4,63 +4,116 @@ use std::cell::RefCell;
 use glib::clone;
 use glib::closure;
 use gtk::CompositeTemplate;
-use gtk::gdk;
-use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
-use super::super::ALBUM_CELL_SIZE;
-use super::super::ALBUM_CELL_SPACING;
-use super::super::album_placements;
+use super::super::media;
+use super::super::media::mosaic_box::MosaicBox;
 use super::base::MessageHandler;
 use crate::model;
+use crate::model::auto_download::MediaKind;
 use crate::ui;
 use crate::utils;
+use crate::utils::mosaic_layout::MosaicLayout;
+use crate::utils::mosaic_layout::MosaicPosition;
+use crate::utils::mosaic_layout::mosaic_layout;
+use crate::utils::texture_cache;
+use crate::utils::texture_cache::Pool;
+use crate::utils::texture_cache::TextureKey;
 
-/// The photo file best matching a `target_px` square cell: the smallest
-/// available size that still covers it, falling back to the largest one.
-/// Videos and animations carry a single thumbnail file instead of a size
-/// ladder and are used as-is.
+/// The box the mosaic is fitted into, in logical pixels (the iOS `maxSize`).
+/// Line-packed albums may come out a few pixels wider and up to 4/3 taller.
+const MOSAIC_MAX_SIZE: (f64, f64) = (320.0, 320.0);
+/// Gap between mosaic cells.
+const MOSAIC_SPACING: f64 = 2.0;
+/// Size of a media preview row inside a document album.
+const FILE_ROW_PREVIEW_SIZE: (i32, i32) = (282, 140);
+
+/// The pixel size of a member's media, which decides its share of the mosaic.
+fn member_media_size(content: &tdlib::enums::MessageContent) -> (f64, f64) {
+    use tdlib::enums::MessageContent::*;
+    let (width, height) = match content {
+        MessagePhoto(data) => data
+            .photo
+            .sizes
+            .last()
+            .map(|size| (size.width, size.height))
+            .unwrap_or_default(),
+        MessageVideo(data) => (data.video.width, data.video.height),
+        MessageAnimation(data) => (data.animation.width, data.animation.height),
+        MessageVideoNote(data) => (data.video_note.length, data.video_note.length),
+        _ => (0, 0),
+    };
+    if width <= 0 || height <= 0 {
+        (1.0, 1.0)
+    } else {
+        (width as f64, height as f64)
+    }
+}
+
+/// The corner badge of a video cell: its duration, or "GIF".
+fn member_badge(content: &tdlib::enums::MessageContent) -> Option<String> {
+    use tdlib::enums::MessageContent::*;
+    match content {
+        MessageVideo(data) => Some(utils::format_duration(data.video.duration)),
+        MessageVideoNote(data) => Some(utils::format_duration(data.video_note.duration)),
+        MessageAnimation(_) => Some("GIF".to_owned()),
+        _ => None,
+    }
+}
+
+/// The photo file best matching a cell of `target` device pixels: the
+/// smallest stored size that still covers it (preferring one already on
+/// disk), falling back to the largest one. Videos and animations carry a
+/// single thumbnail file instead of a size ladder and are used as-is.
 fn cell_photo_file(
     content: &tdlib::enums::MessageContent,
-    target_px: i32,
+    target: (i32, i32),
 ) -> Option<tdlib::types::File> {
     use tdlib::enums::MessageContent::*;
-    let sizes: &[tdlib::types::PhotoSize] = match content {
-        MessagePhoto(data) => &data.photo.sizes,
-        MessageVideo(data) => {
-            return data.video.thumbnail.as_ref().map(|t| t.file.clone());
+    match content {
+        MessagePhoto(data) => {
+            utils::pick_photo_size(&data.photo.sizes, target).map(|size| size.photo.clone())
         }
-        MessageAnimation(data) => {
-            return data.animation.thumbnail.as_ref().map(|t| t.file.clone());
-        }
-        _ => return None,
-    };
-
-    let mut covering: Option<(i64, tdlib::types::File)> = None;
-    let mut biggest: Option<(i64, tdlib::types::File)> = None;
-    for size in sizes {
-        let area = size.width as i64 * size.height as i64;
-        if size.width.min(size.height) >= target_px
-            && covering.as_ref().is_none_or(|(a, _)| area < *a)
-        {
-            covering = Some((area, size.photo.clone()));
-        }
-        if biggest.as_ref().is_none_or(|(a, _)| area > *a) {
-            biggest = Some((area, size.photo.clone()));
-        }
+        MessageVideo(data) => data.video.thumbnail.as_ref().map(|t| t.file.clone()),
+        MessageAnimation(data) => data.animation.thumbnail.as_ref().map(|t| t.file.clone()),
+        _ => None,
     }
-    covering.or(biggest).map(|(_, file)| file)
 }
 
 /// A rendered cell waiting for (or resuming) its crisp photo.
 #[derive(Clone, Debug)]
 struct CellEntry {
-    picture: ui::MediaPicture,
+    picture: gtk::Picture,
     file: tdlib::types::File,
-    /// Cell edge in device pixels; also the cover-crop bake size.
-    target_px: i32,
+    /// The cell in device pixels: what the texture is decoded for.
+    target: (i32, i32),
+    /// The album member the cell shows.
+    message: model::Message,
+}
+
+/// Whether the cell's file is the photo itself, which the auto-download
+/// settings may hold back. Videos and GIFs show their thumbnail in a cell:
+/// that is always fetched, as in the official clients.
+fn cell_is_gated(content: &tdlib::enums::MessageContent) -> bool {
+    matches!(content, tdlib::enums::MessageContent::MessagePhoto(_))
+}
+
+/// The path of the largest size of a photo that is already on disk, for a
+/// cell whose preferred size may not be downloaded.
+fn local_photo_file(content: &tdlib::enums::MessageContent) -> Option<tdlib::types::File> {
+    let tdlib::enums::MessageContent::MessagePhoto(data) = content else {
+        return None;
+    };
+    data.photo
+        .sizes
+        .iter()
+        .filter(|size| {
+            size.photo.local.is_downloading_completed && !size.photo.local.path.is_empty()
+        })
+        .max_by_key(|size| i64::from(size.width) * i64::from(size.height))
+        .map(|size| size.photo.clone())
 }
 
 mod imp {
@@ -81,6 +134,10 @@ mod imp {
         /// (see the virtualized-list rules in AGENTS.md).
         pub(super) demand: Cell<bool>,
         pub(super) cells: RefCell<Vec<CellEntry>>,
+        /// Keep the cells' files wanted while their downloads are in flight;
+        /// dropped on unmap and on rebuild, which lets still-queued downloads
+        /// be cancelled.
+        pub(super) holds: RefCell<Vec<utils::Defer>>,
         /// Top-level cell widgets (grid cells / document rows) paired with the
         /// member they render, so a right-click can be mapped to the specific
         /// album item under the cursor.
@@ -138,6 +195,8 @@ mod imp {
             // Abandon in-flight loads: the reply would fail the generation
             // check and touch nothing.
             self.generation.set(self.generation.get() + 1);
+            let holds = self.holds.take();
+            drop(holds);
             self.parent_unmap();
         }
     }
@@ -222,6 +281,8 @@ impl MessageAlbum {
         };
         // Invalidate every in-flight load from the previous content.
         imp.generation.set(imp.generation.get() + 1);
+        let holds = imp.holds.take();
+        drop(holds);
         imp.cells.borrow_mut().clear();
         imp.member_cells.borrow_mut().clear();
 
@@ -255,41 +316,39 @@ impl MessageAlbum {
         }
 
         if all_media {
-            self.rebuild_media_grid(&members, item.album_members().is_some());
+            self.rebuild_media_grid(&members);
         } else {
             self.rebuild_file_rows(&members);
         }
     }
 
-    /// The photo/video grid: square cover-cropped cells.
-    fn rebuild_media_grid(&self, members: &[model::Message], multi: bool) {
+    /// The photo/video mosaic: cover-cropped cells on the frames computed by
+    /// [`mosaic_layout`] (the iOS album geometry).
+    fn rebuild_media_grid(&self, members: &[model::Message]) {
         let imp = self.imp();
-        let grid = gtk::Grid::builder()
-            .row_spacing(ALBUM_CELL_SPACING)
-            .column_spacing(ALBUM_CELL_SPACING)
-            .build();
+        let sizes: Vec<(f64, f64)> = members
+            .iter()
+            .map(|member| member_media_size(&member.content().0))
+            .collect();
+        let layout: MosaicLayout = mosaic_layout(MOSAIC_MAX_SIZE, &sizes, MOSAIC_SPACING, false);
 
-        let placements = if multi {
-            album_placements(members.len())
-        } else {
-            vec![(0, 0, 2, 1)]
-        };
         let generation = imp.generation.get();
-        let scale = self.scale_factor().max(1);
-        for (member, (col, row, w, h)) in members.iter().zip(placements) {
-            let width = if w == 2 {
-                ALBUM_CELL_SIZE * 2 + ALBUM_CELL_SPACING
-            } else {
-                ALBUM_CELL_SIZE
-            };
-            let height = if h == 2 {
-                ALBUM_CELL_SIZE * 2 + ALBUM_CELL_SPACING
-            } else {
-                ALBUM_CELL_SIZE
-            };
-            let target_px = width * scale;
-            let cell = self.build_cell(member, width, height, target_px);
-            grid.attach(&cell.widget, col, row, w, h);
+        let scale = texture_cache::pixel_scale(self);
+        let mut widgets = Vec::with_capacity(members.len());
+        for (member, frame) in members.iter().zip(&layout.frames) {
+            let target = texture_cache::to_pixels((frame.width, frame.height), scale);
+            let cell = self.build_cell(member, target);
+            for (flag, class) in [
+                (MosaicPosition::TOP, "edge-top"),
+                (MosaicPosition::BOTTOM, "edge-bottom"),
+                (MosaicPosition::LEFT, "edge-left"),
+                (MosaicPosition::RIGHT, "edge-right"),
+                (MosaicPosition::INSIDE, "edge-none"),
+            ] {
+                if frame.position.contains(flag) {
+                    cell.widget.add_css_class(class);
+                }
+            }
             imp.member_cells
                 .borrow_mut()
                 .push((cell.widget.clone(), member.clone()));
@@ -299,9 +358,12 @@ impl MessageAlbum {
                     self.load_cell(&entry, generation);
                 }
             }
+            widgets.push(cell.widget);
         }
 
-        imp.album_content.append(&grid);
+        let mosaic = MosaicBox::default();
+        mosaic.set_cells(layout, widgets);
+        imp.album_content.append(&mosaic);
     }
 
     /// The document variant: one shared [`ui::DocumentRow`] per member, so
@@ -324,9 +386,13 @@ impl MessageAlbum {
             } else {
                 // A media member inside a file album still gets a tappable
                 // preview row rather than a grid cell.
-                let scale = self.scale_factor().max(1);
-                let width = ALBUM_CELL_SIZE * 2 + ALBUM_CELL_SPACING;
-                let cell = self.build_cell(member, width, ALBUM_CELL_SIZE, width * scale);
+                let (width, height) = FILE_ROW_PREVIEW_SIZE;
+                let target = texture_cache::to_pixels(
+                    (f64::from(width), f64::from(height)),
+                    texture_cache::pixel_scale(self),
+                );
+                let cell = self.build_cell(member, target);
+                cell.widget.set_size_request(width, height);
                 imp.album_content.append(&cell.widget);
                 imp.member_cells
                     .borrow_mut()
@@ -360,57 +426,61 @@ impl MessageAlbum {
         None
     }
 
-    /// One square cell: the minithumbnail as an instant placeholder, upgraded
-    /// to a downloaded crisp photo by `load_cell`; a play badge on video
-    /// cells, and a click that opens the full media.
-    fn build_cell(
-        &self,
-        message: &model::Message,
-        width: i32,
-        height: i32,
-        target_px: i32,
-    ) -> BuiltCell {
-        let picture: ui::MediaPicture = glib::Object::new();
-        picture.set_aspect_ratio(1.0);
-        picture.set_size_request(width, height);
+    /// One cell: the minithumbnail as an instant placeholder, upgraded to a
+    /// downloaded crisp photo by `load_cell`; a play badge and a duration
+    /// label on video cells, and a click that opens the full media. The
+    /// picture cover-crops into whatever frame the mosaic allocates.
+    fn build_cell(&self, message: &model::Message, target: (i32, i32)) -> BuiltCell {
+        let picture = gtk::Picture::new();
+        picture.set_content_fit(gtk::ContentFit::Cover);
+        picture.set_can_shrink(true);
         picture.set_hexpand(true);
         picture.set_vexpand(true);
 
         let content = message.content().0;
-        let placeholder = utils::content_minithumbnail(&content).and_then(|mini| {
-            gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(&mini.data))).ok()
+        let file = cell_photo_file(&content, target);
+        // A cell whose texture is still cached (the album scrolled back, or
+        // was rebuilt) is crisp from its first frame; otherwise the blurry
+        // inline placeholder stands in.
+        let cached = file.as_ref().and_then(|file| {
+            let session = message.chat_().session_();
+            let key = TextureKey::new(session.client_().id(), file.id, target);
+            texture_cache::cached(Pool::Media, &key)
+        });
+        let placeholder = cached.or_else(|| {
+            utils::content_minithumbnail(&content).and_then(texture_cache::minithumbnail)
         });
         if let Some(texture) = placeholder.as_ref() {
-            if let Some(paintable) = utils::cover_paintable(texture, target_px as f32) {
-                picture.set_paintable(Some(&paintable));
-            } else {
-                picture.set_paintable(Some(texture.upcast_ref::<gdk::Paintable>()));
-            }
+            picture.set_paintable(Some(texture));
         }
 
-        let file = cell_photo_file(&content, target_px);
-
-        let is_video = matches!(
-            content,
-            tdlib::enums::MessageContent::MessageVideo(_)
-                | tdlib::enums::MessageContent::MessageAnimation(_)
-                | tdlib::enums::MessageContent::MessageVideoNote(_)
-        );
-        let widget: gtk::Widget = if is_video {
-            let overlay = gtk::Overlay::new();
-            overlay.set_child(Some(&picture));
-            let badge = gtk::Image::from_icon_name("media-playback-start-symbolic");
-            badge.set_halign(gtk::Align::Center);
-            badge.set_valign(gtk::Align::Center);
-            badge.set_pixel_size(40);
-            badge.set_opacity(0.85);
+        let overlay = gtk::Overlay::new();
+        overlay.set_overflow(gtk::Overflow::Hidden);
+        overlay.add_css_class("album-cell");
+        overlay.set_child(Some(&picture));
+        if let Some(text) = member_badge(&content) {
+            let is_gif = matches!(content, tdlib::enums::MessageContent::MessageAnimation(_));
+            if !is_gif {
+                let play = gtk::Image::from_icon_name("media-playback-start-symbolic");
+                play.set_halign(gtk::Align::Center);
+                play.set_valign(gtk::Align::Center);
+                play.set_pixel_size(32);
+                play.add_css_class("osd");
+                play.add_css_class("album-cell-play");
+                overlay.add_overlay(&play);
+            }
+            let badge = gtk::Label::new(Some(&text));
+            badge.set_halign(gtk::Align::Start);
+            badge.set_valign(gtk::Align::Start);
+            badge.set_margin_start(4);
+            badge.set_margin_top(4);
+            badge.add_css_class("osd-indicator");
             overlay.add_overlay(&badge);
-            overlay.upcast()
-        } else {
-            picture.clone().upcast()
-        };
+        }
+        let widget: gtk::Widget = overlay.upcast();
         widget.set_cursor_from_name(Some("pointer"));
 
+        let member = message.clone();
         let message = message.clone();
         let gesture = gtk::GestureClick::new();
         gesture.set_button(1);
@@ -434,7 +504,8 @@ impl MessageAlbum {
             entry: file.map(|file| CellEntry {
                 picture,
                 file,
-                target_px,
+                target,
+                message: member,
             }),
         }
     }
@@ -448,26 +519,52 @@ impl MessageAlbum {
         if !imp.demand.get() || imp.generation.get() != generation {
             return;
         }
+        let session = cell.message.chat_().session_();
         let file = cell.file.clone();
-        if file.local.is_downloading_completed && !file.local.path.is_empty() {
-            self.decode_cell(cell, file.local.path, generation);
+        let key = TextureKey::new(session.client_().id(), file.id, cell.target);
+        if let Some(texture) = texture_cache::cached(Pool::Media, &key) {
+            cell.picture.set_paintable(Some(&texture));
             return;
         }
-        let Some(session) = imp
-            .message
-            .upgrade()
-            .and_then(|item| item.message().cloned())
-            .map(|message| message.chat_().session_())
-        else {
+        if file.local.is_downloading_completed && !file.local.path.is_empty() {
+            self.decode_cell(cell, key, file.local.path, generation);
             return;
-        };
+        }
+        // The auto-download settings decide whether a photo is fetched
+        // unasked; a held-back cell keeps its blurred placeholder (opening it
+        // in the viewer downloads it), or shows whatever size is on disk.
+        let content = cell.message.content().0;
+        if cell_is_gated(&content)
+            && !media::may_auto_download(&cell.message, MediaKind::Photo, media::file_size(&file))
+        {
+            if let Some(local) = local_photo_file(&content) {
+                let key = TextureKey::new(key.client_id, local.id, cell.target);
+                self.decode_cell(cell, key, local.local.path, generation);
+            }
+            return;
+        }
+        // Taken before the task starts, so an unmap that comes first drops it.
+        imp.holds.borrow_mut().push(session.hold_download(file.id));
         let cell = cell.clone();
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
-                match session.download_file(file.id).await {
-                    Ok(file) => obj.decode_cell(&cell, file.local.path, generation),
+                let result = session
+                    .download_held_file(file.id, super::thumb::visible_priority(&file))
+                    .await;
+                let imp = obj.imp();
+                match result {
+                    // The file is here: show it even if the row left the
+                    // screen meanwhile (`decode_cell` checks that the cell
+                    // still exists), so it is not empty when it comes back.
+                    Ok(file) if file.local.is_downloading_completed => {
+                        obj.decode_cell(&cell, key, file.local.path, generation)
+                    }
+                    Ok(_) => {}
+                    // Scrolled away or rebuilt meanwhile: the request was
+                    // cancelled on purpose.
+                    Err(_) if !imp.demand.get() || imp.generation.get() != generation => {}
                     Err(e) => {
                         log::debug!("album cell {} failed to download: {}", file.id, e.message)
                     }
@@ -476,35 +573,29 @@ impl MessageAlbum {
         ));
     }
 
-    fn decode_cell(&self, cell: &CellEntry, path: String, generation: u64) {
+    /// Decodes on a worker thread, at the size of the cell and once for
+    /// everyone asking for this file, then paints the cell if it is still the
+    /// one the request was made for.
+    fn decode_cell(&self, cell: &CellEntry, key: TextureKey, path: String, _generation: u64) {
         if path.is_empty() {
             return;
         }
         let picture = cell.picture.clone();
         let file_id = cell.file.id;
-        let target_px = cell.target_px;
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
-                let decoded =
-                    match gio::spawn_blocking(move || utils::decode_image_from_path(&path)).await {
-                        Ok(Ok(texture)) => texture,
-                        Ok(Err(e)) => {
-                            log::debug!("album cell decode failed: {e:?}");
-                            return;
-                        }
-                        Err(e) => {
-                            log::debug!("album cell decode task failed: {e:?}");
-                            return;
-                        }
-                    };
-                let imp = obj.imp();
-                if !imp.demand.get() || imp.generation.get() != generation || !obj.is_mapped() {
+                let Some(decoded) = texture_cache::load(Pool::Media, key, path).await else {
                     return;
-                }
-                // The exact picture widget must still be the one showing this
-                // file (the grid may have been rebuilt in the meantime).
+                };
+                let imp = obj.imp();
+                // The decode is done and cached: whether the row was unmapped
+                // or mapped again meanwhile (a list relayout does both within
+                // a frame) does not matter for showing it. Dropping the result
+                // here left cells empty until the next map. Only the exact
+                // picture widget must still be the one showing this file (the
+                // grid may have been rebuilt in the meantime).
                 let current = imp
                     .cells
                     .borrow()
@@ -513,11 +604,7 @@ impl MessageAlbum {
                 if !current {
                     return;
                 }
-                if let Some(paintable) =
-                    utils::cover_paintable(decoded.upcast_ref::<gdk::Texture>(), target_px as f32)
-                {
-                    picture.set_paintable(Some(&paintable));
-                }
+                picture.set_paintable(Some(&decoded));
             }
         ));
     }
@@ -530,7 +617,8 @@ struct BuiltCell {
 
 #[cfg(test)]
 mod tests {
-    use super::album_placements;
+    use super::super::super::album_placements;
+    use super::*;
 
     #[test]
     fn placements_cover_the_grid_without_overlap() {
@@ -566,5 +654,12 @@ mod tests {
     #[test]
     fn empty_album_has_no_placements() {
         assert!(album_placements(0).is_empty());
+    }
+
+    #[test]
+    fn unknown_media_size_falls_back_to_square() {
+        let content = tdlib::enums::MessageContent::MessageUnsupported;
+        assert_eq!(member_media_size(&content), (1.0, 1.0));
+        assert_eq!(member_badge(&content), None);
     }
 }

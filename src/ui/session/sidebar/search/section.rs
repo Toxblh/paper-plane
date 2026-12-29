@@ -12,6 +12,16 @@ pub(crate) enum SectionType {
     Chats,
     Global,
     Recent,
+    /// The people written to most often (`getTopChats`).
+    Frequent,
+    /// The chats opened last (`getRecentlyOpenedChats`).
+    Opened,
+    /// Messages found in the user's chats.
+    Messages,
+    /// Hashtags used before that complete the typed one.
+    Hashtags,
+    /// Public channel posts found for a hashtag or query.
+    PublicPosts,
 }
 
 mod imp {

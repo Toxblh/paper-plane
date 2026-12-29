@@ -177,6 +177,8 @@ impl ui::MessageBaseExt for MessageSticker {
         imp.sticker.set_longer_side_size(size);
         imp.sticker.set_margin_bottom(margin_bottom);
 
+        let looped =
+            looped && utils::PaperPlaneSettings::default().boolean("loop-animated-stickers");
         imp.sticker
             .update_sticker(sticker, looped, message.chat_().session_());
 

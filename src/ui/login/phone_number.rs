@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 
 use futures::future;
+use gettextrs::gettext;
 use glib::Properties;
 use glib::clone;
 use glib::subclass::InitializingObject;
@@ -247,13 +248,19 @@ impl PhoneNumber {
         if let Ok(Err(e)) =
             future::Abortable::new(self.model_().request_qr_code(), abort_registration).await
         {
-            utils::show_toast(
-                self,
+            // Telegram refuses QR login for api ids that were published
+            // (the sample one in meson_options.txt); say what to do about it.
+            let text = if e.message.contains("API_ID_PUBLISHED_FLOOD") {
+                gettext(
+                    "Telegram refuses QR login for this build's API id. Log in with the phone number, or rebuild with your own id from my.telegram.org.",
+                )
+            } else {
                 gettext_f(
                     "Failed to request QR code: {error}",
                     &[("error", &e.message)],
-                ),
-            );
+                )
+            };
+            utils::show_toast(self, text);
         }
 
         self.freeze(true, false);

@@ -1,0 +1,49 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsDownloadsPage : Adw.NavigationPage {
+  title: _("Downloads");
+  tag: "downloads";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup {
+        Adw.EntryRow search_row {
+          title: _("Search Downloads");
+        }
+      }
+
+      Adw.PreferencesGroup downloads_group {
+        // Bound in code to the session's download list.
+        ListBox downloads_list {
+          selection-mode: none;
+
+          styles [
+            "boxed-list",
+          ]
+        }
+      }
+
+      Adw.PreferencesGroup actions_group {
+        visible: false;
+
+        Adw.ButtonRow pause_all_row {
+          title: _("Pause All");
+        }
+
+        Adw.ButtonRow resume_all_row {
+          title: _("Resume All");
+        }
+
+        Adw.ButtonRow remove_all_row {
+          styles ["destructive-action"]
+
+          title: _("Remove All from the List");
+        }
+      }
+    };
+  };
+}

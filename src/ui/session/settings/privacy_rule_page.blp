@@ -1,0 +1,73 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsPrivacyRulePage : Adw.NavigationPage {
+  title: _("Privacy");
+  tag: "privacy-rule";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup base_group {
+        title: _("Who Is Allowed");
+        sensitive: false;
+
+        Adw.ActionRow everybody_row {
+          title: _("Everybody");
+          activatable-widget: everybody_check;
+
+          [prefix]
+          CheckButton everybody_check {
+            valign: center;
+          }
+        }
+
+        Adw.ActionRow contacts_row {
+          title: _("My Contacts");
+          activatable-widget: contacts_check;
+
+          [prefix]
+          CheckButton contacts_check {
+            valign: center;
+            group: everybody_check;
+          }
+        }
+
+        Adw.ActionRow nobody_row {
+          title: _("Nobody");
+          activatable-widget: nobody_check;
+
+          [prefix]
+          CheckButton nobody_check {
+            valign: center;
+            group: everybody_check;
+          }
+        }
+      }
+
+      Adw.PreferencesGroup allow_group {
+        title: _("Always Allow");
+        description: _("These users and the members of these groups are allowed whatever is chosen above.");
+        visible: false;
+
+        Adw.ButtonRow add_allow_row {
+          title: _("Add Users or Groups");
+          start-icon-name: "list-add-symbolic";
+        }
+      }
+
+      Adw.PreferencesGroup restrict_group {
+        title: _("Never Allow");
+        description: _("These users and the members of these groups are never allowed.");
+        visible: false;
+
+        Adw.ButtonRow add_restrict_row {
+          title: _("Add Users or Groups");
+          start-icon-name: "list-add-symbolic";
+        }
+      }
+    };
+  };
+}

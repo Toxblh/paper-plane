@@ -67,10 +67,17 @@ template $PaplLoginPhoneNumber {
             }
           }
 
-          LinkButton {
+          // A plain button: LinkButton without a uri logs a GLib critical
+          // on every click.
+          Button {
             margin-top: 12;
+            halign: center;
             action-name: "login.phone-number.use-qr-code";
             label: _("Quick login using QR code");
+
+            styles [
+              "pill",
+            ]
           }
 
           Spinner qr_code_spinner {

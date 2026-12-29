@@ -27,6 +27,10 @@ mod imp {
         /// previously bound message) are discarded — the bar is a shared singleton
         /// re-parented per message.
         pub(super) generation: Cell<u64>,
+        /// The context menu the bar belongs to. On narrow windows the bar is
+        /// shown in a bottom sheet, outside the menu's widget tree, so the
+        /// menu cannot be found as an ancestor.
+        pub(super) menu: glib::WeakRef<ui::MessageMenu>,
     }
 
     #[glib::object_subclass]
@@ -57,6 +61,20 @@ glib::wrapper! {
 }
 
 impl MessageMenuReactions {
+    /// Tells the bar which context menu owns it.
+    pub(crate) fn set_menu(&self, menu: &ui::MessageMenu) {
+        self.imp().menu.set(Some(menu));
+    }
+
+    /// The owning context menu: the one set with [`Self::set_menu`], else the
+    /// enclosing one.
+    fn menu(&self) -> Option<ui::MessageMenu> {
+        self.imp().menu.upgrade().or_else(|| {
+            self.ancestor(ui::MessageMenu::static_type())
+                .and_downcast::<ui::MessageMenu>()
+        })
+    }
+
     /// Populates the bar with quick reactions for `message`: the server-side
     /// favorite reaction first, then the chat's top and recent reactions, capped
     /// to [`MAX_QUICK_REACTIONS`], followed by a chevron opening the full picker.
@@ -182,11 +200,8 @@ impl MessageMenuReactions {
 
     /// Closes the enclosing context menu, if any.
     fn close_menu(&self) {
-        if let Some(menu) = self
-            .ancestor(ui::MessageMenu::static_type())
-            .and_downcast::<ui::MessageMenu>()
-        {
-            menu.popdown();
+        if let Some(menu) = self.menu() {
+            menu.dismiss();
         }
     }
 
@@ -204,9 +219,7 @@ impl MessageMenuReactions {
 
         // Detach from the menu and re-anchor the picker exactly where the menu was,
         // so it opens in place rather than jumping.
-        let menu = self
-            .ancestor(ui::MessageMenu::static_type())
-            .and_downcast::<ui::MessageMenu>();
+        let menu = self.menu();
         let placement = menu.as_ref().map(|menu| {
             (
                 menu.parent(),
@@ -222,7 +235,7 @@ impl MessageMenuReactions {
             .and_then(utils::ancestor::<ui::MessageMenu, ui::ChatHistory>);
         if let Some(menu) = &menu {
             menu.begin_picker_handoff();
-            menu.popdown();
+            menu.dismiss();
         }
         let Some((Some(anchor), pointing, halign, position)) = placement else {
             return;

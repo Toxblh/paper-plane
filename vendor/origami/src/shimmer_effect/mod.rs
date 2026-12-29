@@ -17,6 +17,8 @@ mod imp {
     pub struct ShimmerEffect {
         #[property(get, set)]
         pub(super) playing: Cell<bool>,
+        /// Whether the redraw ticker is installed, so that there is only one.
+        pub(super) ticking: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -56,17 +58,19 @@ mod imp {
             });
 
             self.obj().connect_playing_notify(|widget| {
-                if widget.playing() {
-                    widget.add_tick_callback(|widget, _clock| {
-                        widget.queue_draw();
-                        glib::ControlFlow::from(widget.playing())
-                    });
-                }
+                widget.update_ticker();
+                widget.queue_draw();
             });
         }
     }
 
     impl WidgetImpl for ShimmerEffect {
+        // The shimmer redraws only while it plays and is on screen.
+        fn map(&self) {
+            self.parent_map();
+            self.obj().update_ticker();
+        }
+
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             if !self.playing.get() {
                 self.parent_snapshot(snapshot);
@@ -129,6 +133,24 @@ glib::wrapper! {
 }
 
 impl ShimmerEffect {
+    /// Installs the single redraw ticker while playing and mapped; it removes
+    /// itself as soon as either ends (also while the window is suspended:
+    /// the frame clock is stopped then).
+    fn update_ticker(&self) {
+        if !self.playing() || !self.is_mapped() || self.imp().ticking.replace(true) {
+            return;
+        }
+        self.add_tick_callback(|widget, _clock| {
+            if widget.playing() && widget.is_mapped() {
+                widget.queue_draw();
+                glib::ControlFlow::Continue
+            } else {
+                widget.imp().ticking.set(false);
+                glib::ControlFlow::Break
+            }
+        });
+    }
+
     fn time(&self) -> i64 {
         self.frame_clock()
             .and_then(|clk| clk.current_timings())

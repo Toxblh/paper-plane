@@ -1,16 +1,29 @@
 using Gtk 4.0;
 using Adw 1;
 
-template $PaplSidebarChatFolderEditWindow: Adw.Window {
+// A dialog: a bottom sheet on a phone, floating on a wide window (as a
+// window it could not get under 373×552).
+template $PaplSidebarChatFolderEditWindow: Adw.Dialog {
   title: _("Edit Folder");
-  modal: true;
   // 400 fit the English header ("Cancel | Include Exclude | Save"); the
   // Russian tab titles ("Включить"/"Исключить") ellipsized at that
   // width; 520 gives the header switcher its natural size.
-  default-width: 520;
-  default-height: 680;
+  content-width: 520;
+  content-height: 680;
 
-  content: Adw.ToolbarView {
+  // Narrower than the header switcher needs: the tabs move to a bar at the
+  // bottom and the header shows the title. In pixels, as the tab labels do
+  // not shrink with the window.
+  Adw.Breakpoint {
+    condition ("max-width: 500px")
+
+    setters {
+      title_stack.visible-child: narrow_title;
+      switcher_bar.reveal: true;
+    }
+  }
+
+  child: Adw.ToolbarView {
     [top]
     Adw.HeaderBar {
       show-start-title-buttons: false;
@@ -23,9 +36,17 @@ template $PaplSidebarChatFolderEditWindow: Adw.Window {
         clicked => $on_cancel() swapped;
       }
 
-      title-widget: Adw.ViewSwitcher {
-        stack: view_stack;
-        policy: wide;
+      title-widget: Stack title_stack {
+        hhomogeneous: false;
+
+        Adw.ViewSwitcher {
+          stack: view_stack;
+          policy: wide;
+        }
+
+        Adw.WindowTitle narrow_title {
+          title: bind template.title;
+        }
       };
 
       [end]
@@ -36,6 +57,11 @@ template $PaplSidebarChatFolderEditWindow: Adw.Window {
 
         clicked => $on_save() swapped;
       }
+    }
+
+    [bottom]
+    Adw.ViewSwitcherBar switcher_bar {
+      stack: view_stack;
     }
 
     content: Box {
@@ -69,7 +95,13 @@ template $PaplSidebarChatFolderEditWindow: Adw.Window {
           title: _("Include");
           icon-name: "list-add-symbolic";
 
-          child: Box {
+          // The page scrolls as a whole when the sheet is short (a phone
+          // with the keyboard up); the chat list keeps a usable height.
+          child: ScrolledWindow {
+            hscrollbar-policy: never;
+
+            child: Adw.Clamp {
+              child: Box {
             orientation: vertical;
             spacing: 12;
             margin-start: 12;
@@ -110,6 +142,7 @@ template $PaplSidebarChatFolderEditWindow: Adw.Window {
             ScrolledWindow {
               vexpand: true;
               hscrollbar-policy: never;
+              min-content-height: 220;
 
               ListView list_view {
                 model: NoSelection {
@@ -121,6 +154,8 @@ template $PaplSidebarChatFolderEditWindow: Adw.Window {
                 styles ["navigation-sidebar"]
               }
             }
+              };
+            };
           };
         }
 
@@ -129,7 +164,13 @@ template $PaplSidebarChatFolderEditWindow: Adw.Window {
           title: _("Exclude");
           icon-name: "list-remove-symbolic";
 
-          child: Box {
+          // The page scrolls as a whole when the sheet is short (a phone
+          // with the keyboard up); the chat list keeps a usable height.
+          child: ScrolledWindow {
+            hscrollbar-policy: never;
+
+            child: Adw.Clamp {
+              child: Box {
             orientation: vertical;
             spacing: 12;
             margin-start: 12;
@@ -162,6 +203,7 @@ template $PaplSidebarChatFolderEditWindow: Adw.Window {
             ScrolledWindow {
               vexpand: true;
               hscrollbar-policy: never;
+              min-content-height: 220;
 
               ListView exclude_list_view {
                 model: NoSelection {
@@ -173,6 +215,8 @@ template $PaplSidebarChatFolderEditWindow: Adw.Window {
                 styles ["navigation-sidebar"]
               }
             }
+              };
+            };
           };
         }
       }

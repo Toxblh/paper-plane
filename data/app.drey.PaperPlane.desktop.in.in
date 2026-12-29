@@ -2,8 +2,9 @@
 Name=Paper Plane
 Comment=Chat over Telegram on a modern and elegant client
 Type=Application
-Exec=@bindir@/paper-plane
+Exec=@bindir@/paper-plane %u
 Terminal=false
+MimeType=x-scheme-handler/tg;
 Categories=GNOME;GTK;Chat;Network;InstantMessaging;
 Keywords=Gnome;GTK;telegram;tg;chat;im;messaging;messenger;
 # Translators: Do NOT translate or transliterate this text (this is an icon file name)!

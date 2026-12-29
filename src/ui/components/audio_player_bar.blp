@@ -1,0 +1,135 @@
+using Gtk 4.0;
+
+template $PaplAudioPlayerBar : Widget {
+  layout-manager: BinLayout {};
+  visible: false;
+
+  styles [
+    "audio-player-bar",
+  ]
+
+  Box {
+    orientation: vertical;
+
+    Box {
+      spacing: 2;
+      margin-start: 6;
+      margin-end: 6;
+      margin-top: 2;
+      margin-bottom: 2;
+
+      Button previous_button {
+        valign: center;
+        icon-name: "media-skip-backward-symbolic";
+        tooltip-text: _("Previous");
+        clicked => $on_previous_clicked() swapped;
+
+        styles [
+          "flat",
+          "circular",
+        ]
+      }
+
+      Button play_button {
+        valign: center;
+        icon-name: "media-playback-start-symbolic";
+        tooltip-text: _("Play");
+        clicked => $on_play_clicked() swapped;
+
+        styles [
+          "flat",
+          "circular",
+        ]
+      }
+
+      Button next_button {
+        valign: center;
+        icon-name: "media-skip-forward-symbolic";
+        tooltip-text: _("Next");
+        clicked => $on_next_clicked() swapped;
+
+        styles [
+          "flat",
+          "circular",
+        ]
+      }
+
+      Button title_button {
+        hexpand: true;
+        tooltip-text: _("Show in Chat");
+        clicked => $on_title_clicked() swapped;
+
+        styles [
+          "flat",
+          "audio-player-bar-title",
+        ]
+
+        child: Box {
+          spacing: 6;
+
+          Label title_label {
+            xalign: 0;
+            ellipsize: end;
+
+            styles [
+              "heading",
+            ]
+          }
+
+          Label subtitle_label {
+            xalign: 0;
+            hexpand: true;
+            ellipsize: end;
+
+            styles [
+              "dim-label",
+            ]
+          }
+        };
+      }
+
+      Label time_label {
+        valign: center;
+        margin-start: 4;
+        margin-end: 4;
+
+        styles [
+          "numeric",
+          "caption",
+          "dim-label",
+        ]
+      }
+
+      Button rate_button {
+        visible: false;
+        valign: center;
+        label: "1×";
+        tooltip-text: _("Playback Speed");
+        clicked => $on_rate_clicked() swapped;
+
+        styles [
+          "flat",
+          "audio-player-bar-rate",
+        ]
+      }
+
+      Button close_button {
+        valign: center;
+        icon-name: "window-close-symbolic";
+        tooltip-text: _("Close Player");
+        clicked => $on_close_clicked() swapped;
+
+        styles [
+          "flat",
+          "circular",
+        ]
+      }
+    }
+
+    ProgressBar progress_bar {
+      styles [
+        "osd",
+      ]
+    }
+  }
+}

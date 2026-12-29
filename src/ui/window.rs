@@ -1,5 +1,9 @@
+use std::cell::Cell;
+use std::cell::RefCell;
+
 use adw::prelude::AdwDialogExt;
 use adw::subclass::prelude::*;
+use glib::clone;
 use gtk::CompositeTemplate;
 use gtk::gdk;
 use gtk::gio;
@@ -26,6 +30,10 @@ mod imp {
         pub(super) client_manager_view: TemplateChild<ui::ClientManagerView>,
         #[template_child]
         pub(super) media_viewer: TemplateChild<ui::MediaViewer>,
+        /// Follows the activity gate for the online status.
+        pub(super) activity: RefCell<Option<ui::activity::Subscription>>,
+        /// The online status last derived for this window.
+        pub(super) online: Cell<Option<bool>>,
     }
 
     #[glib::object_subclass]
@@ -60,6 +68,22 @@ mod imp {
 
             // Load latest window state
             obj.load_window_size();
+
+            // "Online" needs more than the focus: a suspended window (covered,
+            // or behind the lock screen) is not looked at. The gate also
+            // reports a locked or idle session, which changes no property of
+            // the window.
+            obj.connect_suspended_notify(|obj| obj.sync_online());
+            let subscription = ui::activity::connect_changed(clone!(
+                #[weak]
+                obj,
+                move || obj.sync_online()
+            ));
+            self.activity.replace(Some(subscription));
+        }
+
+        fn dispose(&self) {
+            self.activity.take();
         }
     }
 
@@ -128,6 +152,8 @@ mod imp {
 
         #[template_callback]
         fn on_notify_is_active(&self) {
+            self.online
+                .set(Some(ui::activity::window_online(&*self.obj())));
             self.obj().client_manager_view().set_active_client_online();
         }
     }
@@ -182,12 +208,27 @@ impl Window {
         );
     }
 
+    /// Sends the online status again when what the activity gate knows
+    /// changed it (the session got locked or idle, or came back).
+    fn sync_online(&self) {
+        let online = ui::activity::window_online(self);
+        if self.imp().online.replace(Some(online)) != Some(online) {
+            self.client_manager_view().set_active_client_online();
+        }
+    }
+
     pub(crate) fn client_manager_view(&self) -> &ui::ClientManagerView {
         &self.imp().client_manager_view
     }
 
     pub(crate) fn open_media_viewer(&self, message: &model::Message) {
         self.imp().media_viewer.open(message);
+    }
+
+    /// Opens the media viewer on photos that belong to no message (profile
+    /// and chat photos), starting at `index`.
+    pub(crate) fn open_photo_viewer(&self, photos: Vec<tdlib::types::Photo>, index: usize) {
+        self.imp().media_viewer.open_photos(photos, index);
     }
 
     fn save_window_size(&self) -> Result<(), glib::BoolError> {

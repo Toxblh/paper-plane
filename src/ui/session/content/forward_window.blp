@@ -1,17 +1,19 @@
 using Gtk 4.0;
 using Adw 1;
 
-template $PaplForwardWindow: Adw.Window {
+// A dialog: a bottom sheet with a close button on a phone (a separate window
+// has no way out under Phosh, which draws no window buttons).
+template $PaplForwardWindow: Adw.Dialog {
   title: _("Forward To…");
-  modal: true;
-  default-width: 360;
-  default-height: 600;
+  content-width: 400;
+  content-height: 600;
 
-  content: Adw.ToolbarView {
+  child: Adw.ToolbarView {
     [top]
     Adw.HeaderBar {
       title-widget: SearchEntry search_entry {
         placeholder-text: _("Search");
+        hexpand: true;
 
         search-changed => $search_changed() swapped;
       };
@@ -24,6 +26,25 @@ template $PaplForwardWindow: Adw.Window {
         clicked => $back_to_chats() swapped;
 
         styles ["flat"]
+      }
+    }
+
+    // How the messages are forwarded (`messageCopyOptions`).
+    [bottom]
+    Box forward_options {
+      styles ["toolbar"]
+
+      orientation: vertical;
+      spacing: 2;
+
+      CheckButton hide_sender_check {
+        label: _("Hide _Sender Name");
+        use-underline: true;
+      }
+
+      CheckButton remove_caption_check {
+        label: _("Remove _Captions");
+        use-underline: true;
       }
     }
 

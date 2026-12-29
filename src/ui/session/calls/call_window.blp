@@ -1,0 +1,164 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplCallWindow : Adw.Window {
+  title: _("Call");
+  default-width: 360;
+  default-height: 560;
+  width-request: 300;
+  height-request: 420;
+
+  styles [
+    "call-window",
+  ]
+
+  content: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {
+      show-title: false;
+    }
+
+    content: Adw.ToastOverlay toast_overlay {
+      Box {
+        orientation: vertical;
+        spacing: 12;
+        margin-start: 24;
+        margin-end: 24;
+        margin-bottom: 24;
+
+        $PaplAvatar avatar {
+          size: 128;
+          halign: center;
+          margin-top: 12;
+        }
+
+        Label name_label {
+          wrap: true;
+          wrap-mode: word_char;
+          justify: center;
+
+          styles [
+            "title-1",
+          ]
+        }
+
+        Label state_label {
+          wrap: true;
+          justify: center;
+
+          styles [
+            "call-state",
+          ]
+        }
+
+        Label emojis_label {
+          visible: false;
+          halign: center;
+
+          styles [
+            "call-emojis",
+          ]
+        }
+
+        Label notice_label {
+          visible: false;
+          wrap: true;
+          justify: center;
+
+          styles [
+            "call-notice",
+          ]
+        }
+
+        Box {
+          vexpand: true;
+        }
+
+        Box controls {
+          halign: center;
+          spacing: 18;
+
+          ToggleButton mute_button {
+            icon-name: "microphone-sensitivity-muted-symbolic";
+            tooltip-text: _("Mute");
+
+            styles [
+              "circular",
+              "call-button",
+            ]
+          }
+
+          MenuButton speaker_button {
+            icon-name: "audio-speakers-symbolic";
+            tooltip-text: _("Output Device");
+
+            styles [
+              "circular",
+              "call-button",
+            ]
+          }
+
+          ToggleButton video_button {
+            icon-name: "camera-video-symbolic";
+            tooltip-text: _("Camera");
+
+            styles [
+              "circular",
+              "call-button",
+            ]
+          }
+
+          Button hang_up_button {
+            icon-name: "call-stop-symbolic";
+            tooltip-text: _("Hang Up");
+
+            styles [
+              "circular",
+              "call-button",
+              "destructive-action",
+            ]
+          }
+        }
+
+        Box incoming_controls {
+          visible: false;
+          halign: center;
+          spacing: 36;
+
+          Button decline_button {
+            icon-name: "call-stop-symbolic";
+            tooltip-text: _("Decline");
+
+            styles [
+              "circular",
+              "call-button",
+              "destructive-action",
+            ]
+          }
+
+          Button accept_audio_button {
+            visible: false;
+            icon-name: "audio-input-microphone-symbolic";
+            tooltip-text: _("Accept Without Video");
+
+            styles [
+              "circular",
+              "call-button",
+            ]
+          }
+
+          Button accept_button {
+            icon-name: "call-start-symbolic";
+            tooltip-text: _("Accept");
+
+            styles [
+              "circular",
+              "call-button",
+              "suggested-action",
+            ]
+          }
+        }
+      }
+    };
+  };
+}

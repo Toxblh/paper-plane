@@ -1,0 +1,33 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsFoldersPage : Adw.NavigationPage {
+  title: _("Chat Folders");
+  tag: "folders";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup {
+        description: _("Create folders for different groups of chats and quickly switch between them.");
+
+        Adw.ButtonRow create_row {
+          title: _("Create New Folder");
+          start-icon-name: "list-add-symbolic";
+        }
+      }
+
+      Adw.PreferencesGroup folders_group {
+        title: _("My Folders");
+        visible: false;
+      }
+
+      Adw.PreferencesGroup recommended_group {
+        title: _("Recommended Folders");
+        visible: false;
+      }
+    };
+  };
+}

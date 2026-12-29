@@ -1,6 +1,8 @@
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::cell::RefCell;
 
+use gettextrs::gettext;
 use glib::clone;
 use gtk::CompositeTemplate;
 use gtk::gdk;
@@ -11,8 +13,48 @@ use gtk::subclass::prelude::*;
 
 use super::base::MessageHandler;
 use crate::model;
+use crate::model::auto_download::MediaKind;
+use crate::ui::session::content::media;
 use crate::ui;
+use crate::ui::playback::GatedMedia;
+use crate::ui::playback::Priority;
 use crate::utils;
+use crate::utils::playlist::format_clock;
+
+/// TDLib download priority (1–32) of a video the user asked to play in the feed.
+const INLINE_DOWNLOAD_PRIORITY: i32 = 8;
+
+/// What the inline player of a video bubble is doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum InlineState {
+    /// The still thumbnail with a play button.
+    #[default]
+    Idle,
+    /// The file is downloading; the button cancels.
+    Downloading,
+    /// The video plays muted in place; a click opens the viewer.
+    Playing,
+}
+
+/// The thumbnail badge of a video: its duration and, when known, its size.
+fn video_badge(duration: i32, size: i64) -> String {
+    let duration = format_clock(f64::from(duration));
+    if size > 0 {
+        format!("{duration} · {}", glib::format_size(size as u64))
+    } else {
+        duration
+    }
+}
+
+/// Download progress as a fraction, when the total size is known.
+fn download_fraction(file: &tdlib::types::File) -> Option<f64> {
+    let total = if file.size > 0 {
+        file.size
+    } else {
+        file.expected_size
+    };
+    (total > 0).then(|| (file.local.downloaded_size as f64 / total as f64).clamp(0.0, 1.0))
+}
 
 mod imp {
     use super::*;
@@ -26,7 +68,16 @@ mod imp {
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) generation: Cell<u64>,
         pub(super) demand: Cell<bool>,
-        pub(super) media: RefCell<Option<gtk::MediaFile>>,
+        /// The inline player: a GIF that plays by itself, or a video the
+        /// user started. It decides when a pipeline exists (see
+        /// `ui::playback`).
+        pub(super) gated: OnceCell<GatedMedia>,
+        pub(super) inline_state: Cell<InlineState>,
+        /// The message whose GIF the user asked for by clicking it, which
+        /// overrides the auto-download settings.
+        pub(super) requested_message: Cell<Option<i64>>,
+        /// The badge text of the idle thumbnail (duration and size).
+        pub(super) badge: RefCell<String>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
@@ -34,7 +85,9 @@ mod imp {
         #[template_child]
         pub(super) indicator: TemplateChild<gtk::Label>,
         #[template_child]
-        pub(super) play_button: TemplateChild<gtk::Image>,
+        pub(super) play_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) progress_bar: TemplateChild<gtk::ProgressBar>,
     }
 
     #[glib::object_subclass]
@@ -68,10 +121,41 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
 
+            let gated = GatedMedia::new(
+                &*self.picture,
+                clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |paintable| obj.picture.set_paintable(Some(paintable))
+                ),
+            );
+            gated.set_configure(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |media| obj.obj().follow_inline_video(media)
+            ));
+            // A video the user started that stayed out of sight (or behind
+            // a locked screen) for longer than the grace goes back to its
+            // thumbnail; a GIF keeps its last frame and starts over later.
+            gated.set_on_released(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move || {
+                    if obj.inline_state.get() == InlineState::Playing
+                        && let Some(message) = obj.message.upgrade()
+                    {
+                        obj.obj()
+                            .update_content(message.content().0, &message.chat_().session_());
+                    }
+                }
+            ));
+            let _ = self.gated.set(gated);
+
             // A single primary click opens the video or GIF in the fullscreen viewer. Full
-            // videos are still only downloaded there, on demand, to avoid eagerly fetching
-            // every video in view (see issue #410). The `n_press` guard leaves double-click
-            // free for the row's reply gesture, matching the photo widget.
+            // videos are only downloaded on demand — there, or by the play button for
+            // muted inline playback — to avoid eagerly fetching every video in view
+            // (see issue #410). The `n_press` guard leaves double-click free for the
+            // row's reply gesture, matching the photo widget.
             let gesture = gtk::GestureClick::new();
             gesture.set_button(1);
             gesture.connect_released(clone!(
@@ -86,15 +170,43 @@ mod imp {
                     };
                     if let Some(window) = utils::ancestor::<_, ui::Window>(&*obj.obj()) {
                         gesture.set_state(gtk::EventSequenceState::Claimed);
+                        // A GIF the auto-download settings held back is
+                        // fetched now that the user asked for it.
+                        if matches!(
+                            message.content().0,
+                            tdlib::enums::MessageContent::MessageAnimation(_)
+                        ) && !obj.gated().has_source()
+                            && obj.requested_message.replace(Some(message.id()))
+                                != Some(message.id())
+                        {
+                            obj.obj()
+                                .update_content(message.content().0, &message.chat_().session_());
+                        }
+                        // The viewer takes over with sound: stop the muted
+                        // inline playback and go back to the thumbnail.
+                        if obj.inline_state.get() == InlineState::Playing {
+                            obj.obj()
+                                .update_content(message.content().0, &message.chat_().session_());
+                        }
                         window.open_media_viewer(&message);
                     }
                 }
             ));
             self.picture.add_controller(gesture);
+
+            self.play_button.connect_clicked(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_| obj.obj().on_play_clicked()
+            ));
         }
     }
 
     impl MessageVideo {
+        pub(super) fn gated(&self) -> &GatedMedia {
+            self.gated.get().expect("the player is set in constructed()")
+        }
+
         fn set_message(&self, message: Option<model::Message>) {
             ui::MessageBaseExt::set_message(&*self.obj(), message.as_ref().unwrap());
         }
@@ -104,6 +216,12 @@ mod imp {
         fn map(&self) {
             self.parent_map();
             self.demand.set(true);
+            // Back within the grace: the paused pipeline takes up where it
+            // was instead of being built again.
+            if self.gated().media().is_some() {
+                self.gated().attach();
+                return;
+            }
             if let Some(message) = self.message.upgrade() {
                 self.obj()
                     .update_content(message.content().0, &message.chat_().session_());
@@ -113,9 +231,8 @@ mod imp {
         fn unmap(&self) {
             self.demand.set(false);
             self.generation.set(self.generation.get().wrapping_add(1));
-            if let Some(media) = self.media.borrow().as_ref() {
-                media.pause();
-            }
+            // Pauses now and releases the pipeline after a short grace.
+            self.gated().detach();
             self.parent_unmap();
         }
     }
@@ -168,14 +285,14 @@ impl MessageVideo {
         let imp = self.imp();
         imp.generation.set(imp.generation.get().wrapping_add(1));
         let generation = imp.generation.get();
-        if let Some(media) = imp.media.take() {
-            utils::retire_media(&media);
-        }
+        imp.gated().clear();
 
         match content {
             tdlib::enums::MessageContent::MessageAnimation(data) => {
                 imp.indicator.set_label("GIF");
                 imp.play_button.set_visible(false);
+                imp.progress_bar.set_visible(false);
+                imp.inline_state.set(InlineState::Idle);
                 imp.message_bubble
                     .set_label(utils::parse_formatted_text(data.caption));
                 imp.picture
@@ -185,14 +302,39 @@ impl MessageVideo {
                     return;
                 }
 
+                // The still: what a GIF shows until it gets its turn to
+                // play, and while it has none (see `ui::playback`).
+                imp.picture
+                    .set_paintable(minithumbnail_texture(data.animation.minithumbnail).as_ref());
+                if let Some(thumbnail) = data.animation.thumbnail.filter(|thumbnail| {
+                    matches!(
+                        thumbnail.format,
+                        tdlib::enums::ThumbnailFormat::Jpeg
+                            | tdlib::enums::ThumbnailFormat::Png
+                            | tdlib::enums::ThumbnailFormat::Webp
+                    )
+                }) {
+                    self.load_thumbnail(thumbnail.file, generation, session);
+                }
+
                 // GIFs are small; keep auto-playing them inline (muted, looping).
                 let file = data.animation.animation;
-                if file.local.is_downloading_completed {
+                if file.local.is_downloading_completed && !file.local.path.is_empty() {
                     self.load_animation(&file.local.path, file.id, generation);
                 } else {
-                    imp.picture.set_paintable(
-                        minithumbnail_texture(data.animation.minithumbnail).as_ref(),
-                    );
+
+                    // The auto-download settings decide, unless the user
+                    // asked for this GIF by clicking it.
+                    let message = imp.message.upgrade();
+                    let requested = message
+                        .as_ref()
+                        .is_some_and(|m| imp.requested_message.get() == Some(m.id()));
+                    let allowed = message.as_ref().is_none_or(|m| {
+                        media::may_auto_download(m, MediaKind::Video, media::file_size(&file))
+                    });
+                    if !requested && !allowed {
+                        return;
+                    }
 
                     let file_id = file.id;
                     utils::spawn(clone!(
@@ -202,9 +344,10 @@ impl MessageVideo {
                         session,
                         async move {
                             match session.download_file(file_id).await {
-                                Ok(file) => {
+                                Ok(file) if file.local.is_downloading_completed => {
                                     obj.load_animation(&file.local.path, file_id, generation)
                                 }
+                                Ok(_) => log::debug!("GIF {file_id} download did not complete"),
                                 Err(e) => log::warn!("Failed to download a GIF: {e:?}"),
                             }
                         }
@@ -212,8 +355,13 @@ impl MessageVideo {
                 }
             }
             tdlib::enums::MessageContent::MessageVideo(data) => {
-                imp.play_button.set_visible(true);
-                self.update_remaining_time(data.video.duration as i64);
+                let size = if data.video.video.size > 0 {
+                    data.video.video.size
+                } else {
+                    data.video.video.expected_size
+                };
+                imp.badge.replace(video_badge(data.video.duration, size));
+                self.set_inline_state(InlineState::Idle);
                 imp.message_bubble
                     .set_label(utils::parse_formatted_text(data.caption));
                 imp.picture
@@ -223,8 +371,9 @@ impl MessageVideo {
                     return;
                 }
 
-                // Videos are never played inline — a click opens the fullscreen viewer.
-                // Show the blurred minithumbnail instantly, then the crisp thumbnail.
+                // Videos play inline only on request (the play button); a click on
+                // the picture opens the fullscreen viewer. Show the blurred
+                // minithumbnail instantly, then the crisp thumbnail.
                 imp.picture
                     .set_paintable(minithumbnail_texture(data.video.minithumbnail).as_ref());
                 if let Some(thumbnail) = data.video.thumbnail {
@@ -238,18 +387,19 @@ impl MessageVideo {
     }
 
     fn load_animation(&self, path: &str, file_id: i32, generation: u64) {
-        let imp = self.imp();
+        // A download that stopped early reports no path; a stream of ""
+        // would show a blank picture.
+        if path.is_empty() {
+            return;
+        }
         if !self.is_current(file_id, generation) {
             return;
         }
 
-        let media = gtk::MediaFile::for_filename(path);
-        media.set_muted(true);
-        media.set_loop(true);
-        media.play();
-
-        imp.picture.set_paintable(Some(&media));
-        imp.media.replace(Some(media));
+        // Muted and looping, when it is this GIF's turn.
+        let gated = self.imp().gated();
+        gated.set_source(path, true, Priority::Autoplay);
+        gated.attach();
     }
 
     /// Downloads (if needed) and decodes a video's static thumbnail, replacing the
@@ -290,7 +440,13 @@ impl MessageVideo {
             async move {
                 match gio::spawn_blocking(move || utils::decode_image_from_path(&path)).await {
                     Ok(Ok(texture)) => {
-                        if obj.is_generation_current(generation) {
+                        // A video that plays already is not covered again.
+                        let playing = obj
+                            .imp()
+                            .gated()
+                            .media()
+                            .is_some_and(|media| media.is_prepared());
+                        if obj.is_generation_current(generation) && !playing {
                             obj.imp().picture.set_paintable(Some(&texture));
                         }
                     }
@@ -324,18 +480,167 @@ impl MessageVideo {
             })
     }
 
-    fn update_remaining_time(&self, time: i64) {
+    /// Switches the overlay controls to `state`.
+    fn set_inline_state(&self, state: InlineState) {
         let imp = self.imp();
-        let seconds = time % 60;
-        let minutes = (time % (60 * 60)) / 60;
-        let hours = time / (60 * 60);
-
-        if hours > 0 {
-            imp.indicator
-                .set_label(&format!("{hours}:{minutes:02}:{seconds:02}"));
-        } else {
-            imp.indicator.set_label(&format!("{minutes}:{seconds:02}"));
+        imp.inline_state.set(state);
+        match state {
+            InlineState::Idle => {
+                imp.indicator.set_label(&imp.badge.borrow());
+                imp.play_button
+                    .set_icon_name("media-playback-start-symbolic");
+                imp.play_button.set_tooltip_text(Some(&gettext("Play")));
+                imp.play_button.set_visible(true);
+                imp.progress_bar.set_visible(false);
+            }
+            InlineState::Downloading => {
+                imp.play_button.set_icon_name("process-stop-symbolic");
+                imp.play_button
+                    .set_tooltip_text(Some(&gettext("Cancel Download")));
+                imp.play_button.set_visible(true);
+                imp.progress_bar.set_fraction(0.0);
+                imp.progress_bar.set_visible(true);
+            }
+            InlineState::Playing => {
+                imp.play_button.set_visible(false);
+                imp.progress_bar.set_fraction(0.0);
+                imp.progress_bar.set_visible(true);
+            }
         }
+    }
+
+    /// The play button: starts muted inline playback (downloading the file
+    /// first, with progress), or cancels a running download.
+    fn on_play_clicked(&self) {
+        let imp = self.imp();
+        if !imp.demand.get() || !self.is_mapped() {
+            return;
+        }
+        let Some(message) = imp.message.upgrade() else {
+            return;
+        };
+        let tdlib::enums::MessageContent::MessageVideo(data) = message.content().0 else {
+            return;
+        };
+        let file = data.video.video;
+        let session = message.chat_().session_();
+
+        match imp.inline_state.get() {
+            InlineState::Downloading => {
+                // The download callback sees the stop and returns to idle.
+                session.cancel_download_file(file.id);
+                return;
+            }
+            InlineState::Playing => return,
+            InlineState::Idle => {}
+        }
+
+        let generation = imp.generation.get();
+        if file.local.is_downloading_completed && !file.local.path.is_empty() {
+            self.play_inline(&file.local.path, file.id, generation);
+            return;
+        }
+
+        self.set_inline_state(InlineState::Downloading);
+        self.show_download_progress(&file);
+        // Non-blocking download of the whole file (offset 0); every
+        // `updateFile` lands in the closure until the download stops.
+        session.download_file_with_priority_updates(
+            file.id,
+            INLINE_DOWNLOAD_PRIORITY,
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |file| {
+                    if !obj.is_current(file.id, generation)
+                        || obj.imp().inline_state.get() != InlineState::Downloading
+                    {
+                        return;
+                    }
+                    if file.local.is_downloading_completed {
+                        obj.play_inline(&file.local.path, file.id, generation);
+                    } else if file.local.is_downloading_active {
+                        obj.show_download_progress(&file);
+                    } else {
+                        obj.set_inline_state(InlineState::Idle);
+                    }
+                }
+            ),
+        );
+    }
+
+    fn show_download_progress(&self, file: &tdlib::types::File) {
+        let imp = self.imp();
+        match download_fraction(file) {
+            Some(fraction) => {
+                imp.progress_bar.set_fraction(fraction);
+                imp.indicator.set_label(&format!(
+                    "{}% · {}",
+                    (fraction * 100.0).round() as i32,
+                    imp.badge.borrow()
+                ));
+            }
+            None => imp.progress_bar.pulse(),
+        }
+    }
+
+    /// Plays the downloaded video muted inside the bubble, with a position
+    /// bar and the remaining time in the badge; at the end the thumbnail
+    /// comes back.
+    fn play_inline(&self, path: &str, file_id: i32, generation: u64) {
+        // A download that stopped early reports no path; a stream of ""
+        // would show a blank picture.
+        if path.is_empty() {
+            return;
+        }
+        let imp = self.imp();
+        if !self.is_current(file_id, generation) {
+            return;
+        }
+
+        self.set_inline_state(InlineState::Playing);
+        let gated = imp.gated();
+        gated.set_source(path, false, Priority::Requested);
+        gated.attach();
+    }
+
+    /// Connects the position bar and the end of playback to a pipeline built
+    /// for a video the user started. GIFs loop and show neither.
+    fn follow_inline_video(&self, media: &gtk::MediaFile) {
+        if self.imp().inline_state.get() != InlineState::Playing {
+            return;
+        }
+        media.connect_timestamp_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |media| {
+                let imp = obj.imp();
+                if imp.gated().media().as_ref() != Some(media) {
+                    return;
+                }
+                let duration = media.duration();
+                if duration > 0 {
+                    let position = media.timestamp().clamp(0, duration);
+                    imp.progress_bar
+                        .set_fraction(position as f64 / duration as f64);
+                    imp.indicator
+                        .set_label(&format_clock((duration - position) as f64 / 1_000_000.0));
+                }
+            }
+        ));
+        media.connect_ended_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |media| {
+                let imp = obj.imp();
+                if !media.is_ended() || imp.gated().media().as_ref() != Some(media) {
+                    return;
+                }
+                if let Some(message) = imp.message.upgrade() {
+                    obj.update_content(message.content().0, &message.chat_().session_());
+                }
+            }
+        ));
     }
 }
 
@@ -345,4 +650,31 @@ fn minithumbnail_texture(
     minithumbnail.and_then(|m| {
         gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(&m.data))).ok()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn badge_shows_duration_and_size() {
+        assert_eq!(video_badge(75, 0), "1:15");
+        assert_eq!(video_badge(3725, 0), "1:02:05");
+        let badge = video_badge(75, 5_000_000);
+        assert!(badge.starts_with("1:15 · "), "{badge}");
+        assert!(badge.contains("MB"), "{badge}");
+    }
+
+    #[test]
+    fn download_fraction_needs_a_total() {
+        let mut file = tdlib::types::File::default();
+        assert_eq!(download_fraction(&file), None);
+        file.expected_size = 200;
+        file.local.downloaded_size = 50;
+        assert_eq!(download_fraction(&file), Some(0.25));
+        file.size = 100;
+        assert_eq!(download_fraction(&file), Some(0.5));
+        file.local.downloaded_size = 500;
+        assert_eq!(download_fraction(&file), Some(1.0));
+    }
 }

@@ -3,25 +3,39 @@ mod audio;
 mod base;
 mod blocks;
 mod bubble;
+mod checklist;
 mod comments;
+mod contact;
+mod dice;
 mod document;
+mod game;
+mod giveaway;
 mod indicators;
+mod invoice;
 mod label;
+mod link_preview;
 mod location;
 mod media_picture;
+mod paid_media;
 mod photo;
 mod poll;
 mod reactions;
 mod reply;
 mod sticker;
+mod story;
 mod text;
+mod thumb;
+mod transcription;
 mod venue;
 mod video;
 mod video_note;
 mod view_in_chat;
 mod voice_note;
 
+use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use adw::prelude::*;
@@ -40,14 +54,22 @@ pub(crate) use self::base::MessageBase;
 pub(crate) use self::base::MessageBaseExt;
 pub(crate) use self::base::MessageBaseImpl;
 pub(crate) use self::bubble::MessageBubble;
+pub(crate) use self::checklist::MessageChecklist;
 pub(crate) use self::comments::MessageCommentsBar;
+pub(crate) use self::contact::MessageContact;
+pub(crate) use self::dice::MessageDice;
 pub(crate) use self::document::DocumentRow;
 pub(crate) use self::document::MessageDocument;
 pub(crate) use self::document::StatusIndicator as MessageDocumentStatusIndicator;
+pub(crate) use self::game::MessageGame;
+pub(crate) use self::giveaway::MessageGiveaway;
 pub(crate) use self::indicators::MessageIndicators;
+pub(crate) use self::invoice::MessageInvoice;
 pub(crate) use self::label::MessageLabel;
+pub(crate) use self::link_preview::LinkPreview as MessageLinkPreview;
 pub(crate) use self::location::MessageLocation;
 pub(crate) use self::media_picture::MediaPicture;
+pub(crate) use self::paid_media::MessagePaidMedia;
 pub(crate) use self::photo::MessagePhoto;
 pub(crate) use self::poll::MessagePoll;
 pub(crate) use self::reactions::MessageReactions;
@@ -56,6 +78,7 @@ pub(crate) use self::reactions::reaction_icon_widget;
 pub(crate) use self::reactions::toggle_reaction;
 pub(crate) use self::reply::MessageReply;
 pub(crate) use self::sticker::MessageSticker;
+pub(crate) use self::story::MessageStory;
 pub(crate) use self::text::MessageText;
 pub(crate) use self::venue::MessageVenue;
 pub(crate) use self::video::MessageVideo;
@@ -67,9 +90,136 @@ use crate::model;
 use crate::strings;
 use crate::ui;
 use crate::utils;
+use crate::utils::swipe_reply;
+
+/// How long the row takes to slide back after a reply swipe, in milliseconds.
+const SWIPE_RETURN_DURATION: u32 = 180;
+
+/// Where a touch is in the swipe-to-reply gesture.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum SwipeState {
+    /// No touch, or one that has not moved far enough to classify.
+    #[default]
+    Undecided,
+    /// The row follows the finger; `start_dx` is the drag offset at which
+    /// the swipe was recognised.
+    Tracking { start_dx: f64 },
+    /// This touch is a scroll or something else.
+    Rejected,
+}
+
+/// How many detached content widgets of one type wait for reuse.
+const CONTENT_POOL_PER_TYPE: usize = 4;
+/// How long an unused content widget may wait before the pool is emptied.
+const CONTENT_POOL_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+
+thread_local! {
+    /// Content widgets (`MessageText`, `MessagePhoto`, …) taken off a row that
+    /// was rebound to another kind of message. A recycled row asks here before
+    /// it builds a new one: scrolling a mixed chat then swaps whole subtrees
+    /// instead of destroying and rebuilding ~20 widgets per content change.
+    /// Emptied once nothing was added for [`CONTENT_POOL_TTL`], so an idle
+    /// application holds no detached widgets (nor the messages they show).
+    static CONTENT_POOL: RefCell<HashMap<glib::Type, Vec<gtk::Widget>>> = RefCell::default();
+    static CONTENT_POOL_TIMER: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
+    /// The row kinds already reported by `PAPER_PLANE_ROW_STATS`.
+    static ROW_STATS_SEEN: RefCell<HashSet<String>> = RefCell::default();
+}
+
+/// Offers a content widget that left its row for reuse.
+fn pool_content(content: gtk::Widget) {
+    let stored = CONTENT_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        let spare = pool.entry(content.type_()).or_default();
+        if spare.len() < CONTENT_POOL_PER_TYPE {
+            spare.push(content);
+            true
+        } else {
+            false
+        }
+    });
+    if !stored {
+        return;
+    }
+    CONTENT_POOL_TIMER.with(|timer| {
+        if let Some(timer) = timer.take() {
+            timer.remove();
+        }
+        let source = glib::timeout_add_local_once(CONTENT_POOL_TTL, || {
+            CONTENT_POOL_TIMER.with(|timer| timer.take());
+            CONTENT_POOL.with(|pool| pool.borrow_mut().clear());
+        });
+        timer.replace(Some(source));
+    });
+}
+
+/// A waiting content widget of type `B`, if any.
+fn pooled_content<B: IsA<gtk::Widget>>() -> Option<B> {
+    CONTENT_POOL.with(|pool| {
+        pool.borrow_mut()
+            .get_mut(&B::static_type())
+            .and_then(|spare| spare.pop())
+            .and_downcast::<B>()
+    })
+}
+
+/// Whether `PAPER_PLANE_ROW_STATS=1` asks for the widget / controller counts
+/// of message rows (see `Row::log_row_stats` and docs/PERF-AUDIT.md, item 17).
+/// Whether the sequence a gesture is handling comes from a touch screen.
+fn is_touch_gesture(gesture: &impl IsA<gtk::Gesture>) -> bool {
+    gesture
+        .as_ref()
+        .current_event_device()
+        .or_else(|| gesture.as_ref().device())
+        .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen)
+}
+
+fn row_stats_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var_os("PAPER_PLANE_ROW_STATS").is_some_and(|value| value != "0" && !value.is_empty())
+    })
+}
+
+/// The name a row kind is reported under: the content widget's type and the
+/// optional parts the message has, e.g. `PaplMessageText+reply+reactions`.
+fn row_stats_key(content_type: &str, parts: &[(&str, bool)]) -> String {
+    let mut key = content_type.to_owned();
+    for (name, present) in parts {
+        if *present {
+            key.push('+');
+            key.push_str(name);
+        }
+    }
+    key
+}
+
+/// Counts of one row's widget tree, the row itself included.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct TreeStats {
+    widgets: usize,
+    /// Widgets that are themselves visible (hidden optional parts are not).
+    visible: usize,
+    /// Event controllers, GTK's own included (a selectable label has four).
+    controllers: usize,
+}
+
+fn tree_stats(widget: &gtk::Widget, stats: &mut TreeStats) {
+    stats.widgets += 1;
+    if widget.get_visible() {
+        stats.visible += 1;
+    }
+    stats.controllers += widget.observe_controllers().n_items() as usize;
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        tree_stats(&widget, stats);
+        child = widget.next_sibling();
+    }
+}
 
 const AVATAR_SIZE: i32 = 32;
-const SPACING: i32 = 6;
+/// Gap between the avatar column and the card.
+const SPACING: i32 = 8;
 
 mod imp {
     use super::*;
@@ -94,13 +244,36 @@ mod imp {
         pub(super) hover_reply_button: RefCell<Option<gtk::Button>>,
         pub(super) hover_reaction_button: RefCell<Option<gtk::Button>>,
         /// The trailing selection checkbox, shown (empty or checked) for every message
-        /// while in multi-select mode.
+        /// while in multi-select mode; created when that mode is first entered.
         pub(super) selection_check: RefCell<Option<gtk::CheckButton>>,
+        /// Whether the chat is in multi-select mode (as last told to this row).
+        pub(super) in_selection_mode: Cell<bool>,
+        /// Whether the last message menu of this row was opened by touch
+        /// (press-and-hold): "Select Text" then starts with everything selected.
+        pub(super) menu_from_touch: Cell<bool>,
+        /// While the text of this message is selectable ("Select Text"): the
+        /// window and the click gesture on it that ends it on a press elsewhere.
+        pub(super) text_selection: RefCell<Option<(gtk::Widget, gtk::GestureClick)>>,
+        /// Whether what only a pointer can use — the hover-actions island and the
+        /// drag source — was built: on the first hover, never on a touch screen.
+        pub(super) pointer_extras: Cell<bool>,
+        /// The reaction chip the current click went down on.
+        pub(super) pressed_chip: RefCell<Option<reactions::ReactionChip>>,
+        /// Whether the row shows a thread's anchor post, whose comments bar is
+        /// pinned off; applied to whatever content widget the row gets.
+        pub(super) comments_suppressed: Cell<bool>,
         /// The specific album member the currently-open context menu was invoked on,
         /// if any. Set by [`MessageBase`](super::MessageBase) before the menu rebinds and
         /// cleared for non-album rows, so the per-item delete only appears when a real
         /// cell was clicked.
         pub(super) menu_member: RefCell<Option<model::Message>>,
+        /// Touch swipe-left-to-reply: the reply icon revealed at the trailing
+        /// edge, the current slide of the row (zero or negative, applied in
+        /// `snapshot`), the gesture state and the slide-back animation.
+        pub(super) swipe_icon: RefCell<Option<gtk::Image>>,
+        pub(super) swipe_offset: Cell<f64>,
+        pub(super) swipe_state: Cell<SwipeState>,
+        pub(super) swipe_animation: RefCell<Option<adw::TimedAnimation>>,
     }
 
     #[glib::object_subclass]
@@ -111,7 +284,6 @@ mod imp {
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
-            klass.bind_template_instance_callbacks();
 
             klass.install_action("message-row.reply", None, move |widget, _, _| {
                 widget.reply()
@@ -121,6 +293,9 @@ mod imp {
             });
             klass.install_action("message-row.select", None, move |widget, _, _| {
                 widget.begin_selection()
+            });
+            klass.install_action("message-row.select-text", None, move |widget, _, _| {
+                widget.select_text()
             });
             klass.install_action("message-row.copy", None, move |widget, _, _| {
                 widget.copy_text()
@@ -149,6 +324,9 @@ mod imp {
             klass.install_action("message-row.delete", None, move |widget, _, _| {
                 widget.show_delete_dialog(false)
             });
+            klass.install_action("message-row.resend", None, move |widget, _, _| {
+                widget.resend_message()
+            });
             klass.install_action(
                 "message-row.delete-album-member",
                 None,
@@ -166,8 +344,7 @@ mod imp {
             self.parent_constructed();
 
             self.obj().ensure_container();
-            self.obj().setup_hover_actions();
-            self.obj().setup_selection_gestures();
+            self.obj().setup_gestures();
         }
 
         fn properties() -> &'static [glib::ParamSpec] {
@@ -205,10 +382,55 @@ mod imp {
             if let Some(overlay) = self.overlay.borrow().as_ref() {
                 overlay.unparent();
             }
+            if let Some(icon) = self.swipe_icon.take() {
+                icon.unparent();
+            }
         }
     }
 
-    impl WidgetImpl for Row {}
+    impl WidgetImpl for Row {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let offset = self.swipe_offset.get();
+            if offset == 0.0 {
+                self.parent_snapshot(snapshot);
+                return;
+            }
+
+            // A reply swipe in progress: the message slides with the finger
+            // and the reply icon stays at the edge it uncovers.
+            let obj = self.obj();
+            if let Some(overlay) = self.overlay.borrow().as_ref() {
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(offset as f32, 0.0));
+                obj.snapshot_child(overlay, snapshot);
+                snapshot.restore();
+            }
+            if let Some(icon) = self.swipe_icon.borrow().as_ref() {
+                obj.snapshot_child(icon, snapshot);
+            }
+        }
+
+        fn unmap(&self) {
+            // A recycled row must not come back half-slid, or with text that
+            // still takes touch drags for a selection.
+            self.obj().reset_swipe();
+            self.obj().end_text_selection();
+            self.parent_unmap();
+        }
+
+        fn state_flags_changed(&self, old_flags: &gtk::StateFlags) {
+            self.parent_state_flags_changed(old_flags);
+            // GTK marks every widget under the pointer (and its ancestors) as
+            // hovered: following the flag costs no event controller.
+            let hovered = self
+                .obj()
+                .state_flags()
+                .contains(gtk::StateFlags::PRELIGHT);
+            if hovered != old_flags.contains(gtk::StateFlags::PRELIGHT) {
+                self.obj().set_hovered(hovered);
+            }
+        }
+    }
 }
 
 glib::wrapper! {
@@ -217,7 +439,6 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
-#[gtk::template_callbacks]
 impl Row {
     pub(crate) fn new(message: &glib::Object) -> Self {
         // The row's single managed child is a full-width `Overlay` (built in
@@ -230,9 +451,222 @@ impl Row {
             .build()
     }
 
-    #[template_callback]
-    fn on_released(&self, n_press: i32, _x: f64, _y: f64) {
-        if n_press == 2 && self.can_reply_to_message() {
+    /// The row's four event controllers. Everything a message reacts to goes
+    /// through them — its sub-widgets (reply and forward headers, topic badge,
+    /// avatar, reaction chips, the content's menu) carry none of their own:
+    ///
+    /// 1. a click in the capture phase: multi-select toggling (primary button)
+    ///    and the message menu (secondary button), both before any child;
+    /// 2. a primary click in the bubble phase: whatever no child claimed —
+    ///    clicks on the headers, the avatar and the chips, and the double click;
+    /// 3. a touch long press: the message menu;
+    /// 4. a touch drag in the capture phase: swipe to reply.
+    ///
+    /// Hovering is read from the widget's state flags (`state_flags_changed`),
+    /// and the drag source is added on the first hover (`ensure_pointer_extras`).
+    fn setup_gestures(&self) {
+        let capture_click = gtk::GestureClick::new();
+        capture_click.set_button(0);
+        capture_click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        capture_click.connect_pressed(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |gesture, _, x, y| {
+                if gesture.current_button() == gdk::BUTTON_SECONDARY {
+                    obj.on_secondary_pressed(gesture, x, y);
+                }
+            }
+        ));
+        capture_click.connect_released(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |gesture, _, x, y| {
+                if gesture.current_button() == gdk::BUTTON_PRIMARY {
+                    obj.on_selection_click(gesture, x, y);
+                }
+            }
+        ));
+        self.add_controller(capture_click);
+
+        let click = gtk::GestureClick::new();
+        click.set_button(gdk::BUTTON_PRIMARY);
+        click.connect_pressed(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, _, x, y| obj.on_pressed(x, y)
+        ));
+        click.connect_released(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |gesture, n_press, x, y| obj.on_released(gesture, n_press, x, y)
+        ));
+        click.connect_cancel(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, _| {
+                obj.release_pressed_chip();
+            }
+        ));
+        click.connect_stopped(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                obj.release_pressed_chip();
+            }
+        ));
+        self.add_controller(click);
+
+        let long_press = gtk::GestureLongPress::new();
+        long_press.set_touch_only(true);
+        long_press.connect_pressed(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |gesture, x, y| obj.on_long_pressed(gesture, x, y)
+        ));
+        self.add_controller(long_press);
+
+        self.setup_swipe_to_reply();
+    }
+
+    /// The content widget and `(x, y)` (row coordinates) in its coordinates, if
+    /// the point is on the content: the blank space beside the card and the
+    /// avatar open no menu.
+    fn content_at(&self, x: f64, y: f64) -> Option<(MessageBase, f64, f64)> {
+        let content = self
+            .imp()
+            .content
+            .borrow()
+            .clone()
+            .and_downcast::<MessageBase>()?;
+        let point = self.compute_point(&content, &graphene::Point::new(x as f32, y as f32))?;
+        let (x, y) = (point.x() as f64, point.y() as f64);
+        content.contains(x, y).then_some((content, x, y))
+    }
+
+    /// The reaction chip under `(x, y)` (row coordinates).
+    fn chip_at(&self, x: f64, y: f64) -> Option<reactions::ReactionChip> {
+        self.pick(x, y, gtk::PickFlags::DEFAULT)
+            .and_then(|target| MessageReactions::chip_for(&target))
+    }
+
+    /// A secondary press: who left the reaction when it lands on a chip, the
+    /// message menu (or the selection menu) anywhere else on the content.
+    fn on_secondary_pressed(&self, gesture: &gtk::GestureClick, x: f64, y: f64) {
+        let Some((content, content_x, content_y)) = self.content_at(x, y) else {
+            return;
+        };
+        let selecting = self.imp().in_selection_mode.get();
+        if !selecting && let Some(chip) = self.chip_at(x, y) {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            chip.show_reactors();
+            return;
+        }
+        self.imp().menu_from_touch.set(false);
+        if content.secondary_press(content_x, content_y) {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+        }
+    }
+
+    /// On touch, press-and-hold opens the message menu (which offers "Select"
+    /// to start multi-selection), or the reactors of the chip it was held on.
+    fn on_long_pressed(&self, gesture: &gtk::GestureLongPress, x: f64, y: f64) {
+        let Some((content, content_x, content_y)) = self.content_at(x, y) else {
+            return;
+        };
+        if let Some(chip) = self.chip_at(x, y) {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            chip.show_reactors();
+            return;
+        }
+        self.imp().menu_from_touch.set(true);
+        content.show_message_menu(content_x as i32, content_y as i32);
+    }
+
+    /// The primary button went down: a reaction chip under it looks pressed
+    /// until the click ends.
+    fn on_pressed(&self, x: f64, y: f64) {
+        self.release_pressed_chip();
+        if let Some(chip) = self.chip_at(x, y) {
+            chip.set_pressed(true);
+            self.imp().pressed_chip.replace(Some(chip));
+        }
+    }
+
+    fn release_pressed_chip(&self) -> Option<reactions::ReactionChip> {
+        let chip = self.imp().pressed_chip.take()?;
+        chip.set_pressed(false);
+        Some(chip)
+    }
+
+    /// Delivers a primary click to the part of the message under it that
+    /// reacts to clicks but has no gesture of its own. Returns whether there
+    /// was one (the click is then used up).
+    fn route_click(
+        &self,
+        x: f64,
+        y: f64,
+        pressed_chip: Option<&reactions::ReactionChip>,
+    ) -> bool {
+        let Some(target) = self.pick(x, y, gtk::PickFlags::DEFAULT) else {
+            return false;
+        };
+
+        // A reaction chip toggles its reaction, like the button it replaced:
+        // only when the click also began on it.
+        if let Some(chip) = MessageReactions::chip_for(&target) {
+            if pressed_chip == Some(&chip) {
+                chip.activate_reaction();
+            }
+            return true;
+        }
+
+        // Clicking the avatar reveals the sender's profile in a popover.
+        let avatar = self.imp().avatar.borrow().clone();
+        if let Some(avatar) = avatar
+            && (target == *avatar.upcast_ref::<gtk::Widget>() || target.is_ancestor(&avatar))
+        {
+            show_avatar_profile(&avatar);
+            return true;
+        }
+
+        // The card's clickable headers: reply, "Forwarded from", topic badge.
+        let Some(bubble) = utils::ancestor::<_, ui::MessageBubble>(&target) else {
+            return false;
+        };
+        let mut part = Some(target);
+        while let Some(widget) = part {
+            if widget == *bubble.upcast_ref::<gtk::Widget>() {
+                break;
+            }
+            if bubble.activate_part(&widget) {
+                return true;
+            }
+            part = widget.parent();
+        }
+        false
+    }
+
+    // Double click toggles the default reaction (and only replies where no
+    // reaction can be set); replying is the hover button, the menu, or on
+    // touch a swipe to the left (`setup_swipe_to_reply`).
+    fn on_released(&self, gesture: &gtk::GestureClick, n_press: i32, x: f64, y: f64) {
+        let pressed_chip = self.release_pressed_chip();
+        if self.route_click(x, y, pressed_chip.as_ref()) {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            return;
+        }
+        if n_press != 2 {
+            return;
+        }
+        // Double click sends (or takes back) the default reaction, as the
+        // official clients do; without one, or where the chat does not allow
+        // it, it replies as before.
+        if let Some(message) = self.primary_message()
+            && reactions::react_with_default(&message)
+        {
+            return;
+        }
+        if self.can_reply_to_message() {
             self.reply();
         }
     }
@@ -262,6 +696,263 @@ impl Row {
         overlay.set_parent(self);
         imp.overlay.replace(Some(overlay));
         imp.row_box.replace(Some(row_box));
+    }
+
+    /// Wires the touch swipe-left-to-reply gesture (thresholds as in the
+    /// Android client, see [`utils::swipe_reply`]): the row follows the finger
+    /// up to 80 px, a reply icon appears at the trailing edge, and releasing
+    /// past 50 px replies. Touch only: a mouse drag keeps selecting messages
+    /// and dragging media.
+    fn setup_swipe_to_reply(&self) {
+        let drag = gtk::GestureDrag::new();
+        drag.set_touch_only(true);
+        // Capture phase: the swipe is recognised before the bubble's own
+        // gestures (text selection, media clicks) and takes the touch from
+        // them once it is claimed. Until then nothing is claimed, so vertical
+        // scrolling and taps work as before.
+        drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+        drag.connect_drag_begin(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, _, _| obj.imp().swipe_state.set(SwipeState::Undecided)
+        ));
+        drag.connect_drag_update(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |gesture, dx, dy| obj.on_swipe_update(gesture, dx, dy)
+        ));
+        drag.connect_drag_end(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, _, _| obj.on_swipe_end(true)
+        ));
+        drag.connect_cancel(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, _| obj.on_swipe_end(false)
+        ));
+        self.add_controller(drag);
+    }
+
+    /// The reply icon a swipe uncovers at the trailing edge, built for the
+    /// first swipe of this row.
+    fn ensure_swipe_icon(&self) {
+        let imp = self.imp();
+        if imp.swipe_icon.borrow().is_some() {
+            return;
+        }
+        let icon = gtk::Image::builder()
+            .icon_name("mail-reply-sender-symbolic")
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Center)
+            .can_target(false)
+            // Always laid out and only faded in, so a swipe never resizes the row.
+            .opacity(0.0)
+            .css_classes(["swipe-reply-icon"])
+            .build();
+        // After the overlay, so that stays the row's first child.
+        icon.set_parent(self);
+        imp.swipe_icon.replace(Some(icon));
+    }
+
+    fn on_swipe_update(&self, gesture: &gtk::GestureDrag, dx: f64, dy: f64) {
+        let imp = self.imp();
+        match imp.swipe_state.get() {
+            SwipeState::Rejected => {}
+            SwipeState::Undecided => match swipe_reply::decide(dx, dy) {
+                swipe_reply::Decision::Undecided => {}
+                swipe_reply::Decision::NotSwipe => imp.swipe_state.set(SwipeState::Rejected),
+                swipe_reply::Decision::Swipe => {
+                    let in_selection = utils::ancestor::<_, ui::ChatHistory>(self)
+                        .is_some_and(|history| history.is_selection_mode());
+                    if in_selection || !self.can_reply_to_message() {
+                        imp.swipe_state.set(SwipeState::Rejected);
+                        return;
+                    }
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    self.ensure_swipe_icon();
+                    if let Some(animation) = imp.swipe_animation.take() {
+                        animation.pause();
+                    }
+                    // The slide is measured from here, as in the reference.
+                    imp.swipe_state.set(SwipeState::Tracking { start_dx: dx });
+                }
+            },
+            SwipeState::Tracking { start_dx } => {
+                self.set_swipe_offset(swipe_reply::offset(dx - start_dx));
+            }
+        }
+    }
+
+    /// The touch ended (`released`) or was taken away: reply if the row was
+    /// released far enough, and slide it back.
+    fn on_swipe_end(&self, released: bool) {
+        let imp = self.imp();
+        let state = imp.swipe_state.replace(SwipeState::Undecided);
+        if !matches!(state, SwipeState::Tracking { .. }) {
+            return;
+        }
+
+        let offset = imp.swipe_offset.get();
+        if released && swipe_reply::triggers(offset) && self.can_reply_to_message() {
+            self.reply();
+        }
+        if offset == 0.0 {
+            return;
+        }
+
+        let target = adw::CallbackAnimationTarget::new(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |value| obj.set_swipe_offset(value)
+        ));
+        let animation = adw::TimedAnimation::builder()
+            .widget(self)
+            .value_from(offset)
+            .value_to(0.0)
+            .duration(SWIPE_RETURN_DURATION)
+            .easing(adw::Easing::EaseOutCubic)
+            .target(&target)
+            .build();
+        animation.play();
+        imp.swipe_animation.replace(Some(animation));
+    }
+
+    fn set_swipe_offset(&self, offset: f64) {
+        let imp = self.imp();
+        if imp.swipe_offset.replace(offset) == offset {
+            return;
+        }
+        if let Some(icon) = imp.swipe_icon.borrow().as_ref() {
+            icon.set_opacity(swipe_reply::icon_progress(offset));
+            // The visual stand-in for the haptic tick at the threshold.
+            if swipe_reply::triggers(offset) {
+                icon.add_css_class("armed");
+            } else {
+                icon.remove_css_class("armed");
+            }
+        }
+        self.queue_draw();
+    }
+
+    /// Drops any slide at once (the row left the screen or was rebound).
+    fn reset_swipe(&self) {
+        let imp = self.imp();
+        if let Some(animation) = imp.swipe_animation.take() {
+            animation.pause();
+        }
+        imp.swipe_state.set(SwipeState::Undecided);
+        self.set_swipe_offset(0.0);
+    }
+
+    /// The pointer entered or left the row (`state_flags_changed`).
+    fn set_hovered(&self, hovered: bool) {
+        if hovered {
+            self.ensure_pointer_extras();
+        }
+        self.set_hover_actions_revealed(hovered);
+        // Hovering never makes the text selectable: a touch also "hovers" the
+        // row it lands on, and a selectable label would then take the drag
+        // that must scroll the list. See `select_text`.
+    }
+
+    /// "Select Text" of the message menu: the text of this one message becomes
+    /// selectable (message text, captions, quotes, code blocks, the
+    /// transcription), until a press lands outside the row, the chat enters
+    /// multi-select mode or the row leaves the screen. Opened by touch, the
+    /// whole text starts selected, as there is no pointer to start with; the
+    /// message menu opened again on the selection then offers "Quote".
+    fn select_text(&self) {
+        let imp = self.imp();
+        if imp.in_selection_mode.get() {
+            return;
+        }
+        let Some(content) = imp.content.borrow().clone() else {
+            return;
+        };
+        self.end_text_selection();
+        if !label::set_tree_text_selectable(&content, true, imp.menu_from_touch.get()) {
+            return;
+        }
+
+        // A press anywhere else in the window ends it. The gesture lives on
+        // the window only while a message is in this state.
+        let Some(root) = self.root() else {
+            return;
+        };
+        let click = gtk::GestureClick::new();
+        click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        click.connect_pressed(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |gesture, _, x, y| {
+                let root = gesture.widget();
+                // A press in a popover (the label's own Copy menu, the message
+                // menu) arrives here too, with a point that means nothing in
+                // the window: only presses on the window itself count.
+                let same_surface = match (
+                    gesture.current_event().and_then(|event| event.surface()),
+                    root.as_ref().and_then(|root| root.native()).and_then(|native| native.surface()),
+                ) {
+                    (Some(event_surface), Some(root_surface)) => event_surface == root_surface,
+                    _ => true,
+                };
+                if !same_surface {
+                    return;
+                }
+                let inside = root
+                    .and_then(|root| root.pick(x, y, gtk::PickFlags::DEFAULT))
+                    .is_some_and(|target| target == *obj.upcast_ref::<gtk::Widget>() || target.is_ancestor(&obj));
+                if !inside {
+                    // Not from inside the gesture's own handler: ending
+                    // removes this controller.
+                    glib::idle_add_local_once(clone!(
+                        #[weak]
+                        obj,
+                        move || obj.end_text_selection()
+                    ));
+                }
+            }
+        ));
+        let root = root.upcast::<gtk::Widget>();
+        root.add_controller(click.clone());
+        imp.text_selection.replace(Some((root, click)));
+    }
+
+    /// Ends what `select_text` started; does nothing otherwise.
+    fn end_text_selection(&self) {
+        let imp = self.imp();
+        let Some((root, click)) = imp.text_selection.take() else {
+            return;
+        };
+        root.remove_controller(&click);
+        if let Some(content) = imp.content.borrow().as_ref() {
+            label::set_tree_text_selectable(content, false, false);
+        }
+    }
+
+    /// Whether "Select Text" applies: copyable text (not protected content)
+    /// shown in a label of this row, outside multi-select mode.
+    fn can_select_text(&self) -> bool {
+        let imp = self.imp();
+        !imp.in_selection_mode.get()
+            && self.can_copy_text()
+            && imp
+                .content
+                .borrow()
+                .as_ref()
+                .is_some_and(label::tree_has_text)
+    }
+
+    /// Builds what only a pointer uses — the hover-actions island and the drag
+    /// source — the first time one is over the row.
+    fn ensure_pointer_extras(&self) {
+        if self.imp().pointer_extras.replace(true) {
+            return;
+        }
+        self.setup_hover_actions();
+        self.setup_drag_source();
     }
 
     /// Builds the hover-actions island (Reply + the favorite reaction) as a child of
@@ -301,19 +992,24 @@ impl Row {
         imp.hover_pill.replace(Some(pill));
         imp.hover_reply_button.replace(Some(reply_button));
         imp.hover_reaction_button.replace(Some(reaction_button));
+    }
 
-        let motion = gtk::EventControllerMotion::new();
-        motion.connect_enter(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |_, _, _| obj.set_hover_actions_revealed(true)
-        ));
-        motion.connect_leave(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |_| obj.set_hover_actions_revealed(false)
-        ));
-        self.add_controller(motion);
+    /// Sets the island up for the bound message: its side, the reaction glyph
+    /// and whether a reply is possible. Done when it is revealed, so binding a
+    /// row costs nothing for an island nobody sees.
+    fn sync_hover_actions(&self) {
+        let outgoing = self
+            .imp()
+            .content
+            .borrow()
+            .as_ref()
+            .is_some_and(|content| content.halign() == gtk::Align::End);
+        self.update_hover_actions_side(outgoing);
+        let primary = self.primary_message();
+        self.update_hover_reaction(primary.as_ref());
+        if let Some(button) = self.imp().hover_reply_button.borrow().as_ref() {
+            button.set_visible(self.can_reply_to_message());
+        }
     }
 
     fn set_hover_actions_revealed(&self, revealed: bool) {
@@ -327,9 +1023,14 @@ impl Row {
             .borrow()
             .as_ref()
             .is_some_and(|m| m.downcast_ref::<model::Message>().is_some());
-        if let Some(pill) = imp.hover_pill.borrow().as_ref() {
-            pill.set_visible(revealed && !in_selection && has_message);
+        let Some(pill) = imp.hover_pill.borrow().clone() else {
+            return;
+        };
+        let visible = revealed && !in_selection && has_message;
+        if visible {
+            self.sync_hover_actions();
         }
+        pill.set_visible(visible);
     }
 
     /// Places the hover pill on the side opposite the bubble: outgoing (right-aligned)
@@ -410,6 +1111,53 @@ impl Row {
         });
     }
 
+    /// Sends a message that failed to send once more (`resendMessages`). The
+    /// failed message is replaced by a new pending one through the regular
+    /// `updateDeleteMessages` / `updateNewMessage` pair.
+    fn resend_message(&self) {
+        let Some(message) = self.primary_message() else {
+            return;
+        };
+        let Some(state) = failed_sending_state(&message) else {
+            return;
+        };
+        if !state.can_retry {
+            utils::show_toast(
+                self,
+                gettext("This message can't be sent again. Delete it and write a new one."),
+            );
+            return;
+        }
+        // Agreeing to a (changed) price needs a confirmation this client does
+        // not have yet; never spend Stars silently.
+        if state.required_paid_message_star_count > 0 {
+            utils::show_toast(
+                self,
+                gettext(
+                    "Sending this message again requires a payment in Stars, which is not supported yet",
+                ),
+            );
+            return;
+        }
+        let chat = message.chat_();
+        let client_id = chat.session_().client_().id();
+        let chat_id = chat.id();
+        let message_id = message.id();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                if let Err(e) =
+                    tdlib::functions::resend_messages(chat_id, vec![message_id], None, 0, client_id)
+                        .await
+                {
+                    log::warn!("Failed to resend a message: {e:?}");
+                    utils::show_toast(&obj, e.message);
+                }
+            }
+        ));
+    }
+
     /// Unpins this message in its chat (for everyone).
     fn unpin_message(&self) {
         let Some(message) = self.primary_message() else {
@@ -443,6 +1191,8 @@ impl Row {
 
     fn can_copy_text(&self) -> bool {
         self.primary_message()
+            // Protected content cannot be copied.
+            .filter(|message| message.can_be_saved())
             .and_then(|message| copyable_text(&message.content().0))
             .is_some()
     }
@@ -539,6 +1289,7 @@ impl Row {
             "message-row.reply" => self.can_reply_to_message(),
             "message-row.edit" => self.can_edit_message(),
             "message-row.copy" => self.can_copy_text(),
+            "message-row.select-text" => self.can_select_text(),
             "message-row.copy-link" => self.can_copy_link(),
             "message-row.copy-debug" => debug_options_enabled(),
             "message-row.show-sticker-pack" => self
@@ -550,6 +1301,10 @@ impl Row {
             "message-row.revoke-delete" => self
                 .primary_message()
                 .is_some_and(|m| m.can_be_deleted_for_all_users()),
+            // Only a message that failed to send can be sent again.
+            "message-row.resend" => self
+                .primary_message()
+                .is_some_and(|m| failed_sending_state(&m).is_some()),
             // Per-item delete only when the menu was opened on a specific album cell.
             "message-row.delete-album-member" => self.menu_member().is_some(),
             // Only location/venue message rows install `message-row.open`.
@@ -720,51 +1475,43 @@ impl Row {
         });
     }
 
-    /// Wires the per-message click gesture: once in selection mode, a primary click
+    /// A primary click seen in the capture phase: once in selection mode it
     /// toggles this message. The selection *drag* lives on the stable list widget (see
     /// `ChatHistory`), not here, so scrolling can't recycle it out from under the drag.
-    fn setup_selection_gestures(&self) {
-        let click = gtk::GestureClick::new();
-        click.set_button(1);
-        click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        click.connect_released(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |gesture, _, x, y| {
-                let Some(chat_history) = utils::ancestor::<_, ui::ChatHistory>(&obj) else {
-                    return;
-                };
-                let Some(message) = obj.primary_message() else {
-                    return;
-                };
-                let shift = gesture
-                    .current_event_state()
-                    .contains(gdk::ModifierType::SHIFT_MASK);
+    fn on_selection_click(&self, gesture: &gtk::GestureClick, x: f64, y: f64) {
+        let Some(chat_history) = utils::ancestor::<_, ui::ChatHistory>(self) else {
+            return;
+        };
+        let Some(message) = self.primary_message() else {
+            return;
+        };
+        let shift = gesture
+            .current_event_state()
+            .contains(gdk::ModifierType::SHIFT_MASK);
 
-                if chat_history.is_selection_mode() {
-                    // Blank space beside the bubble is inert; only a click that actually
-                    // lands on the bubble (or the trailing checkbox) affects selection.
-                    if !obj.click_hits_message(x, y) {
-                        return;
-                    }
-                    // Shift-click extends the range from the anchor; a plain click toggles
-                    // this message (so clicking a checked message — or its checkbox —
-                    // deselects it). The selection actions live on the right-click menu.
-                    if shift {
-                        chat_history.extend_selection_to(message.id());
-                    } else {
-                        chat_history.toggle_message_selection(message.id());
-                    }
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                } else if shift {
-                    // Shift-click on a message enters selection mode with it selected.
-                    chat_history.select_message(message.id());
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                }
+        if chat_history.is_selection_mode() {
+            // Blank space beside the bubble is inert; only a click that actually
+            // lands on the bubble (or the trailing checkbox) affects selection.
+            if !self.click_hits_message(x, y) {
+                return;
             }
-        ));
-        self.add_controller(click);
+            // Shift-click extends the range from the anchor; a plain click toggles
+            // this message (so clicking a checked message — or its checkbox —
+            // deselects it). The selection actions live on the right-click menu.
+            if shift {
+                chat_history.extend_selection_to(message.id());
+            } else {
+                chat_history.toggle_message_selection(message.id());
+            }
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+        } else if shift {
+            // Shift-click on a message enters selection mode with it selected.
+            chat_history.select_message(message.id());
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+        }
+    }
 
+    fn setup_drag_source(&self) {
         // Drag messages out of the list. In selection mode (starting on an already-
         // selected message) the whole selection is dragged: an in-app drop on a sidebar
         // chat row forwards it, an external drop exports a .txt transcript plus any
@@ -775,12 +1522,22 @@ impl Row {
         // never competes with drag-to-select.
         let drag_source = gtk::DragSource::new();
         drag_source.set_actions(gdk::DragAction::COPY);
+        // Mouse only: a finger on a message scrolls the list (or swipes to
+        // reply), it never starts a drag-and-drop.
+        drag_source.connect_begin(|gesture, _| {
+            if is_touch_gesture(gesture) {
+                gesture.set_state(gtk::EventSequenceState::Denied);
+            }
+        });
         drag_source.connect_prepare(clone!(
             #[weak(rename_to = obj)]
             self,
             #[upgrade_or]
             None,
-            move |_, x, y| {
+            move |gesture, x, y| {
+                if is_touch_gesture(gesture) {
+                    return None;
+                }
                 let chat_history = utils::ancestor::<_, ui::ChatHistory>(&obj)?;
                 let message = obj.message().downcast::<model::Message>().ok()?;
 
@@ -833,10 +1590,16 @@ impl Row {
             }
         ));
         self.add_controller(drag_source);
+    }
 
-        // The trailing selection checkbox: a passive indicator (clicks fall through to
-        // the row's gesture). Hidden until selection mode; repositioned to the end after
-        // the content in `set_message`.
+    /// The trailing selection checkbox: a passive indicator (clicks fall through to
+    /// the row's gesture). Built when multi-select mode is first entered; kept at
+    /// the end, after the content, by `set_message`.
+    fn ensure_selection_check(&self) -> gtk::CheckButton {
+        let imp = self.imp();
+        if let Some(check) = imp.selection_check.borrow().clone() {
+            return check;
+        }
         let check = gtk::CheckButton::builder()
             .valign(gtk::Align::Center)
             .can_target(false)
@@ -844,8 +1607,10 @@ impl Row {
             .visible(false)
             .css_classes(["selection-check"])
             .build();
-        check.set_parent(self.imp().row_box.borrow().as_ref().unwrap());
-        self.imp().selection_check.replace(Some(check));
+        self.ensure_container();
+        check.insert_before(imp.row_box.borrow().as_ref().unwrap(), gtk::Widget::NONE);
+        imp.selection_check.replace(Some(check.clone()));
+        check
     }
 
     /// Whether a click at `(x, y)` (in this row's coordinates) landed on the message
@@ -908,51 +1673,97 @@ impl Row {
     /// Reflects multi-select state on this row: shows the trailing checkbox while in
     /// selection mode and marks it checked when this message is selected.
     pub(crate) fn set_selection_state(&self, in_selection_mode: bool, selected: bool) {
-        if let Some(check) = self.imp().selection_check.borrow().as_ref() {
-            check.set_visible(in_selection_mode);
+        let imp = self.imp();
+        let was_selecting = imp.in_selection_mode.replace(in_selection_mode);
+        // Outside multi-select mode (nearly always) a row has no checkbox at all.
+        if in_selection_mode {
+            let check = self.ensure_selection_check();
+            check.set_visible(true);
             check.set_active(selected);
+        } else if let Some(check) = imp.selection_check.borrow().as_ref() {
+            check.set_visible(false);
+            check.set_active(false);
         }
-        // In multi-select mode a click must toggle the message, so caret text selection is
-        // suspended on every label (a rich message has several); otherwise the bubble text
-        // stays selectable/copyable.
-        if let Some(content) = self.imp().content.borrow().as_ref() {
-            utils::for_each_descendant::<_, ui::MessageLabel>(content, &mut |label| {
-                label.set_text_selectable(!in_selection_mode);
-            });
+        // In multi-select mode a click must toggle the message, so a text
+        // selection started with "Select Text" ends.
+        if in_selection_mode && !was_selecting {
+            self.end_text_selection();
         }
     }
 
+    /// Pins the comments bar of this row's message off (the thread's anchor
+    /// post) or lets it show again. Kept on the row and applied to whatever
+    /// content widget it gets: content widgets move between rows.
+    pub(crate) fn set_comments_suppressed(&self, suppressed: bool) {
+        self.imp().comments_suppressed.set(suppressed);
+        self.apply_comments_suppressed();
+    }
+
+    fn apply_comments_suppressed(&self) {
+        let imp = self.imp();
+        let bubble = imp
+            .content
+            .borrow()
+            .as_ref()
+            .and_then(utils::descendant::<_, ui::MessageBubble>);
+        if let Some(bubble) = bubble {
+            bubble.set_comments_suppressed(imp.comments_suppressed.get());
+        }
+    }
+
+    /// With `PAPER_PLANE_ROW_STATS=1`: prints, once per kind of row, how many
+    /// widgets and event controllers the row's tree has right after a bind.
+    /// What only shows later (the hover island, the selection checkbox, the
+    /// swipe icon) is not in it — that is the point of building those lazily.
+    fn log_row_stats(&self) {
+        let imp = self.imp();
+        let Some(content) = imp.content.borrow().clone() else {
+            return;
+        };
+        let message = self.primary_message();
+        let has = |test: &dyn Fn(&model::Message) -> bool| message.as_ref().is_some_and(test);
+        let key = row_stats_key(
+            content.type_().name(),
+            &[
+                ("avatar", imp.avatar.borrow().is_some()),
+                ("reply", has(&|m| m.reply_to().is_some())),
+                ("forward", has(&|m| m.forward_info().is_some())),
+                (
+                    "reactions",
+                    has(&|m| m.interaction_info().reactions().n_items() > 0),
+                ),
+                ("keyboard", has(&|m| m.reply_markup().is_some())),
+                ("outgoing", has(&|m| m.is_outgoing())),
+            ],
+        );
+        if !ROW_STATS_SEEN.with(|seen| seen.borrow_mut().insert(key.clone())) {
+            return;
+        }
+        let mut stats = TreeStats::default();
+        tree_stats(self.upcast_ref(), &mut stats);
+        eprintln!(
+            "row-stats: {key}: widgets={} visible={} controllers={}",
+            stats.widgets, stats.visible, stats.controllers
+        );
+    }
+
     /// Applies message-combining visuals for a run of consecutive same-sender messages:
-    /// the avatar is kept only on the last (bottom) message, the sender name only on the
-    /// first (top) one, and the shared corners between grouped bubbles are tightened.
+    /// the avatar is kept only on the last (bottom) message and the sender name only on
+    /// the first (top) one; the first message of a run sits 8px below the previous run.
     pub(crate) fn apply_grouping(&self, is_group_start: bool, is_group_end: bool) {
         // The avatar (valign: End) belongs on the last message of the run; other rows
         // keep it allocated but transparent so their bubbles stay aligned under it.
         if let Some(avatar) = self.imp().avatar.borrow().as_ref() {
             avatar.set_opacity(if is_group_end { 1.0 } else { 0.0 });
+            avatar.set_can_target(is_group_end);
         }
 
-        for class in [
-            "grouped-top",
-            "grouped-middle",
-            "grouped-bottom",
-            "group-start",
-        ] {
-            self.remove_css_class(class);
-        }
         // The first message of a run (and standalone messages) gets extra top spacing to
         // separate groups; messages continuing a run sit tight beneath the previous one.
         if is_group_start {
             self.add_css_class("group-start");
-        }
-        if !(is_group_start && is_group_end) {
-            self.add_css_class(if is_group_start {
-                "grouped-top"
-            } else if is_group_end {
-                "grouped-bottom"
-            } else {
-                "grouped-middle"
-            });
+        } else {
+            self.remove_css_class("group-start");
         }
 
         if let Some(content) = self.imp().content.borrow().as_ref()
@@ -969,9 +1780,6 @@ impl Row {
                     matches!(model.source(), model::HistorySource::ForumTopic { .. })
                 });
             bubble.update_topic_chip(is_group_start && !in_topic_window);
-            // Feed the run position to the bubble so it can draw its outline: the last
-            // message of a run (and standalone messages) gets the tail shape.
-            bubble.set_shape(is_group_start, is_group_end);
         }
     }
 
@@ -985,6 +1793,8 @@ impl Row {
         if imp.message.borrow().as_ref() == Some(&message) {
             return;
         }
+        self.reset_swipe();
+        self.end_text_selection();
 
         if let Some(message) = resolve_primary_message(&message) {
             let show_avatar = if message.is_outgoing() {
@@ -1015,24 +1825,11 @@ impl Row {
                         let avatar = ui::Avatar::new();
                         avatar.set_size(AVATAR_SIZE);
                         avatar.set_valign(gtk::Align::End);
-                        // The avatar is taller than a single-line bubble; without this it
-                        // stretches short rows, making intra-group spacing uneven (see the
-                        // .message-avatar rule in style.css).
                         avatar.add_css_class("message-avatar");
 
-                        // Clicking the avatar reveals the sender's profile in a popover.
+                        // Clicking the avatar reveals the sender's profile in a
+                        // popover (`route_click`).
                         avatar.set_cursor_from_name(Some("pointer"));
-                        let gesture = gtk::GestureClick::new();
-                        gesture.set_button(1);
-                        gesture.connect_released(clone!(
-                            #[weak]
-                            avatar,
-                            move |gesture, _, _, _| {
-                                gesture.set_state(gtk::EventSequenceState::Claimed);
-                                show_avatar_profile(&avatar);
-                            }
-                        ));
-                        avatar.add_controller(gesture);
 
                         // Insert at the beginning
                         avatar.insert_after(
@@ -1092,11 +1889,16 @@ impl Row {
         if let Some(check) = imp.selection_check.borrow().as_ref() {
             check.insert_before(imp.row_box.borrow().as_ref().unwrap(), gtk::Widget::NONE);
         }
+        self.apply_comments_suppressed();
 
         // TODO: Update actions when needed (e.g. chat permissions change)
         self.update_actions();
 
         self.notify("message");
+
+        if row_stats_enabled() {
+            self.log_row_stats();
+        }
     }
 
     /// Enters multi-select mode with this message selected (from the message menu).
@@ -1158,6 +1960,7 @@ impl Row {
         self.action_set_enabled("message-row.reply", self.can_reply_to_message());
         self.action_set_enabled("message-row.edit", self.can_edit_message());
         self.action_set_enabled("message-row.copy", self.can_copy_text());
+        self.action_set_enabled("message-row.select-text", self.can_select_text());
         self.action_set_enabled("message-row.copy-link", self.can_copy_link());
         // The debug-entry action is gated behind the Debug Options preference (and
         // always available in development builds).
@@ -1166,6 +1969,12 @@ impl Row {
             "message-row.show-sticker-pack",
             self.primary_message()
                 .is_some_and(|message| sticker_message_set_id(&message) != 0),
+        );
+
+        self.action_set_enabled(
+            "message-row.resend",
+            self.primary_message()
+                .is_some_and(|message| failed_sending_state(&message).is_some()),
         );
 
         if let Some(message) = self.primary_message() {
@@ -1266,7 +2075,118 @@ impl Row {
                 MessageVenue(_) => {
                     self.update_specific_content::<_, ui::MessageVenue>(message_);
                 }
-                _ => {
+                MessageContact(_) => {
+                    self.update_specific_content::<_, ui::MessageContact>(message_);
+                }
+                // Dice, and an animated emoji TDLib has no sticker for (the
+                // guarded arm above took the ones it has).
+                MessageDice(_) | MessageStakeDice(_) | MessageAnimatedEmoji(_) => {
+                    self.update_specific_content::<_, ui::MessageDice>(message_);
+                }
+                MessageGame(_) => {
+                    self.update_specific_content::<_, ui::MessageGame>(message_);
+                }
+                MessageInvoice(_) => {
+                    self.update_specific_content::<_, ui::MessageInvoice>(message_);
+                }
+                MessagePaidMedia(_) => {
+                    self.update_specific_content::<_, ui::MessagePaidMedia>(message_);
+                }
+                MessageStory(_) => {
+                    self.update_specific_content::<_, ui::MessageStory>(message_);
+                }
+                MessageGiveaway(_) | MessageGiveawayWinners(_) => {
+                    self.update_specific_content::<_, ui::MessageGiveaway>(message_);
+                }
+                MessageChecklist(_) => {
+                    self.update_specific_content::<_, ui::MessageChecklist>(message_);
+                }
+                // Text, and what TDLib could not decode (`MessageText` shows
+                // the "not supported" notice for `MessageUnsupported` only).
+                // The sticker arm is the fallback of the guarded one above.
+                MessageText(_) | MessageRichMessage(_) | MessageSticker(_) | MessageUnsupported => {
+                    self.update_specific_content::<_, ui::MessageText>(&message);
+                }
+                // Service content is an event row in the history (see
+                // `chat_history_row::is_service_content`); it only reaches a
+                // bubble where a row is forced (a thread anchor), and then
+                // `MessageText` shows its service line.
+                MessageExpiredPhoto
+                | MessageExpiredVideo
+                | MessageExpiredVideoNote
+                | MessageExpiredVoiceNote
+                | MessageCall(_)
+                | MessageGroupCall(_)
+                | MessageVideoChatScheduled(_)
+                | MessageVideoChatStarted(_)
+                | MessageVideoChatEnded(_)
+                | MessageInviteVideoChatParticipants(_)
+                | MessagePollOptionAdded(_)
+                | MessagePollOptionDeleted(_)
+                | MessageBasicGroupChatCreate(_)
+                | MessageSupergroupChatCreate(_)
+                | MessageChatChangeTitle(_)
+                | MessageChatChangePhoto(_)
+                | MessageChatDeletePhoto
+                | MessageChatOwnerLeft(_)
+                | MessageChatOwnerChanged(_)
+                | MessageChatHasProtectedContentToggled(_)
+                | MessageChatHasProtectedContentDisableRequested(_)
+                | MessageChatAddMembers(_)
+                | MessageChatJoinByLink
+                | MessageChatJoinByRequest
+                | MessageChatDeleteMember(_)
+                | MessageChatAddedToCommunity(_)
+                | MessageChatRemovedFromCommunity
+                | MessageChatUpgradeTo(_)
+                | MessageChatUpgradeFrom(_)
+                | MessagePinMessage(_)
+                | MessageScreenshotTaken
+                | MessageChatSetBackground(_)
+                | MessageChatSetTheme(_)
+                | MessageChatSetMessageAutoDeleteTime(_)
+                | MessageChatBoost(_)
+                | MessageForumTopicCreated(_)
+                | MessageForumTopicEdited(_)
+                | MessageForumTopicIsClosedToggled(_)
+                | MessageForumTopicIsHiddenToggled(_)
+                | MessageSuggestProfilePhoto(_)
+                | MessageSuggestBirthdate(_)
+                | MessageCustomServiceAction(_)
+                | MessageGameScore(_)
+                | MessageManagedBotCreated(_)
+                | MessagePaymentSuccessful(_)
+                | MessagePaymentSuccessfulBot(_)
+                | MessagePaymentRefunded(_)
+                | MessageGiftedPremium(_)
+                | MessagePremiumGiftCode(_)
+                | MessageGiveawayCreated(_)
+                | MessageGiveawayCompleted(_)
+                | MessageGiftedStars(_)
+                | MessageGiftedTon(_)
+                | MessageGiveawayPrizeStars(_)
+                | MessageGift(_)
+                | MessageUpgradedGift(_)
+                | MessageRefundedUpgradedGift(_)
+                | MessageUpgradedGiftPurchaseOffer(_)
+                | MessageUpgradedGiftPurchaseOfferRejected(_)
+                | MessagePaidMessagesRefunded(_)
+                | MessagePaidMessagePriceChanged(_)
+                | MessageDirectMessagePriceChanged(_)
+                | MessageChecklistTasksDone(_)
+                | MessageChecklistTasksAdded(_)
+                | MessageSuggestedPostApprovalFailed(_)
+                | MessageSuggestedPostApproved(_)
+                | MessageSuggestedPostDeclined(_)
+                | MessageSuggestedPostPaid(_)
+                | MessageSuggestedPostRefunded(_)
+                | MessageContactRegistered
+                | MessageUsersShared(_)
+                | MessageChatShared(_)
+                | MessageBotWriteAccessAllowed(_)
+                | MessageWebAppDataSent(_)
+                | MessagePassportDataSent(_)
+                | MessageProximityAlertTriggered(_) => {
                     self.update_specific_content::<_, ui::MessageText>(&message);
                 }
             }
@@ -1286,14 +2206,18 @@ impl Row {
             content.set_halign(gtk::Align::Start);
         }
 
-        // Hover-actions island: on the side opposite the bubble, with the reaction
-        // glyph refreshed and the reply button shown only when a reply is possible.
         drop(content_ref);
-        self.update_hover_actions_side(is_outgoing);
-        let primary = self.primary_message();
-        self.update_hover_reaction(primary.as_ref());
-        if let Some(button) = self.imp().hover_reply_button.borrow().as_ref() {
-            button.set_visible(self.can_reply_to_message());
+
+        // Hover-actions island: set up when it is revealed (`sync_hover_actions`).
+        // Only a row rebound under a resting pointer shows it right now.
+        let pill_visible = self
+            .imp()
+            .hover_pill
+            .borrow()
+            .as_ref()
+            .is_some_and(|pill| pill.get_visible());
+        if pill_visible {
+            self.sync_hover_actions();
         }
     }
 
@@ -1301,29 +2225,52 @@ impl Row {
     where
         B: MessageBaseExt<Message = M>,
     {
-        let mut content_ref = self.imp().content.borrow_mut();
-        match content_ref.as_ref().and_then(|c| c.downcast_ref::<B>()) {
+        let imp = self.imp();
+        let current = imp.content.borrow().clone();
+        if let Some(content) = current.as_ref().and_then(|c| c.downcast_ref::<B>()) {
+            content.set_message(message);
+            return;
+        }
+
+        // Another kind of content: the old widget waits in the pool for a row
+        // that needs its kind, and this row takes a waiting one if there is.
+        if let Some(old_content) = current {
+            old_content.unparent();
+            pool_content(old_content);
+        }
+
+        let content = match pooled_content::<B>() {
             Some(content) => {
                 content.set_message(message);
+                content
             }
             None => {
-                if let Some(old_content) = &*content_ref {
-                    old_content.unparent();
-                }
-
                 let content = B::new(message);
                 content.set_hexpand(true);
                 content.set_valign(gtk::Align::Start);
-
-                // Insert at the end
-                content.insert_before(
-                    self.imp().row_box.borrow().as_ref().unwrap(),
-                    gtk::Widget::NONE,
-                );
-
-                *content_ref = Some(content.upcast());
+                content
             }
-        }
+        };
+
+        // A widget from the pool may come from a row whose text was being
+        // selected.
+        label::set_tree_text_selectable(content.upcast_ref(), false, false);
+
+        // Insert at the end
+        content.insert_before(imp.row_box.borrow().as_ref().unwrap(), gtk::Widget::NONE);
+
+        imp.content.replace(Some(content.upcast()));
+    }
+}
+
+/// The failure details of a message TDLib could not send
+/// (`messageSendingStateFailed`), `None` for sent and still pending messages.
+fn failed_sending_state(
+    message: &model::Message,
+) -> Option<tdlib::types::MessageSendingStateFailed> {
+    match message.sending_state()?.0 {
+        tdlib::enums::MessageSendingState::Failed(state) => Some(state),
+        tdlib::enums::MessageSendingState::Pending(_) => None,
     }
 }
 
@@ -1505,4 +2452,26 @@ fn copyable_text(content: &tdlib::enums::MessageContent) -> Option<String> {
     };
 
     (!text.is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_stats_key_names_the_parts_that_are_present() {
+        assert_eq!(row_stats_key("PaplMessageText", &[]), "PaplMessageText");
+        assert_eq!(
+            row_stats_key(
+                "PaplMessageText",
+                &[("avatar", false), ("reply", true), ("reactions", true)]
+            ),
+            "PaplMessageText+reply+reactions"
+        );
+        // The order is that of the list, so the same row kind has one key.
+        assert_eq!(
+            row_stats_key("PaplMessagePhoto", &[("outgoing", true), ("reply", false)]),
+            "PaplMessagePhoto+outgoing"
+        );
+    }
 }

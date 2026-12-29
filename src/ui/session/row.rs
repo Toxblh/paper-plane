@@ -95,6 +95,19 @@ mod imp {
             ));
             obj.add_controller(right_click);
 
+            // The same menu by a long press, for touchscreens (touch only: a
+            // held mouse button is the start of nothing here).
+            let long_press = gtk::GestureLongPress::builder().touch_only(true).build();
+            long_press.connect_pressed(clone!(
+                #[weak(rename_to = imp)]
+                self,
+                move |gesture, x, y| {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    imp.show_menu(x as i32, y as i32);
+                }
+            ));
+            obj.add_controller(long_press);
+
             // Ctrl+click opens the account in a separate window. Capture phase so it beats
             // the list view's single-click activation; a plain click is denied and falls
             // through to normal account switching.

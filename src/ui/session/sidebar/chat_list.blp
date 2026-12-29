@@ -73,5 +73,19 @@ template $PaplSidebarChatList: Widget {
         }
       };
     }
+
+    /* A list that finished loading with no chats in it (an empty folder, an
+       empty archive). The title is set in code, by the kind of list. */
+    StackPage {
+      name: "empty";
+
+      child: Adw.StatusPage empty_page {
+        icon-name: "all-chats-symbolic";
+
+        styles [
+          "compact",
+        ]
+      };
+    }
   }
 }

@@ -62,18 +62,30 @@ template $PaplContentPicker : Widget {
       }
     }
 
-    ScrolledWindow gif_page {
-      hscrollbar-policy: never;
+    Overlay gif_overlay {
+      ScrolledWindow gif_page {
+        hscrollbar-policy: never;
 
-      GridView gif_grid {
-        single-click-activate: true;
-        min-columns: 2;
-        max-columns: 3;
-        margin-start: 12;
-        margin-end: 12;
-        margin-top: 6;
-        margin-bottom: 12;
-        styles ["gif-picker-grid"]
+        GridView gif_grid {
+          single-click-activate: true;
+          min-columns: 2;
+          max-columns: 3;
+          margin-start: 12;
+          margin-end: 12;
+          margin-top: 6;
+          margin-bottom: 12;
+          styles ["gif-picker-grid"]
+        }
+      }
+
+      // Shown while there are no saved GIFs to offer.
+      [overlay]
+      Adw.StatusPage gif_empty {
+        visible: false;
+        icon-name: "image-x-generic-symbolic";
+        title: _("No Saved GIFs");
+        description: _("GIFs you save from chats appear here");
+        styles ["compact"]
       }
     }
   }

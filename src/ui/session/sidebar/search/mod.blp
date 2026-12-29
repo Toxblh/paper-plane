@@ -9,9 +9,33 @@ template $PaplSidebarSearch: Widget {
     Adw.HeaderBar {
       title-widget: SearchEntry search_entry {
         placeholder-text: _("Search");
+        hexpand: true;
 
-        search-changed => $search() swapped;
+        search-changed => $search_changed() swapped;
       };
+    }
+
+    [top]
+    ScrolledWindow {
+      hscrollbar-policy: external;
+      vscrollbar-policy: never;
+
+      // The chips are wider than a phone: the edge shadows say the strip
+      // scrolls.
+      styles [
+        "undershoot-start",
+        "undershoot-end",
+      ]
+
+      // The filter chips (Chats, Media, Links, …) are added in code.
+      Box filter_box {
+        styles ["filter-strip"]
+
+        spacing: 6;
+        margin-start: 8;
+        margin-end: 8;
+        margin-bottom: 6;
+      }
     }
 
     Stack stack {
@@ -22,6 +46,8 @@ template $PaplSidebarSearch: Widget {
 
         child: ScrolledWindow {
           hscrollbar-policy: never;
+
+          edge-reached => $edge_reached() swapped;
 
           ListView {
             single-click-activate: true;

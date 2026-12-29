@@ -1,0 +1,114 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsNotificationsPage : Adw.NavigationPage {
+  title: _("Notifications");
+  tag: "notifications";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup {
+        Adw.SwitchRow enabled_row {
+          title: _("Notifications");
+          subtitle: _("Show a notification for new messages");
+        }
+
+        Adw.SwitchRow background_row {
+          title: _("Run in Background");
+          subtitle: _("Keep receiving messages after the app is closed; use Quit to stop");
+        }
+
+        Adw.SwitchRow autostart_row {
+          title: _("Start at Login");
+          subtitle: _("Start in the background, without a window");
+          sensitive: bind background_row.active;
+        }
+      }
+
+      Adw.PreferencesGroup private_group {
+        title: _("Private Chats");
+      }
+
+      Adw.PreferencesGroup groups_group {
+        title: _("Groups");
+      }
+
+      Adw.PreferencesGroup channels_group {
+        title: _("Channels");
+      }
+
+      Adw.PreferencesGroup {
+        title: _("Stories");
+
+        Adw.SwitchRow stories_row {
+          title: _("Story Notifications");
+          subtitle: _("Notify about new stories of your contacts");
+        }
+
+        Adw.SwitchRow story_poster_row {
+          title: _("Show Sender's Name");
+        }
+      }
+
+      Adw.PreferencesGroup {
+        title: _("Reactions");
+
+        Adw.ComboRow message_reactions_row {
+          title: _("Reactions to My Messages");
+
+          model: StringList {
+            strings [
+              _("Off"),
+              _("From My Contacts"),
+              _("From Everyone"),
+            ]
+          };
+        }
+
+        Adw.ComboRow story_reactions_row {
+          title: _("Reactions to My Stories");
+
+          model: StringList {
+            strings [
+              _("Off"),
+              _("From My Contacts"),
+              _("From Everyone"),
+            ]
+          };
+        }
+
+        Adw.ComboRow poll_votes_row {
+          title: _("Votes in My Polls");
+
+          model: StringList {
+            strings [
+              _("Off"),
+              _("From My Contacts"),
+              _("From Everyone"),
+            ]
+          };
+        }
+
+        Adw.SwitchRow reaction_preview_row {
+          title: _("Message Preview");
+        }
+      }
+
+      Adw.PreferencesGroup {
+        title: _("Badge Counter");
+
+        Adw.SwitchRow badge_muted_row {
+          title: _("Include Muted Chats");
+        }
+
+        Adw.SwitchRow badge_messages_row {
+          title: _("Count Unread Messages");
+          subtitle: _("When off, the counter shows the number of unread chats");
+        }
+      }
+    };
+  };
+}

@@ -1,18 +1,30 @@
 mod async_runtime;
+pub(crate) mod compose;
+pub(crate) mod freeform_gradient;
 mod image_decode;
 mod markup;
 mod media;
+pub(crate) mod mosaic_layout;
 mod paths;
+pub(crate) mod playlist;
 // Re-exported wholesale: consumers reference utils::proxy_link::… until
 // later tasks use the individual names, which keeps unused re-exports
 // out of the crate (clippy -D warnings).
 pub(crate) mod proxy_link;
 mod settings;
+pub(crate) mod swipe_reply;
+pub(crate) mod syntax_highlight;
+pub(crate) mod texture_cache;
+pub(crate) mod tg_link;
+pub(crate) mod viewer_math;
+pub(crate) mod voice_waveform;
+pub(crate) mod waveform;
 mod widgets;
 
 pub(crate) use async_runtime::spawn;
 pub(crate) use image_decode::decode_image_from_path;
 pub(crate) use image_decode::decode_image_from_path_at_size;
+pub(crate) use image_decode::pick_photo_size;
 pub(crate) use markup::RichBlock;
 pub(crate) use markup::RichInline;
 pub(crate) use markup::freplace;
@@ -39,4 +51,28 @@ pub(crate) fn format_duration(seconds: i32) -> String {
     let minutes = seconds / 60;
     let seconds = seconds % 60;
     format!("{minutes}:{seconds:02}")
+}
+
+/// Runs a closure when dropped: a guard for "this is wanted for as long as I
+/// exist" (see `ClientStateSession::hold_download`).
+pub(crate) struct Defer(Option<Box<dyn FnOnce()>>);
+
+impl Defer {
+    pub(crate) fn new(f: impl FnOnce() + 'static) -> Self {
+        Self(Some(Box::new(f)))
+    }
+}
+
+impl Drop for Defer {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f();
+        }
+    }
+}
+
+impl std::fmt::Debug for Defer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Defer")
+    }
 }

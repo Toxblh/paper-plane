@@ -1,0 +1,49 @@
+using Gtk 4.0;
+
+template $PaplVideoChatBar : Box {
+  visible: false;
+  spacing: 12;
+
+  styles [
+    "video-chat-bar",
+  ]
+
+  Image {
+    icon-name: "camera-video-symbolic";
+  }
+
+  Box {
+    orientation: vertical;
+    hexpand: true;
+    valign: center;
+
+    Label title_label {
+      xalign: 0;
+      ellipsize: end;
+
+      styles [
+        "heading",
+      ]
+    }
+
+    Label subtitle_label {
+      xalign: 0;
+      ellipsize: end;
+
+      styles [
+        "caption",
+        "dim-label",
+      ]
+    }
+  }
+
+  Button join_button {
+    label: _("Join");
+    valign: center;
+
+    styles [
+      "suggested-action",
+      "pill",
+    ]
+  }
+}

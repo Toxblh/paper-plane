@@ -15,12 +15,25 @@ use crate::model;
 use crate::strings;
 use crate::ui;
 use crate::utils;
+use crate::utils::compose::FormatRun;
+use crate::utils::compose::TextFormat;
 
 /// How many candidates the mention popup lists at most.
 const MENTION_SEARCH_LIMIT: i32 = 20;
 
 /// Beyond this length a `@token` is no longer treated as a mention query.
 const MENTION_QUERY_MAX_CHARS: usize = 64;
+
+/// Whether an Enter key press sends the message. By default plain Enter
+/// sends and Ctrl+Enter / Shift+Enter break the line; with the
+/// `send-with-ctrl-enter` setting only Ctrl+Enter sends.
+fn enter_sends(send_with_ctrl_enter: bool, ctrl: bool, shift: bool) -> bool {
+    if send_with_ctrl_enter {
+        ctrl && !shift
+    } else {
+        !ctrl && !shift
+    }
+}
 
 /// Finds an `@mention` token being typed at the very end of
 /// `text_before_cursor`.
@@ -142,12 +155,16 @@ mod imp {
         /// Debounce source for command completion; the command cache is local
         /// (no in-flight request), so no generation guard is needed.
         pub(super) command_debounce: RefCell<Option<glib::SourceId>>,
+        /// The "Add Link" popover (Ctrl+K), created on first use.
+        pub(super) link_popover: OnceCell<gtk::Popover>,
         #[template_child]
         pub(super) overlay: TemplateChild<gtk::Overlay>,
         #[template_child]
         pub(super) placeholder: TemplateChild<gtk::Inscription>,
         #[template_child]
-        pub(super) emoji_button: TemplateChild<gtk::Image>,
+        pub(super) emoji_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) emoji_icon: TemplateChild<gtk::Image>,
         #[template_child]
         pub(super) text_view: TemplateChild<gtk::TextView>,
     }
@@ -161,6 +178,30 @@ mod imp {
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
             klass.bind_template_callbacks();
+
+            klass.install_action(
+                "message-entry.format",
+                Some(glib::VariantTy::STRING),
+                |widget, _, param| {
+                    let format = match param.and_then(|p| p.str()) {
+                        Some("bold") => TextFormat::Bold,
+                        Some("italic") => TextFormat::Italic,
+                        Some("underline") => TextFormat::Underline,
+                        Some("strike") => TextFormat::Strikethrough,
+                        Some("code") => TextFormat::Code,
+                        Some("spoiler") => TextFormat::Spoiler,
+                        Some("quote") => TextFormat::Quote,
+                        _ => return,
+                    };
+                    widget.toggle_format(&format);
+                },
+            );
+            klass.install_action("message-entry.link", None, |widget, _, _| {
+                widget.show_link_popover();
+            });
+            klass.install_action("message-entry.clear-format", None, |widget, _, _| {
+                widget.clear_formatting();
+            });
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -182,6 +223,9 @@ mod imp {
                         .param_types([gtk::Image::static_type()])
                         .build(),
                     Signal::builder("emoji-button-leave").build(),
+                    // Up arrow in an empty entry: the owner starts editing
+                    // the last own message.
+                    Signal::builder("edit-last-message").build(),
                 ]
             })
         }
@@ -236,9 +280,10 @@ mod imp {
                 move |_| obj.notify("placeholder-text")
             ));
 
-            // Handle the enter key to emit the "activate" signal if neither the "ctrl" nor the
-            // "shift" modifier are pressed at the same time.
+            // Enter sends ("activate"), or Ctrl+Enter with the
+            // `send-with-ctrl-enter` setting; see `enter_sends`.
             let key_events = gtk::EventControllerKey::new();
+            let send_settings = utils::PaperPlaneSettings::default();
             key_events.connect_key_pressed(clone!(
                 #[weak]
                 obj,
@@ -250,10 +295,28 @@ mod imp {
                     if obj.mention_popup_key(key) || obj.command_popup_key(key) {
                         return glib::Propagation::Stop;
                     }
-                    if !modifier.contains(gdk::ModifierType::CONTROL_MASK)
-                        && !modifier.contains(gdk::ModifierType::SHIFT_MASK)
-                        && (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
+                    if obj.format_shortcut(key, modifier) {
+                        return glib::Propagation::Stop;
+                    }
+                    if key == gdk::Key::Up
+                        && !modifier.intersects(
+                            gdk::ModifierType::CONTROL_MASK
+                                | gdk::ModifierType::SHIFT_MASK
+                                | gdk::ModifierType::ALT_MASK,
+                        )
+                        && obj.is_empty()
                     {
+                        obj.emit_by_name::<()>("edit-last-message", &[]);
+                        return glib::Propagation::Stop;
+                    }
+                    let is_enter = key == gdk::Key::Return || key == gdk::Key::KP_Enter;
+                    let sends = is_enter
+                        && super::enter_sends(
+                            send_settings.boolean("send-with-ctrl-enter"),
+                            modifier.contains(gdk::ModifierType::CONTROL_MASK),
+                            modifier.contains(gdk::ModifierType::SHIFT_MASK),
+                        );
+                    if sends {
                         obj.emit_by_name::<()>("activate", &[]);
                         glib::Propagation::Stop
                     } else {
@@ -289,21 +352,19 @@ mod imp {
             ));
             self.command_popup.set(command_popup).ok();
 
-            let press = gtk::GestureClick::new();
-            press.connect_pressed(clone!(
+            self.emoji_button.connect_clicked(clone!(
                 #[weak]
                 obj,
-                move |_, _, _, _| {
-                    obj.emit_by_name::<()>("emoji-button-press", &[&*obj.imp().emoji_button]);
+                move |_| {
+                    obj.emit_by_name::<()>("emoji-button-press", &[&*obj.imp().emoji_icon]);
                 }
             ));
-            self.emoji_button.add_controller(press);
             let hover = gtk::EventControllerMotion::new();
             hover.connect_enter(clone!(
                 #[weak]
                 obj,
                 move |_, _, _| {
-                    obj.emit_by_name::<()>("emoji-button-hover", &[&*obj.imp().emoji_button]);
+                    obj.emit_by_name::<()>("emoji-button-hover", &[&*obj.imp().emoji_icon]);
                 }
             ));
             hover.connect_leave(clone!(
@@ -324,13 +385,27 @@ mod imp {
             self.text_view.connect_paste_clipboard(clone!(
                 #[weak]
                 obj,
-                move |_| {
+                move |text_view| {
+                    // Files on the clipboard are attachments: keep the text
+                    // view from also pasting their URIs as text.
+                    if text_view
+                        .clipboard()
+                        .formats()
+                        .contains_type(gdk::FileList::static_type())
+                    {
+                        text_view.stop_signal_emission_by_name("paste-clipboard");
+                    }
                     obj.emit_by_name::<()>("paste-clipboard", &[]);
                 }
             ));
+
+            self.text_view.set_extra_menu(Some(&format_menu()));
         }
 
         fn dispose(&self) {
+            if let Some(popover) = self.link_popover.get() {
+                popover.unparent();
+            }
             self.overlay.unparent();
         }
     }
@@ -452,8 +527,262 @@ impl MessageEntry {
             true
         });
 
-        entities.sort_by_key(|entity| entity.offset);
+        let text: String = buffer.text(&start, &buffer.end_iter(), true).into();
+        entities.extend(utils::compose::entities_from_runs(
+            &text,
+            &self.format_runs(),
+        ));
+
+        entities.sort_by_key(|entity| (entity.offset, -entity.length));
         entities
+    }
+
+    /// The formatting tags of the buffer as character runs.
+    fn format_runs(&self) -> Vec<FormatRun> {
+        let buffer = self.imp().text_view.buffer();
+        let end_offset = buffer.end_iter().offset();
+        let mut runs = Vec::new();
+        let mut offset = 0;
+        while offset < end_offset {
+            let iter = buffer.iter_at_offset(offset);
+            let mut next = buffer.iter_at_offset(offset);
+            let next_offset = if next.forward_to_tag_toggle(gtk::TextTag::NONE) {
+                next.offset()
+            } else {
+                end_offset
+            };
+            if next_offset <= offset {
+                break;
+            }
+            for tag in iter.tags() {
+                if let Some(format) = tag
+                    .name()
+                    .and_then(|name| TextFormat::from_tag_name(&name))
+                {
+                    runs.push(FormatRun::new(
+                        offset as usize,
+                        next_offset as usize,
+                        format,
+                    ));
+                }
+            }
+            offset = next_offset;
+        }
+        runs
+    }
+
+    /// The tag carrying `format`, created and styled on first use.
+    fn format_tag(&self, format: &TextFormat) -> gtk::TextTag {
+        let table = self.imp().text_view.buffer().tag_table();
+        let name = format.tag_name();
+        if let Some(tag) = table.lookup(&name) {
+            return tag;
+        }
+        let accent = adw::StyleManager::default().accent_color_rgba();
+        let builder = gtk::TextTag::builder().name(&name);
+        let tag = match format {
+            TextFormat::Bold => builder.weight(700),
+            TextFormat::Italic => builder.style(gtk::pango::Style::Italic),
+            TextFormat::Underline => builder.underline(gtk::pango::Underline::Single),
+            TextFormat::Strikethrough => builder.strikethrough(true),
+            TextFormat::Spoiler => {
+                builder.background_rgba(&gdk::RGBA::new(0.5, 0.5, 0.5, 0.35))
+            }
+            TextFormat::Code | TextFormat::Pre(_) => builder.family("monospace"),
+            TextFormat::Quote => builder
+                .foreground_rgba(&accent)
+                .left_margin(12)
+                .style(gtk::pango::Style::Italic),
+            TextFormat::Link(_) => builder
+                .foreground_rgba(&accent)
+                .underline(gtk::pango::Underline::Single),
+        }
+        .build();
+        table.add(&tag);
+        tag
+    }
+
+    /// The selection as character offsets, when something is selected.
+    fn selection(&self) -> Option<(i32, i32)> {
+        self.imp()
+            .text_view
+            .buffer()
+            .selection_bounds()
+            .map(|(start, end)| (start.offset(), end.offset()))
+            .filter(|(start, end)| start < end)
+    }
+
+    /// Applies `format` to the selection, or removes it when the whole
+    /// selection already carries it. A link replaces any other link there.
+    pub(crate) fn toggle_format(&self, format: &TextFormat) {
+        let Some((start, end)) = self.selection() else {
+            return;
+        };
+        let buffer = self.imp().text_view.buffer();
+        let start_iter = buffer.iter_at_offset(start);
+        let end_iter = buffer.iter_at_offset(end);
+
+        if let TextFormat::Link(_) = format {
+            self.remove_tags(start, end, |f| matches!(f, TextFormat::Link(_)));
+            buffer.apply_tag(&self.format_tag(format), &start_iter, &end_iter);
+        } else {
+            let covered: i32 = self
+                .format_runs()
+                .iter()
+                .filter(|run| run.format == *format)
+                .map(|run| (run.end as i32).min(end) - (run.start as i32).max(start))
+                .filter(|overlap| *overlap > 0)
+                .sum();
+            let tag = self.format_tag(format);
+            if covered >= end - start {
+                buffer.remove_tag(&tag, &start_iter, &end_iter);
+            } else {
+                buffer.apply_tag(&tag, &start_iter, &end_iter);
+            }
+        }
+
+        // Tag changes do not emit `changed`; publish the entities now.
+        self.text_buffer_changed();
+    }
+
+    /// Removes the formatting tags matching `filter` from `start..end`.
+    fn remove_tags(&self, start: i32, end: i32, filter: impl Fn(&TextFormat) -> bool) {
+        let buffer = self.imp().text_view.buffer();
+        let start_iter = buffer.iter_at_offset(start);
+        let end_iter = buffer.iter_at_offset(end);
+        for run in self.format_runs() {
+            if filter(&run.format) && (run.start as i32) < end && (run.end as i32) > start {
+                buffer.remove_tag(&self.format_tag(&run.format), &start_iter, &end_iter);
+            }
+        }
+    }
+
+    /// Strips all formatting from the selection (or from the whole text when
+    /// nothing is selected).
+    pub(crate) fn clear_formatting(&self) {
+        let buffer = self.imp().text_view.buffer();
+        let (start, end) = self
+            .selection()
+            .unwrap_or((0, buffer.end_iter().offset()));
+        self.remove_tags(start, end, |_| true);
+        self.text_buffer_changed();
+    }
+
+    /// Monospace on the selection (Ctrl+Shift+M). The application calls this
+    /// when its accelerator with the same keys fires in a focused entry.
+    pub(crate) fn toggle_code_format(&self) {
+        self.toggle_format(&TextFormat::Code);
+    }
+
+    /// Handles the formatting shortcuts; returns true when `key` was one.
+    /// Ctrl+K and Ctrl+Shift+M are also application accelerators (chat
+    /// search, mute), which run first: `Application` forwards them here
+    /// while an entry has the focus.
+    fn format_shortcut(&self, key: gdk::Key, modifier: gdk::ModifierType) -> bool {
+        if !modifier.contains(gdk::ModifierType::CONTROL_MASK)
+            || modifier.contains(gdk::ModifierType::ALT_MASK)
+        {
+            return false;
+        }
+        let shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
+        let key = key.to_lower();
+        let format = match (key, shift) {
+            (gdk::Key::b, false) => TextFormat::Bold,
+            (gdk::Key::i, false) => TextFormat::Italic,
+            (gdk::Key::u, false) => TextFormat::Underline,
+            (gdk::Key::x, true) => TextFormat::Strikethrough,
+            (gdk::Key::m, true) => TextFormat::Code,
+            (gdk::Key::p, true) => TextFormat::Spoiler,
+            (gdk::Key::period | gdk::Key::greater, true) => TextFormat::Quote,
+            (gdk::Key::k, _) => {
+                self.show_link_popover();
+                return true;
+            }
+            (gdk::Key::n, true) => {
+                self.clear_formatting();
+                return true;
+            }
+            _ => return false,
+        };
+        self.toggle_format(&format);
+        true
+    }
+
+    /// Asks for the URL the selection should link to (Ctrl+K). An empty URL
+    /// removes the link.
+    pub(crate) fn show_link_popover(&self) {
+        let Some((start, end)) = self.selection() else {
+            return;
+        };
+        let imp = self.imp();
+        let popover = imp.link_popover.get_or_init(|| {
+            let popover = gtk::Popover::builder()
+                .position(gtk::PositionType::Top)
+                .build();
+            popover.set_parent(&*imp.overlay);
+            popover
+        });
+
+        let current = self.format_runs().into_iter().find_map(|run| match run.format {
+            TextFormat::Link(url) if (run.start as i32) < end && (run.end as i32) > start => {
+                Some(url)
+            }
+            _ => None,
+        });
+
+        let entry = gtk::Entry::builder()
+            .placeholder_text(gettextrs::gettext("URL"))
+            .input_purpose(gtk::InputPurpose::Url)
+            .width_chars(28)
+            .text(current.unwrap_or_default())
+            .build();
+        let apply = gtk::Button::builder()
+            .icon_name("done-symbolic")
+            .tooltip_text(gettextrs::gettext("Apply"))
+            .css_classes(["suggested-action", "circular"])
+            .build();
+        let content = gtk::Box::builder().spacing(6).build();
+        content.append(&entry);
+        content.append(&apply);
+        popover.set_child(Some(&content));
+
+        let commit = clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            popover,
+            #[weak]
+            entry,
+            move || {
+                let buffer = obj.imp().text_view.buffer();
+                buffer.select_range(&buffer.iter_at_offset(start), &buffer.iter_at_offset(end));
+                let url = entry.text().trim().to_owned();
+                if url.is_empty() {
+                    obj.remove_tags(start, end, |f| matches!(f, TextFormat::Link(_)));
+                    obj.text_buffer_changed();
+                } else {
+                    let url = if url.contains("://") || url.starts_with("tg:") {
+                        url
+                    } else {
+                        format!("https://{url}")
+                    };
+                    obj.toggle_format(&TextFormat::Link(url));
+                }
+                popover.popdown();
+                obj.grab_focus();
+            }
+        );
+        let commit_on_activate = commit.clone();
+        entry.connect_activate(move |_| commit_on_activate());
+        apply.connect_clicked(move |_| commit());
+
+        popover.popup();
+        entry.grab_focus();
+    }
+
+    /// Whether the entry holds no text at all.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.imp().text_view.buffer().char_count() == 0
     }
 
     fn clear_anchors(&self) {
@@ -513,8 +842,20 @@ impl MessageEntry {
             return;
         }
 
-        let (text, mentions) = match formatted_text {
+        let (text, mentions, emojis, runs) = match formatted_text {
             Some(model::BoxedFormattedText(tdlib::types::FormattedText { text, entities })) => {
+                let runs = utils::compose::runs_from_entities(&text, &entities);
+                let emojis: Vec<(i32, i32, i64)> = entities
+                    .iter()
+                    .filter_map(|entity| match &entity.r#type {
+                        tdlib::enums::TextEntityType::CustomEmoji(data) => Some((
+                            char_index_of_utf16(&text, entity.offset),
+                            char_index_of_utf16(&text, entity.offset + entity.length),
+                            data.custom_emoji_id,
+                        )),
+                        _ => None,
+                    })
+                    .collect();
                 let mentions: Vec<(i32, i32, i64)> = entities
                     .iter()
                     .filter_map(|entity| match &entity.r#type {
@@ -526,14 +867,42 @@ impl MessageEntry {
                         _ => None,
                     })
                     .collect();
-                (text, mentions)
+                (text, mentions, emojis, runs)
             }
-            None => (String::new(), Vec::new()),
+            None => (String::new(), Vec::new(), Vec::new(), Vec::new()),
         };
 
         self.clear_anchors();
         let buffer = self.imp().text_view.buffer();
         buffer.set_text(&text);
+
+        // Formatting and custom emoji carried by a draft or an edited message
+        // come back as tags and anchors, so they stay editable and are sent
+        // again as entities.
+        let has_formatting = !runs.is_empty() || !emojis.is_empty();
+        for run in runs {
+            let start_iter = buffer.iter_at_offset(run.start as i32);
+            let end_iter = buffer.iter_at_offset(run.end as i32);
+            buffer.apply_tag(&self.format_tag(&run.format), &start_iter, &end_iter);
+        }
+        for (start_offset, end_offset, custom_emoji_id) in emojis {
+            if start_offset >= end_offset {
+                continue;
+            }
+            let start = buffer.create_mark(None, &buffer.iter_at_offset(start_offset), false);
+            let end = buffer.create_mark(None, &buffer.iter_at_offset(end_offset), true);
+            self.imp()
+                .custom_emojis
+                .borrow_mut()
+                .push(imp::CustomEmojiAnchor {
+                    start,
+                    end,
+                    custom_emoji_id,
+                });
+        }
+        if has_formatting && mentions.is_empty() {
+            self.text_buffer_changed();
+        }
 
         // Re-anchor mention entities carried by drafts so they survive further
         // edits and still go out as real mentions when the message is sent.
@@ -710,9 +1079,9 @@ impl MessageEntry {
         buffer.insert(
             &mut start_iter,
             &format!(
-                "{}{} ",
+                "{}/{} ",
                 if needs_space { " " } else { "" },
-                &format!("/{}", command.trim_start_matches('/'))
+                command.trim_start_matches('/')
             ),
         );
         buffer.end_user_action();
@@ -1044,6 +1413,50 @@ impl MessageEntry {
     }
 }
 
+impl MessageEntry {
+    pub(crate) fn connect_edit_last_message<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("edit-last-message", true, move |values| {
+            let obj = values[0].get::<Self>().unwrap();
+            f(&obj);
+            None
+        })
+    }
+}
+
+/// The "Formatting" section added to the text view's context menu.
+fn format_menu() -> gtk::gio::Menu {
+    use gettextrs::gettext;
+
+    let section = gtk::gio::Menu::new();
+    for (label, target) in [
+        (gettext("_Bold"), "bold"),
+        (gettext("_Italic"), "italic"),
+        (gettext("_Underline"), "underline"),
+        (gettext("_Strikethrough"), "strike"),
+        (gettext("_Monospace"), "code"),
+        (gettext("S_poiler"), "spoiler"),
+        (gettext("_Quote"), "quote"),
+    ] {
+        let item = gtk::gio::MenuItem::new(Some(&label), None);
+        item.set_action_and_target_value(Some("message-entry.format"), Some(&target.to_variant()));
+        section.append_item(&item);
+    }
+    section.append(Some(&gettext("Add _Link…")), Some("message-entry.link"));
+    section.append(
+        Some(&gettext("_Clear Formatting")),
+        Some("message-entry.clear-format"),
+    );
+
+    let submenu = gtk::gio::Menu::new();
+    submenu.append_section(None, &section);
+    let menu = gtk::gio::Menu::new();
+    menu.append_submenu(Some(&gettext("Formatting")), &submenu);
+    menu
+}
+
 impl Default for MessageEntry {
     fn default() -> Self {
         Self::new()
@@ -1053,6 +1466,20 @@ impl Default for MessageEntry {
 #[cfg(test)]
 mod tests {
     use super::char_index_of_utf16;
+    use super::enter_sends;
+
+    #[test]
+    fn enter_key_modes() {
+        // Default: Enter sends, a modifier breaks the line.
+        assert!(enter_sends(false, false, false));
+        assert!(!enter_sends(false, true, false));
+        assert!(!enter_sends(false, false, true));
+        // "Send with Ctrl+Enter": only Ctrl+Enter sends.
+        assert!(!enter_sends(true, false, false));
+        assert!(enter_sends(true, true, false));
+        assert!(!enter_sends(true, false, true));
+        assert!(!enter_sends(true, true, true));
+    }
     use super::command_prefix;
     use super::command_token_len;
     use super::filter_commands;

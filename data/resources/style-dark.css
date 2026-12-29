@@ -1,5 +1,5 @@
-/* Keep in sync with `messagebubble:not(.outgoing)` below; the bubble tail reads this. */
-@define-color message_bubble_bg #262626;
+/* Flat equivalent of @card_bg_color over @window_bg_color (see style.css). */
+@define-color message_bubble_bg #343437;
 
 #new-login-icon {
   background-color: @dark_2;
@@ -14,24 +14,19 @@ messagesticker.needs-repainting > overlay > widget > widget {
   filter: invert(1);
 }
 
-messagebubble.outgoing {
-  color: @accent_fg_color;
+/* The accent tint of an open context menu needs more weight on dark cards. */
+listview.chat-history > row.menu-active messagebubble {
+  background-image: linear-gradient(alpha(@accent_bg_color, 0.3), alpha(@accent_bg_color, 0.3));
 }
 
-messagebubble.outgoing.location circularprogressbar {
-  color: @accent_fg_color;
-}
-
-messagebubble.document.outgoing .file > overlay > statusindicator {
-  color: white;
+/* The composer's upward shadow while the history is scrolled up. */
+.scrolled-up .chat-composer .message-entry > overlay > entry {
+  box-shadow: 0 1px 3px 1px rgba(0, 0, 6, 0.09),
+              0 -8px 16px -8px rgba(0, 0, 0, 0.24);
 }
 
 .event-row {
   background-color: alpha(#404040, 0.8);
-}
-
-.chat-list row .unread-count-muted {
-  background-color: @dark_2;
 }
 
 .sender-text-red {

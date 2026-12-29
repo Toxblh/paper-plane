@@ -18,6 +18,10 @@ use crate::utils;
 /// disconnected when the row is recycled for another chat.
 const TOGGLED_HANDLER_KEY: &str = "papl-toggled-handler";
 
+/// The folder id that makes the window create a folder (`createChatFolder`) on save
+/// instead of editing an existing one. TDLib folder ids start at 1.
+pub(crate) const NEW_FOLDER_ID: i32 = 0;
+
 /// Which membership set a chat list edits: the included chats or the excluded chats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Membership {
@@ -32,6 +36,8 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/chat_folder/edit_window.ui")]
     pub(crate) struct EditWindow {
         pub(super) session: RefCell<Option<ui::Session>>,
+        /// The window the dialog is presented over.
+        pub(super) parent: glib::WeakRef<gtk::Window>,
         pub(super) chat_folder_id: Cell<i32>,
         /// The folder as fetched, kept so any fields the editor doesn't surface survive a save.
         pub(super) folder: RefCell<Option<tdlib::types::ChatFolder>>,
@@ -86,7 +92,7 @@ mod imp {
     impl ObjectSubclass for EditWindow {
         const NAME: &'static str = "PaplSidebarChatFolderEditWindow";
         type Type = super::EditWindow;
-        type ParentType = adw::Window;
+        type ParentType = adw::Dialog;
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
@@ -113,8 +119,7 @@ mod imp {
     }
 
     impl WidgetImpl for EditWindow {}
-    impl WindowImpl for EditWindow {}
-    impl AdwWindowImpl for EditWindow {}
+    impl AdwDialogImpl for EditWindow {}
 
     #[gtk::template_callbacks]
     impl EditWindow {
@@ -147,8 +152,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct EditWindow(ObjectSubclass<imp::EditWindow>)
-        @extends gtk::Widget, gtk::Window, adw::Window,
-        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Native, gtk::Root, gtk::ShortcutManager;
+        @extends gtk::Widget, adw::Dialog,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::ShortcutManager;
 }
 
 impl EditWindow {
@@ -157,13 +162,15 @@ impl EditWindow {
         session: &ui::Session,
         chat_folder_id: i32,
     ) -> Self {
-        let obj: Self = glib::Object::builder()
-            .property("transient-for", parent)
-            .build();
+        let obj: Self = glib::Object::new();
 
         let imp = obj.imp();
+        imp.parent.set(parent);
         imp.session.replace(Some(session.clone()));
         imp.chat_folder_id.set(chat_folder_id);
+        if chat_folder_id == NEW_FOLDER_ID {
+            obj.set_title(&gettextrs::gettext("New Folder"));
+        }
 
         if let Some(model) = session.model() {
             // Feed both the main and archived chat lists so archived chats can be included
@@ -178,8 +185,23 @@ impl EditWindow {
             imp.exclude_filter_model.set_model(Some(&combined()));
         }
 
+        // A folder that does not exist yet has no invite links: the page
+        // appears when the saved folder is edited.
+        if chat_folder_id != NEW_FOLDER_ID
+            && let Some(stack) = utils::descendant::<_, adw::ViewStack>(&obj)
+        {
+            super::invite_links::add_page(&stack, session, chat_folder_id);
+        }
+
         obj.load_folder();
         obj
+    }
+
+    /// Shows the editor over the window given at construction: a bottom
+    /// sheet on a phone, a floating dialog on a wide window.
+    pub(crate) fn present(&self) {
+        let parent = self.imp().parent.upgrade();
+        AdwDialogExt::present(self, parent.as_ref());
     }
 
     /// Filters a chat list to titles containing that tab's search text (case-insensitive).
@@ -290,15 +312,20 @@ impl EditWindow {
             #[weak(rename_to = obj)]
             self,
             async move {
-                let folder =
-                    match tdlib::functions::get_chat_folder(chat_folder_id, client_id).await {
-                        Ok(tdlib::enums::ChatFolder::ChatFolder(folder)) => folder,
-                        Err(e) => {
-                            log::warn!("Failed to load chat folder: {e:?}");
-                            obj.set_content_sensitive(true);
-                            return;
-                        }
-                    };
+                // A folder that is being created starts empty; there is nothing to fetch.
+                let loaded = if chat_folder_id == NEW_FOLDER_ID {
+                    Ok(tdlib::enums::ChatFolder::ChatFolder(Default::default()))
+                } else {
+                    tdlib::functions::get_chat_folder(chat_folder_id, client_id).await
+                };
+                let folder = match loaded {
+                    Ok(tdlib::enums::ChatFolder::ChatFolder(folder)) => folder,
+                    Err(e) => {
+                        log::warn!("Failed to load chat folder: {e:?}");
+                        obj.set_content_sensitive(true);
+                        return;
+                    }
+                };
 
                 let imp = obj.imp();
                 imp.name_entry.set_text(&folder.name.text.text);
@@ -491,8 +518,19 @@ impl EditWindow {
             #[weak(rename_to = obj)]
             self,
             async move {
-                match tdlib::functions::edit_chat_folder(chat_folder_id, folder, client_id).await {
-                    Ok(_) => obj.close(),
+                let result = if chat_folder_id == NEW_FOLDER_ID {
+                    tdlib::functions::create_chat_folder(folder, client_id)
+                        .await
+                        .map(|_| ())
+                } else {
+                    tdlib::functions::edit_chat_folder(chat_folder_id, folder, client_id)
+                        .await
+                        .map(|_| ())
+                };
+                match result {
+                    Ok(()) => {
+                        obj.close();
+                    }
                     Err(e) => utils::show_toast(
                         &obj,
                         gettext_f("Failed to save folder: {error}", &[("error", &e.message)]),

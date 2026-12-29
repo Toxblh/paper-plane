@@ -1,8 +1,5 @@
 using Gtk 4.0;
 
-template $PaplMessageBase {
-  GestureLongPress {
-    touch-only: true;
-    pressed => $on_long_pressed() swapped;
-  }
-}
+// The menu gestures (right click, long press) live on the message row: see
+// `Row::setup_gestures` in `mod.rs`.
+template $PaplMessageBase {}

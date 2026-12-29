@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 
+use gettextrs::gettext;
 use glib::Properties;
 use glib::clone;
 use gtk::CompositeTemplate;
@@ -39,6 +40,8 @@ mod imp {
         pub(super) stack: TemplateChild<gtk::Stack>,
         #[template_child]
         pub(super) scroller: TemplateChild<gtk::ScrolledWindow>,
+        #[template_child]
+        pub(super) empty_page: TemplateChild<adw::StatusPage>,
     }
 
     #[glib::object_subclass]
@@ -112,12 +115,31 @@ mod imp {
         /// no list bound (session/folder still attaching) or a list still
         /// fetching before its first chats arrive.
         fn update_placeholder(&self) {
-            let loading_and_empty = match self.obj().chat_list() {
-                None => true,
-                Some(list) => list.loading() && list.n_items() == 0,
+            let page = match self.obj().chat_list() {
+                None => "loading",
+                Some(list) if list.n_items() > 0 => "list",
+                Some(list) if list.loading() => "loading",
+                Some(list) => {
+                    let (title, description) = match list.list_type().0 {
+                        tdlib::enums::ChatList::Archive => (
+                            gettext("No Archived Chats"),
+                            gettext("Chats you archive are kept here."),
+                        ),
+                        tdlib::enums::ChatList::Main => (
+                            gettext("No Chats"),
+                            gettext("Start a conversation from your contacts."),
+                        ),
+                        tdlib::enums::ChatList::Folder(_) => (
+                            gettext("No Chats in This Folder"),
+                            gettext("Add chats to the folder in its settings."),
+                        ),
+                    };
+                    self.empty_page.set_title(&title);
+                    self.empty_page.set_description(Some(&description));
+                    "empty"
+                }
             };
-            self.stack
-                .set_visible_child_name(if loading_and_empty { "loading" } else { "list" });
+            self.stack.set_visible_child_name(page);
         }
 
         pub(crate) fn set_selected_chat(&self, selected_chat: Option<&model::Chat>) {

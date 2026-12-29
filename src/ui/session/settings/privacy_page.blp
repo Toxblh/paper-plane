@@ -1,0 +1,136 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsPrivacyPage : Adw.NavigationPage {
+  title: _("Privacy and Security");
+  tag: "privacy";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup {
+        title: _("Security");
+
+        Adw.ActionRow blocked_row {
+          title: _("Blocked Users");
+          activatable: true;
+
+          [suffix]
+          Image {
+            icon-name: "go-next-symbolic";
+          }
+        }
+
+        Adw.ActionRow two_step_row {
+          title: _("Two-Step Verification");
+          activatable: true;
+
+          [suffix]
+          Image {
+            icon-name: "go-next-symbolic";
+          }
+        }
+
+        Adw.ActionRow sessions_row {
+          title: _("Devices");
+          activatable: true;
+
+          [suffix]
+          Image {
+            icon-name: "go-next-symbolic";
+          }
+        }
+
+        Adw.ActionRow passcode_row {
+          title: _("Passcode Lock");
+          activatable: true;
+
+          [suffix]
+          Image {
+            icon-name: "go-next-symbolic";
+          }
+        }
+
+        Adw.ActionRow change_number_row {
+          title: _("Change Phone Number");
+          activatable: true;
+
+          [suffix]
+          Image {
+            icon-name: "go-next-symbolic";
+          }
+        }
+      }
+
+      Adw.PreferencesGroup privacy_group {
+        title: _("Privacy");
+      }
+
+      Adw.PreferencesGroup {
+        title: _("Messages");
+
+        Adw.SwitchRow read_date_row {
+          title: _("Show Read Time");
+          subtitle: _("When off, you also can't see when others read your messages");
+          sensitive: false;
+        }
+
+        Adw.SwitchRow new_chats_row {
+          title: _("Messages from Unknown Users");
+          subtitle: _("Turning this off requires Telegram Premium");
+          sensitive: false;
+        }
+
+        Adw.ComboRow auto_delete_row {
+          title: _("Auto-Delete in New Chats");
+          subtitle: _("Messages in chats you start are deleted after this time");
+          sensitive: false;
+        }
+      }
+
+      Adw.PreferencesGroup {
+        title: _("Stories");
+
+        Adw.ActionRow close_friends_row {
+          title: _("Close Friends");
+          subtitle: _("Who sees the stories you post for close friends");
+          activatable: true;
+
+          [suffix]
+          Image {
+            icon-name: "go-next-symbolic";
+          }
+        }
+      }
+
+      Adw.PreferencesGroup {
+        title: _("Delete My Account");
+        description: _("If you do not come online at least once within this period, your account will be deleted along with all messages and contacts.");
+
+        Adw.ComboRow account_ttl_row {
+          title: _("If Away For");
+          sensitive: false;
+
+          model: StringList {
+            strings [
+              _("1 month"),
+              _("3 months"),
+              _("6 months"),
+              _("12 months"),
+              _("18 months"),
+              _("24 months"),
+            ]
+          };
+        }
+
+        Adw.ButtonRow delete_account_row {
+          styles ["destructive-action"]
+
+          title: _("Delete Account Now…");
+        }
+      }
+    };
+  };
+}

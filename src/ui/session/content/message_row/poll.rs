@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
+use adw::prelude::*;
 use gettextrs::gettext;
 use glib::clone;
 use gtk::CompositeTemplate;
 use gtk::glib;
-use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
 use super::base::MessageHandler;
@@ -75,6 +75,14 @@ mod imp {
     impl ui::MessageBaseImpl for MessagePoll {}
 }
 
+/// How the options of a poll are drawn and what a click on one does.
+#[derive(Clone, Copy)]
+struct OptionMode {
+    show_results: bool,
+    allow_multiple: bool,
+    can_get_voters: bool,
+}
+
 glib::wrapper! {
     pub(crate) struct MessagePoll(ObjectSubclass<imp::MessagePoll>)
         @extends gtk::Widget, ui::MessageBase,
@@ -121,10 +129,14 @@ impl MessagePoll {
         let tdlib::enums::MessageContent::MessagePoll(data) = message.content().0 else {
             return;
         };
+        let can_add_option = data.can_add_option;
         let poll = data.poll;
+        // Non-anonymous polls with visible results list who chose what.
+        let can_get_voters = poll.can_get_voters;
 
+        // `parse_formatted_text` yields Pango markup (escaped text plus tags).
         imp.question_label
-            .set_label(&utils::parse_formatted_text(poll.question));
+            .set_markup(&utils::parse_formatted_text(poll.question));
 
         imp.votes_label.set_label(&if poll.total_voter_count == 0 {
             gettext("No votes yet")
@@ -163,11 +175,34 @@ impl MessagePoll {
                 message,
                 index as i32,
                 &option,
-                show_results,
-                allow_multiple,
+                OptionMode {
+                    show_results,
+                    allow_multiple,
+                    can_get_voters,
+                },
                 quiz_correct.as_deref(),
             );
             imp.options_box.append(&row);
+        }
+
+        // Polls that accept options from voters (`messagePoll.can_add_option`).
+        if can_add_option && !is_closed {
+            let add_button = gtk::Button::builder()
+                .label(gettext("Add an Option"))
+                .halign(gtk::Align::Center)
+                .build();
+            add_button.add_css_class("poll-vote");
+            add_button.connect_clicked(clone!(
+                #[weak]
+                message,
+                move |button| {
+                    let button = button.clone();
+                    utils::spawn(async move {
+                        add_poll_option(&button, &message).await;
+                    });
+                }
+            ));
+            imp.options_box.append(&add_button);
         }
 
         // Multiple-answer polls accumulate a selection and submit it with one button.
@@ -218,10 +253,14 @@ impl MessagePoll {
         message: &model::Message,
         index: i32,
         option: &tdlib::types::PollOption,
-        show_results: bool,
-        allow_multiple: bool,
+        mode: OptionMode,
         quiz_correct: Option<&[i32]>,
     ) -> gtk::Widget {
+        let OptionMode {
+            show_results,
+            allow_multiple,
+            can_get_voters,
+        } = mode;
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(2)
@@ -230,6 +269,7 @@ impl MessagePoll {
         let top = gtk::Box::builder().spacing(6).build();
         let text = gtk::Label::builder()
             .label(utils::parse_formatted_text(option.text.clone()))
+            .use_markup(true)
             .xalign(0.0)
             .wrap(true)
             .hexpand(true)
@@ -288,8 +328,26 @@ impl MessagePoll {
             .build();
         button.add_css_class("poll-option");
 
-        // Voting is only possible before results are shown.
-        button.set_sensitive(!show_results);
+        // With results shown, an option of a non-anonymous poll opens the
+        // list of its voters instead of voting.
+        if show_results {
+            let has_voters = can_get_voters && option.voter_count > 0;
+            button.set_sensitive(has_voters);
+            if has_voters {
+                button.set_tooltip_text(Some(&gettext("Show who voted")));
+                let option_text = option.text.text.clone();
+                let voter_count = option.voter_count;
+                button.connect_clicked(clone!(
+                    #[weak]
+                    message,
+                    move |button| {
+                        present_voters(button, &message, index, &option_text, voter_count)
+                    }
+                ));
+            }
+            return button.upcast();
+        }
+
         button.connect_clicked(clone!(
             #[weak(rename_to = obj)]
             self,
@@ -315,5 +373,215 @@ impl MessagePoll {
                 log::warn!("Failed to answer a poll: {e:?}");
             }
         });
+    }
+}
+
+/// How many voters one `getPollVoters` request asks for (the schema's cap).
+const VOTERS_PAGE: i32 = 50;
+
+/// Opens the list of who chose option `option_id` (`getPollVoters`), loaded
+/// page by page.
+fn present_voters(
+    parent: &impl IsA<gtk::Widget>,
+    message: &model::Message,
+    option_id: i32,
+    option_text: &str,
+    voter_count: i32,
+) {
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    let more_button = gtk::Button::builder()
+        .label(gettext("Show More"))
+        .halign(gtk::Align::Center)
+        .css_classes(["pill"])
+        .visible(false)
+        .build();
+    let spinner = adw::Spinner::builder()
+        .halign(gtk::Align::Center)
+        .width_request(24)
+        .height_request(24)
+        .build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    content.append(
+        &gtk::Label::builder()
+            .label(option_text)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .build(),
+    );
+    content.append(&list);
+    content.append(&spinner);
+    content.append(&more_button);
+
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    toolbar.set_content(Some(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .child(&adw::Clamp::builder().child(&content).build())
+            .build(),
+    ));
+    let dialog = adw::Dialog::builder()
+        .title(ngettext_f(
+            "{count} vote",
+            "{count} votes",
+            voter_count as u32,
+            &[("count", &voter_count.to_string())],
+        ))
+        .content_width(360)
+        .child(&toolbar)
+        .build();
+
+    let load_more = {
+        let message = message.downgrade();
+        let (list, more_button, spinner) = (list.clone(), more_button.clone(), spinner.clone());
+        let dialog = dialog.downgrade();
+        std::rc::Rc::new(move || {
+            let Some(message) = message.upgrade() else {
+                return;
+            };
+            let (list, more_button, spinner) = (list.clone(), more_button.clone(), spinner.clone());
+            let dialog = dialog.clone();
+            more_button.set_visible(false);
+            spinner.set_visible(true);
+            utils::spawn(async move {
+                let chat = message.chat_();
+                let session = chat.session_();
+                let offset = list.observe_children().n_items() as i32;
+                let result = tdlib::functions::get_poll_voters(
+                    chat.id(),
+                    message.id(),
+                    option_id,
+                    offset,
+                    VOTERS_PAGE,
+                    session.client_().id(),
+                )
+                .await;
+                spinner.set_visible(false);
+                match result {
+                    Ok(tdlib::enums::PollVoters::PollVoters(voters)) => {
+                        let received = voters.voters.len() as i32;
+                        for voter in voters.voters {
+                            list.append(&voter_row(&session, &voter, dialog.clone()));
+                        }
+                        more_button
+                            .set_visible(received > 0 && offset + received < voters.total_count);
+                    }
+                    Err(e) => {
+                        log::warn!("getPollVoters failed: {e:?}");
+                        if let Some(dialog) = dialog.upgrade() {
+                            utils::show_toast(&dialog, e.message);
+                        }
+                    }
+                }
+            });
+        })
+    };
+    more_button.connect_clicked(clone!(
+        #[strong]
+        load_more,
+        move |_| load_more()
+    ));
+    load_more();
+
+    dialog.present(Some(parent));
+}
+
+fn voter_row(
+    session: &model::ClientStateSession,
+    voter: &tdlib::types::PollVoter,
+    dialog: glib::WeakRef<adw::Dialog>,
+) -> adw::ActionRow {
+    use tdlib::enums::MessageSender;
+
+    let (name, chat_id, avatar_item): (String, i64, Option<glib::Object>) = match &voter.voter_id {
+        MessageSender::User(data) => {
+            let user = session.user_or_fetch(data.user_id);
+            (
+                crate::strings::user_display_name(&user, true),
+                data.user_id,
+                Some(user.upcast()),
+            )
+        }
+        MessageSender::Chat(data) => match session.try_chat(data.chat_id) {
+            Some(chat) => (chat.title(), data.chat_id, Some(chat.upcast())),
+            None => (gettext("Unknown chat"), data.chat_id, None),
+        },
+    };
+    let row = adw::ActionRow::builder()
+        .title(glib::markup_escape_text(&name))
+        .activatable(true)
+        .build();
+    if voter.date > 0 {
+        row.set_subtitle(&crate::strings::format_date_time(voter.date));
+    }
+    let avatar = ui::Avatar::new();
+    avatar.set_size(36);
+    avatar.set_item(avatar_item);
+    row.add_prefix(&avatar);
+    row.connect_activated(move |row| {
+        if let Some(session) = utils::ancestor::<_, ui::Session>(row) {
+            session.select_chat_with_return(chat_id);
+        }
+        if let Some(dialog) = dialog.upgrade() {
+            dialog.close();
+        }
+    });
+    row
+}
+
+/// Asks for the text of a new option and adds it (`addPollOption`).
+async fn add_poll_option(parent: &gtk::Button, message: &model::Message) {
+    let entry = gtk::Entry::builder()
+        .placeholder_text(gettext("Option"))
+        .max_length(100)
+        .activates_default(true)
+        .build();
+    let dialog = adw::AlertDialog::builder()
+        .heading(gettext("Add an Option"))
+        .extra_child(&entry)
+        .build();
+    dialog.add_responses(&[("cancel", &gettext("_Cancel")), ("add", &gettext("_Add"))]);
+    dialog.set_default_response(Some("add"));
+    dialog.set_close_response("cancel");
+    dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
+
+    if dialog.choose_future(Some(parent)).await != "add" {
+        return;
+    }
+    let text = entry.text().trim().to_owned();
+    if text.is_empty() {
+        return;
+    }
+    let chat = message.chat_();
+    let option = tdlib::types::InputPollOption {
+        text: tdlib::types::FormattedText {
+            text,
+            entities: Vec::new(),
+        },
+        media: None,
+    };
+    if let Err(e) = tdlib::functions::add_poll_option(
+        chat.id(),
+        message.id(),
+        option,
+        chat.session_().client_().id(),
+    )
+    .await
+    {
+        log::warn!("addPollOption failed: {e:?}");
+        utils::show_toast(parent, e.message);
     }
 }

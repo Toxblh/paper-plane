@@ -1,0 +1,201 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplGroupCallWindow : Adw.Window {
+  title: _("Video Chat");
+  default-width: 420;
+  default-height: 640;
+  width-request: 320;
+  height-request: 420;
+
+  content: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {
+      title-widget: Adw.WindowTitle window_title {
+        title: _("Video Chat");
+      };
+
+      [start]
+      Image recording_image {
+        visible: false;
+        icon-name: "media-record-symbolic";
+        tooltip-text: _("This video chat is being recorded");
+
+        styles [
+          "error",
+        ]
+      }
+
+      [end]
+      MenuButton {
+        icon-name: "view-more-symbolic";
+        tooltip-text: _("Main Menu");
+        menu-model: menu;
+      }
+    }
+
+    [top]
+    Adw.Banner banner {}
+
+    content: Adw.ToastOverlay toast_overlay {
+      Stack stack {
+        StackPage {
+          name: "loading";
+
+          child: Adw.Spinner {
+            halign: center;
+            valign: center;
+            width-request: 32;
+            height-request: 32;
+          };
+        }
+
+        StackPage {
+          name: "status";
+
+          child: Adw.StatusPage status_page {
+            icon-name: "camera-video-symbolic";
+
+            child: Button start_button {
+              visible: false;
+              label: _("Start Now");
+              halign: center;
+
+              styles [
+                "suggested-action",
+                "pill",
+              ]
+            };
+          };
+        }
+
+        StackPage {
+          name: "list";
+
+          child: ScrolledWindow {
+            hscrollbar-policy: never;
+
+            Adw.Clamp {
+              margin-top: 12;
+              margin-bottom: 12;
+              margin-start: 12;
+              margin-end: 12;
+
+              Box {
+                orientation: vertical;
+                spacing: 12;
+
+                ListBox verification_list {
+                  visible: false;
+                  selection-mode: none;
+
+                  styles [
+                    "boxed-list",
+                  ]
+
+                  Adw.ActionRow verification_row {
+                    title: _("Encryption");
+                    tooltip-text: _("If every participant sees the same emoji, this call is end-to-end encrypted.");
+
+                    styles [
+                      "property",
+                    ]
+                  }
+                }
+
+                ListBox participants_list {
+                  selection-mode: none;
+                  valign: start;
+
+                  styles [
+                    "boxed-list",
+                  ]
+                }
+
+                Button more_button {
+                  visible: false;
+                  label: _("Show More");
+                  halign: center;
+
+                  styles [
+                    "pill",
+                  ]
+                }
+              }
+            }
+          };
+        }
+      }
+    };
+
+    [bottom]
+    Box {
+      halign: center;
+      spacing: 18;
+      margin-top: 12;
+      margin-bottom: 12;
+
+      ToggleButton mute_button {
+        icon-name: "microphone-sensitivity-muted-symbolic";
+        tooltip-text: _("Mute");
+        sensitive: false;
+
+        styles [
+          "circular",
+          "call-button",
+        ]
+      }
+
+      ToggleButton hand_button {
+        // The icon theme has no raised hand.
+        label: "✋";
+        tooltip-text: _("Raise Hand");
+        sensitive: false;
+
+        styles [
+          "circular",
+          "call-button",
+        ]
+      }
+
+      Button join_button {
+        label: _("Join");
+
+        styles [
+          "suggested-action",
+          "pill",
+        ]
+      }
+
+      Button leave_button {
+        visible: false;
+        icon-name: "call-stop-symbolic";
+        tooltip-text: _("Leave");
+
+        styles [
+          "circular",
+          "call-button",
+          "destructive-action",
+        ]
+      }
+    }
+  };
+}
+
+menu menu {
+  section {
+    item (_("Invite Members…"), "group-call.invite")
+    item (_("Copy Invite Link"), "group-call.copy-link")
+    item (_("Edit Title…"), "group-call.edit-title")
+  }
+
+  section {
+    item (_("Share Screen"), "group-call.share-screen")
+    item (_("Watch Stream"), "group-call.watch-stream")
+    item (_("Streaming Settings…"), "group-call.rtmp")
+  }
+
+  section {
+    item (_("End Video Chat"), "group-call.end")
+  }
+}

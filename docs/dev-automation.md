@@ -66,6 +66,171 @@ build-aux/dev-drive.sh describe 987654321 123456789
 | `auto-send-text` | `(xs)` chat, text | send a text message |
 | `auto-react` | `(xxs)` chat, message, emoji | add a reaction |
 | `auto-show-proxies` | — | open the active client's proxy window |
+| `auto-session-action` | `s` name | activate a parameterless action on the session view |
+| `auto-action` | `(ss)` name, parameter | activate any widget action; outcome → `action.txt` |
+| `auto-click` | `s` target | activate a widget found by label, title, tooltip or id; outcome → `click.txt` |
+| `auto-type` | `s` text | replace the text of the focused (or first) text field; outcome → `type.txt` |
+| `auto-dump-ui` | — | visible widget tree of the topmost dialog → `ui.txt` |
+| `auto-back` | — | pop one page of the topmost navigation view |
+| `auto-scroll-top` | `d` pixels | scroll the content of the topmost dialog |
+| `auto-scroll-by` | `d` pixels | scroll the open chat (negative = older) |
+| `auto-close-dialogs` | — | close every popover, `AdwDialog` and secondary window |
+| `auto-user-info` | `x` chat | open a chat's profile window |
+| `auto-message-menu` | `x` message | open the context menu of an on-screen message |
+| `auto-screenshot-popover` | — | render the open popover → `popover.png` |
+| `auto-resize` | `(ii)` width, height | give every window this logical size, now and later → `resize.txt` |
+| `auto-measure` | — | what does not fit a phone on the topmost surface → `measure.txt` |
+| `auto-long-press` | `s` target | replay a touch long press on a widget → `longpress.txt` |
+
+## Reaching any screen
+
+Four generic actions cover navigation, so a new screen needs no bridge action
+of its own.
+
+**`auto-action`** runs a widget action by its full name. The parameter is the
+action target in GVariant text form, or an empty string for none:
+
+```sh
+build-aux/dev-drive.sh action session.show-preferences
+build-aux/dev-drive.sh action-s preferences.open-page privacy      # 'privacy'
+build-aux/dev-drive.sh action-x session.show-gifts 2               # int64 2
+build-aux/dev-drive.sh action-xx session.open-story 2 1            # (int64 2, int64 1)
+build-aux/dev-drive.sh action chat-history.view-info
+build-aux/dev-drive.sh action session.open-story "(int64 2, int32 1)"   # any other signature
+```
+
+The action is looked up from the topmost popover or dialog first, then in the
+top window, then in the main window; the first visible widget that knows the
+name runs it. Actions whose owner is not on screen (a row action of a list
+that is not shown) cannot be reached this way. `action.txt` says which widget
+ran it, or that none did, and the driver exits non-zero in that case. A
+disabled action still reports `ok` and does nothing (GTK does not tell the two
+apart): `session.show-saved-topics`, for one, is enabled only while the Saved
+Messages chat is open.
+
+**`auto-click`** activates what a person would click. The target is matched,
+ignoring case, against each visible widget's Blueprint id, label text, row
+title, page title and tooltip — an exact match first, otherwise "contains".
+Append `#N` for the N-th match. The match need not be the clickable widget
+itself: the nearest enclosing button, list row, grid item, switch or check
+button is activated. Only the topmost surface is searched (an open popover,
+else the topmost `AdwDialog`, else the top window), which is what makes
+sub-pages reachable:
+
+```sh
+build-aux/dev-drive.sh action session.show-preferences
+build-aux/dev-drive.sh click "Privacy and Security"
+build-aux/dev-drive.sh click "Blocked Users"
+build-aux/dev-drive.sh screenshot docs/screens/demo/blocked.png
+build-aux/dev-drive.sh back            # one page up
+build-aux/dev-drive.sh close-dialogs   # back to the bare main window
+```
+
+When nothing matches, `click.txt` lists every string that was visible. A widget
+that reacts to a raw click only (no button, row or action behind it) gets
+"pressed" and "released" replayed on its click gestures, which is how the
+sticker picker opens: `build-aux/dev-drive.sh click emoji_button`. Handlers
+that read the pointer position or the event itself see none.
+
+**`auto-dump-ui`** (`dev-drive.sh ui`) prints the same strings as an indented
+tree with widget types. It is the quick way to find a click target and to
+check what a screen shows without opening the screenshot.
+
+**`auto-close-dialogs`** returns to the main window, so screens can be visited
+one after another in a single run.
+
+`auto-screenshot` renders the top window: a secondary window (profile,
+contacts, preferences) when one is open, otherwise the main window with any
+`AdwDialog` on it. Popovers live on their own surface and are not part of that
+picture; `auto-screenshot-popover` (`dev-drive.sh popover-shot`) captures the
+open one.
+
+## Phone-size checks
+
+Three actions turn the bridge into a phone test bench (Phosh on a PinePhone
+Pro gives the app about 360×673 logical pixels, 360×400 with the on-screen
+keyboard up; a OnePlus 6T about 432×889).
+
+```sh
+build-aux/dev-drive.sh resize 360 673     # prints what each window got and its minimum size
+build-aux/dev-drive.sh open 2
+build-aux/dev-drive.sh measure            # findings for the topmost popover, dialog or window
+build-aux/dev-drive.sh long-press message:1063256064   # the touch way to the message menu
+build-aux/dev-drive.sh long-press "Weekend Hikers"     # ... and to a chat row's menu
+build-aux/dev-drive.sh resize 0 0         # new windows keep their own size again
+```
+
+**`auto-resize`** sets the size of every open window and of each window
+opened later, as a phone shell that maximises everything does. A window whose
+minimum size is larger keeps that size: `resize.txt` then starts with
+`error: other size` and lists, under the window, the chain of widgets with the
+largest minimum width down to the one that forces it. While a size is set the
+bridge also makes the rest of the picture match a Linux phone: text is laid
+out at 96 dpi (macOS defaults to 72, which shrinks every label and moves the
+`sp` breakpoints from 560 px to 420 px), and header bars outside dialogs draw
+no window buttons (a phone shell has none; macOS would keep room for its own).
+
+**`auto-measure`** walks the topmost surface and writes one line per finding,
+equal lines counted (`(xN)`):
+
+| Line | Meaning |
+| --- | --- |
+| `[past-edge] x A..B of W` | allocated outside the surface; only the outermost such widget is listed |
+| `[min-width] N > W` | the innermost widget whose minimum width is above the surface width |
+| `[scrolls-sideways] content N in M` | a scrolled window whose content is wider than it |
+| `[small-target] WxH` | a button, switch, row or click-gesture widget under 44×44 (border box) |
+| `[ellipsized]` | a label that is cut with an ellipsis |
+| `[popover-larger-than-window]` | the open popover does not fit the window |
+
+Each line ends with the widget (type, id, text) and `in` its nearest named or
+application-defined ancestors. Overlay scrollbars show up as a `GtkGizmo`
+a few pixels past the edge; that one is harmless.
+
+**`auto-long-press`** finds the widget as `auto-click` does (`message:ID` for a
+message of the open chat) and emits `pressed` on the first `GtkGestureLongPress`
+on it, inside it or on an ancestor. When there is none, `longpress.txt` names
+the widgets nearby that react to the secondary button only, which is the list
+of menus a phone user cannot open.
+
+`auto-open-chat` reveals the chat page as a tap on the chat row does, so on
+the collapsed layout the chat is shown, not the list. `navigation.pop`
+(`dev-drive.sh action navigation.pop`) goes back to the list.
+
+The findings of the last full pass are in `docs/MOBILE-AUDIT.md`, the
+screenshots in `docs/screens/mobile/`.
+
+## Demo mode
+
+`PAPER_PLANE_DEMO=1` replaces TDLib with an in-process account made of
+fixtures (`src/demo/`), so every screen has content without a login or a
+network. On macOS:
+
+```sh
+PAPER_PLANE_DEMO=1 build-aux/dev-run-mac.sh start
+source /tmp/pp-dev/env
+build-aux/dev-drive.sh list-chats
+build-aux/dev-drive.sh open 5                    # the chat with every media type
+build-aux/dev-drive.sh screenshot /tmp/media.png
+build-aux/dev-run-mac.sh stop
+```
+
+The fixture world: ten users (Alice Freeman, Boris Ivanov, Chen Wei, Daria
+Sokolova, Emma Larsen, Farid Karimov, Grace Okafor, a bot, a blocked account
+and the own one), a group (`-1000000000100`), a channel (`-1000000000101`)
+with a comment thread, a basic group (`-200`), Saved Messages with three
+topics, two chat folders, stories, a sticker set, calls, scheduled messages.
+Chat ids of private chats are the user ids 2–7.
+
+What a request gets, in order: a fixture handler; `ok` for functions that
+only acknowledge; an empty list for a fixed set of read-only functions; error
+404 "Not available in demo mode" for the rest. Sent messages, edits,
+deletions, reactions, poll votes, pins, drafts and read state are applied to
+the world and announced with the updates TDLib would send. Every reply is
+checked against `vendor/tdlib-rs/tl/api.tl` before it is delivered; a fixture
+that does not fit is logged as `Demo mode: bad reply to …` and answered as
+error 500 instead of crashing the app.
+
+Reference screenshots made this way are in `docs/screens/demo/`.
 
 ## Test data center
 

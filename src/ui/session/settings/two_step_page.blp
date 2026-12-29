@@ -1,0 +1,177 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSettingsTwoStepPage : Adw.NavigationPage {
+  title: _("Two-Step Verification");
+  tag: "two-step";
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.PreferencesPage {
+      Adw.PreferencesGroup {
+        description: _("An additional password that is asked for when you log in on a new device, after the code.");
+
+        Adw.ActionRow status_row {
+          title: _("Password");
+          subtitle: _("Loading…");
+        }
+      }
+
+      Adw.PreferencesGroup password_group {
+        title: _("Set a Password");
+        sensitive: false;
+
+        Adw.PasswordEntryRow current_password_row {
+          title: _("Current Password");
+          visible: false;
+        }
+
+        Adw.PasswordEntryRow new_password_row {
+          title: _("New Password");
+        }
+
+        Adw.PasswordEntryRow confirm_password_row {
+          title: _("Repeat the New Password");
+        }
+
+        Adw.EntryRow hint_row {
+          title: _("Hint (optional)");
+        }
+
+        Adw.EntryRow initial_recovery_email_row {
+          title: _("Recovery Email (optional)");
+          input-purpose: email;
+        }
+
+        Adw.ButtonRow save_password_row {
+          styles ["suggested-action"]
+
+          title: _("Set Password");
+        }
+
+        Adw.ButtonRow remove_password_row {
+          styles ["destructive-action"]
+
+          title: _("Turn Password Off");
+          visible: false;
+        }
+      }
+
+      Adw.PreferencesGroup recovery_group {
+        title: _("Recovery Email");
+        description: _("Used to reset the password if you forget it. Enter the current password above to change it.");
+        visible: false;
+
+        Adw.ActionRow recovery_status_row {
+          title: _("Recovery Email");
+        }
+
+        Adw.EntryRow recovery_email_row {
+          title: _("New Recovery Email");
+          input-purpose: email;
+          show-apply-button: true;
+        }
+
+        Adw.ButtonRow show_recovery_email_row {
+          title: _("Show the Recovery Email");
+        }
+      }
+
+      Adw.PreferencesGroup recovery_code_group {
+        title: _("Confirm the Recovery Email");
+        visible: false;
+
+        Adw.EntryRow recovery_code_row {
+          title: _("Code from the Email");
+          show-apply-button: true;
+        }
+
+        Adw.ButtonRow resend_recovery_code_row {
+          title: _("Send the Code Again");
+        }
+
+        Adw.ButtonRow cancel_recovery_row {
+          title: _("Cancel the Change");
+        }
+      }
+
+      Adw.PreferencesGroup forgot_group {
+        title: _("Forgot the Password?");
+        description: _("A code sent to the recovery email lets you set a new password. Without the email, the password can be reset after a waiting period of 7 days.");
+        visible: false;
+
+        Adw.ActionRow reset_status_row {
+          title: _("Password Reset");
+          visible: false;
+        }
+
+        Adw.ButtonRow request_recovery_row {
+          title: _("Send a Recovery Code by Email");
+        }
+
+        Adw.EntryRow password_recovery_code_row {
+          title: _("Code from the Email");
+          show-apply-button: true;
+          visible: false;
+        }
+
+        Adw.PasswordEntryRow recovered_password_row {
+          title: _("New Password (empty turns it off)");
+          visible: false;
+        }
+
+        Adw.EntryRow recovered_hint_row {
+          title: _("Hint (optional)");
+          visible: false;
+        }
+
+        Adw.ButtonRow recover_password_row {
+          styles ["suggested-action"]
+
+          title: _("Recover the Password");
+          visible: false;
+        }
+
+        Adw.ButtonRow reset_password_row {
+          styles ["destructive-action"]
+
+          title: _("Reset the Password");
+        }
+
+        Adw.ButtonRow cancel_reset_row {
+          title: _("Cancel the Reset");
+          visible: false;
+        }
+      }
+
+      Adw.PreferencesGroup login_email_group {
+        title: _("Login Email");
+        description: _("Login codes can be sent to this address instead of by SMS.");
+        sensitive: false;
+
+        Adw.ActionRow login_email_status_row {
+          title: _("Login Email");
+        }
+
+        Adw.EntryRow login_email_row {
+          title: _("New Login Email");
+          input-purpose: email;
+          show-apply-button: true;
+        }
+
+        Adw.EntryRow login_email_code_row {
+          title: _("Code from the Email");
+          show-apply-button: true;
+          visible: false;
+        }
+
+        Adw.ButtonRow resend_login_email_code_row {
+          title: _("Send the Code Again");
+          visible: false;
+        }
+      }
+    };
+  };
+}

@@ -1,17 +1,36 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <interface>
 
+  <menu id="pinned_more_menu">
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Unpin for Everyone</attribute>
+        <attribute name="action">chat-history.unpin-shown</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Hide Pinned Panel</attribute>
+        <attribute name="action">chat-history.hide-pinned</attribute>
+      </item>
+    </section>
+  </menu>
+
   <template class="PaplChatHistory" parent="AdwBin">
     <child>
       <object class="GtkOverlay" id="send_overlay">
         <child>
           <object class="AdwToastOverlay" id="toast_overlay">
             <property name="child">
-          <object class="AdwToolbarView">
+          <object class="AdwToolbarView" id="toolbar_view">
+        <!-- The composer floats over the list; the newest row is padded by the
+             bottom bar's height (see ChatHistory::update_bottom_inset). -->
+        <property name="extend-content-to-bottom-edge">True</property>
         <child type="top">
           <object class="GtkOverlay">
             <child>
               <object class="AdwHeaderBar">
+                <style>
+                  <class name="chat-header"/>
+                </style>
                 <child type="start">
                   <object class="GtkButton" id="back_button">
                     <property name="visible">False</property>
@@ -108,6 +127,14 @@
                     <property name="action-name">chat-history.search</property>
                   </object>
                 </child>
+                <!-- Secret chats: the self-destruct timer button (see
+                     ChatHistory::update_header_extras). -->
+                <child type="end">
+                  <object class="AdwBin" id="header_timer_slot">
+                    <property name="visible">False</property>
+                    <property name="valign">center</property>
+                  </object>
+                </child>
               </object>
             </child>
             <child type="overlay">
@@ -117,8 +144,34 @@
             </child>
           </object>
         </child>
+        <!-- Bars that hide themselves while they have nothing to show: the
+             audio player, the running call, the chat's video chat and the
+             secret chat state notice. -->
+        <child type="top">
+          <object class="GtkBox" id="top_bars">
+            <property name="orientation">vertical</property>
+            <style>
+              <class name="chat-top-bars"/>
+            </style>
+            <child>
+              <object class="PaplAudioPlayerBar" id="audio_player_bar"/>
+            </child>
+            <child>
+              <object class="AdwBin" id="call_bar_slot"/>
+            </child>
+            <child>
+              <object class="AdwBin" id="video_chat_bar_slot"/>
+            </child>
+            <child>
+              <object class="PaplSecretChatStateBar" id="secret_chat_state_bar"/>
+            </child>
+          </object>
+        </child>
         <child type="top">
           <object class="GtkBox" id="search_bar">
+            <style>
+              <class name="chat-search-bar"/>
+            </style>
             <property name="visible">False</property>
             <property name="orientation">vertical</property>
             <property name="spacing">6</property>
@@ -137,7 +190,8 @@
                 </child>
                 <child>
                   <object class="GtkButton" id="search_close_button">
-                    <property name="icon-name">pop-close-symbolic</property>
+                    <property name="icon-name">window-close-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Close Search</property>
                     <style>
                       <class name="flat"/>
                     </style>
@@ -166,12 +220,22 @@
           </object>
         </child>
         <child type="top">
+          <!-- Visible while the bar inside is, except under the in-chat search
+               on the one-pane layout (ChatHistory::update_pinned_bar_slot). -->
+          <object class="AdwClamp" id="pinned_bar_slot">
+            <property name="visible">False</property>
+            <property name="maximum-size">600</property>
+            <property name="tightening-threshold">420</property>
+            <property name="child">
           <object class="GtkBox" id="pinned_message_bar">
             <property name="visible">False</property>
             <property name="spacing">8</property>
+            <property name="margin-start">12</property>
+            <property name="margin-end">12</property>
+            <property name="margin-top">6</property>
+            <property name="margin-bottom">6</property>
             <style>
-              <class name="toolbar"/>
-              <class name="pinned-message"/>
+              <class name="pinned-messages-panel"/>
             </style>
             <child>
               <object class="GtkBox" id="pinned_content">
@@ -254,7 +318,7 @@
               </object>
             </child>
             <child>
-              <object class="GtkButton">
+              <object class="GtkButton" id="hide_pinned_button">
                 <property name="icon-name">view-conceal-symbolic</property>
                 <property name="action-name">chat-history.hide-pinned</property>
                 <property name="valign">center</property>
@@ -265,6 +329,23 @@
                 </style>
               </object>
             </child>
+            <!-- One-pane layout: Unpin and Hide fold into this menu, which
+                 leaves the message text 42 px more. -->
+            <child>
+              <object class="GtkMenuButton" id="pinned_more_button">
+                <property name="visible">False</property>
+                <property name="icon-name">view-more-symbolic</property>
+                <property name="valign">center</property>
+                <property name="tooltip-text" translatable="yes">More</property>
+                <property name="menu-model">pinned_more_menu</property>
+                <style>
+                  <class name="flat"/>
+                  <class name="circular"/>
+                </style>
+              </object>
+            </child>
+          </object>
+            </property>
           </object>
         </child>
         <child type="top">
@@ -353,6 +434,16 @@
         <property name="content">
           <object class="GtkOverlay" id="content_overlay">
             <child type="overlay">
+              <object class="GtkBox">
+                <property name="can-target">False</property>
+                <property name="valign">start</property>
+                <property name="height-request">48</property>
+                <style>
+                  <class name="chat-top-backdrop"/>
+                </style>
+              </object>
+            </child>
+            <child type="overlay">
               <object class="GtkBox" id="pinned_view">
                 <property name="visible">False</property>
                 <property name="orientation">vertical</property>
@@ -386,6 +477,16 @@
                         </style>
                       </object>
                     </child>
+                    <child>
+                      <object class="GtkButton" id="unpin_all_button">
+                        <property name="label" translatable="yes">Unpin All</property>
+                        <property name="action-name">chat-history.unpin-all</property>
+                        <property name="valign">center</property>
+                        <style>
+                          <class name="flat"/>
+                        </style>
+                      </object>
+                    </child>
                   </object>
                 </child>
                 <child>
@@ -412,7 +513,7 @@
               </object>
             </child>
             <child type="overlay">
-              <object class="GtkRevealer">
+              <object class="GtkRevealer" id="scroll_down_revealer">
                 <property name="transition-type">slide-up</property>
                 <property name="reveal-child" bind-source="PaplChatHistory"
                   bind-property="sticky" bind-flags="sync-create|invert-boolean"/>
@@ -479,12 +580,14 @@
               <object class="PaplContentBackground" id="background">
                 <property name="vexpand">True</property>
                 <property name="child">
+                  <!-- shortcut: stock overshoot glow; the spring (elastic) overscroll of
+                       the reference look is not ported yet. -->
                   <object class="GtkScrolledWindow" id="scrolled_window">
                     <property name="hscrollbar-policy">never</property>
                     <property name="child">
                       <object class="AdwClampScrollable">
-                        <property name="maximum-size">800</property>
-                        <property name="tightening-threshold">600</property>
+                        <property name="maximum-size">560</property>
+                        <property name="tightening-threshold">560</property>
                         <property name="vscroll-policy">natural</property>
                         <property name="child">
                           <object class="GtkListView" id="list_view">
@@ -502,6 +605,9 @@
       <object class="PaplChatHistoryRow">
         <binding name="item">
           <lookup name="item">GtkListItem</lookup>
+        </binding>
+        <binding name="position">
+          <lookup name="position">GtkListItem</lookup>
         </binding>
       </object>
     </property>
@@ -522,8 +628,11 @@
         </property>
         <child type="bottom">
           <object class="AdwClamp">
-            <property name="maximum-size">800</property>
-            <property name="tightening-threshold">600</property>
+            <property name="maximum-size">600</property>
+            <property name="tightening-threshold">420</property>
+            <style>
+              <class name="chat-input-backdrop"/>
+            </style>
             <property name="child">
               <object class="PaplChatActionBar" id="chat_action_bar">
                 <binding name="chat">
@@ -547,8 +656,38 @@
         <attribute name="action">chat-history.view-info</attribute>
       </item>
       <item>
+        <attribute name="label" translatable="yes">Call</attribute>
+        <attribute name="action">chat-history.call</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Video Call</attribute>
+        <attribute name="action">chat-history.video-call</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Start Video Chat</attribute>
+        <attribute name="action">chat-history.start-video-chat</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Scheduled Messages</attribute>
+        <attribute name="action">chat-history.show-scheduled</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Boosts</attribute>
+        <attribute name="action">chat-history.show-boosts</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
         <attribute name="label" translatable="yes">View as Topics</attribute>
         <attribute name="action">chat-history.view-as-topics</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">View Saved Topics</attribute>
+        <attribute name="action">session.show-saved-topics</attribute>
         <attribute name="hidden-when">action-disabled</attribute>
       </item>
       <item>
@@ -559,6 +698,28 @@
       <item>
         <attribute name="label" translatable="yes">Leave Chat</attribute>
         <attribute name="action">chat-history.leave-chat</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">Encryption Key</attribute>
+        <attribute name="action">chat-history.show-encryption-key</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Set Self-Destruct Timer</attribute>
+        <attribute name="action">chat-history.set-self-destruct-timer</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Close Secret Chat</attribute>
+        <attribute name="action">chat-history.close-secret-chat</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Delete Secret Chat</attribute>
+        <attribute name="action">chat-history.delete-secret-chat</attribute>
         <attribute name="hidden-when">action-disabled</attribute>
       </item>
     </section>

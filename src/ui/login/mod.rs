@@ -1,4 +1,6 @@
 mod code;
+mod email_address;
+mod email_code;
 mod other_device;
 mod password;
 mod phone_number;
@@ -14,6 +16,8 @@ use gtk::glib::clone;
 use gtk::subclass::prelude::*;
 
 pub(crate) use self::code::Code;
+pub(crate) use self::email_address::EmailAddress;
+pub(crate) use self::email_code::EmailCode;
 pub(crate) use self::other_device::OtherDevice;
 pub(crate) use self::password::Password;
 pub(crate) use self::phone_number::PhoneNumber;
@@ -197,6 +201,16 @@ impl Login {
             match animated_bin.child().and_downcast::<Registration>() {
                 Some(registration) => registration.set_model(state),
                 None => animated_bin.set_child(&Registration::from(state)),
+            }
+        } else if let Some(state) = state.downcast_ref::<model::ClientStateAuthEmailAddress>() {
+            match animated_bin.child().and_downcast::<EmailAddress>() {
+                Some(email_address) => email_address.set_model(state),
+                None => animated_bin.set_child(&EmailAddress::from(state)),
+            }
+        } else if let Some(state) = state.downcast_ref::<model::ClientStateAuthEmailCode>() {
+            match animated_bin.child().and_downcast::<EmailCode>() {
+                Some(email_code) => email_code.set_model(state),
+                None => animated_bin.set_child(&EmailCode::from(state)),
             }
         } else {
             unreachable!()
