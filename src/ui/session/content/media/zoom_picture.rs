@@ -148,10 +148,6 @@ impl ZoomPicture {
         self.queue_draw();
     }
 
-    pub(crate) fn has_paintable(&self) -> bool {
-        self.imp().paintable.borrow().is_some()
-    }
-
     /// Back to the fitted, unrotated view.
     pub(crate) fn reset_view(&self) {
         let imp = self.imp();

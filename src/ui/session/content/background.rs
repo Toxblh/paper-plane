@@ -39,6 +39,7 @@ use gtk::graphene;
 use gtk::gsk;
 
 use crate::model;
+use crate::ui;
 use crate::utils;
 use crate::utils::freeform_gradient;
 
@@ -870,6 +871,25 @@ impl Background {
 
     fn apply(&self, background: Option<tdlib::types::Background>, dark: bool, dimming: i32) {
         let imp = self.imp();
+
+        // Anything but the built-in pattern can be of any brightness, in
+        // either colour scheme. The style sheet then gives the date and
+        // unread dividers a pill to stay readable, and drops the fades to
+        // the window colour under the header and behind the composer
+        // (`.custom-wallpaper` in style.css). The fades are outside this
+        // widget, so the chat view gets the class as well.
+        let custom = background.is_some();
+        let history = self.ancestor(ui::ChatHistory::static_type());
+        for widget in [Some(self.upcast_ref::<gtk::Widget>()), history.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if custom {
+                widget.add_css_class("custom-wallpaper");
+            } else {
+                widget.remove_css_class("custom-wallpaper");
+            }
+        }
 
         let key = (background, dark, dimming);
         if imp.applied.borrow().as_ref() == Some(&key) {

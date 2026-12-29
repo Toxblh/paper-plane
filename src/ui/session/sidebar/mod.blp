@@ -132,113 +132,81 @@ template $PaplSidebar: Widget {
               ]
             }
 
-            // The connection state replaces the title while TDLib is not
-            // connected ("Waiting for network…", "Connecting…", "Updating…").
-            title-widget: Stack header_title_stack {
+            title-widget: Stack title_stack {
               hhomogeneous: false;
-              transition-type: crossfade;
 
               StackPage {
-                name: "connection";
+                name: "chats-label";
 
-                child: Box {
-                  halign: center;
-                  spacing: 6;
+                child: Label {
+                  label: _("Chats");
 
-                  Adw.Spinner {
-                    valign: center;
-                  }
-
-                  Label connection_label {
-                    ellipsize: end;
-
-                    styles [
-                      "title",
-                    ]
-                  }
+                  styles [
+                    "title",
+                  ]
                 };
               }
 
               StackPage {
-                name: "title";
+                name: "archive-button";
 
-                child: Stack title_stack {
-                  hhomogeneous: false;
+                child: Button {
+                  action-name: "sidebar.show-archived-chats";
 
-                  StackPage {
-                    name: "chats-label";
+                  Box {
+                    orientation: vertical;
+                    valign: center;
 
-                    child: Label {
-                      label: _("Chats");
+                    Box {
+                      halign: center;
+                      valign: center;
+                      spacing: 3;
 
-                      styles [
-                        "title",
-                      ]
-                    };
-                  }
+                      Label {
+                        label: _("Chats");
+                        ellipsize: end;
+                      }
+                    }
 
-                  StackPage {
-                    name: "archive-button";
+                    Box {
+                      halign: center;
+                      valign: center;
+                      spacing: 3;
 
-                    child: Button {
-                      action-name: "sidebar.show-archived-chats";
+                      Label {
+                        label: _("Archive");
+                        ellipsize: end;
 
-                      Box {
-                        orientation: vertical;
-                        valign: center;
-
-                        Box {
-                          halign: center;
-                          valign: center;
-                          spacing: 3;
-
-                          Label {
-                            label: _("Chats");
-                            ellipsize: end;
-                          }
-                        }
-
-                        Box {
-                          halign: center;
-                          valign: center;
-                          spacing: 3;
-
-                          Label {
-                            label: _("Archive");
-                            ellipsize: end;
-
-                            styles [
-                              "caption",
-                              "dim-label",
-                            ]
-                          }
-
-                          Label archive_unread_label {
-                            label: "6";
-                            valign: center;
-
-                            styles [
-                              "unread-label",
-                            ]
-                          }
-
-                          Image {
-                            icon-name: "arrow1-right-symbolic";
-                            margin-start: 3;
-
-                            styles [
-                              "dim-label",
-                            ]
-                          }
-                        }
+                        styles [
+                          "caption",
+                          "dim-label",
+                        ]
                       }
 
-                      styles [
-                        "flat",
-                        "two-line-window-title",
-                      ]
-                    };
+                      Label archive_unread_label {
+                        label: "6";
+                        valign: center;
+
+                        styles [
+                          "unread-label",
+                        ]
+                      }
+
+                      Image {
+                        icon-name: "arrow1-right-symbolic";
+                        margin-start: 3;
+
+                        styles [
+                          "dim-label",
+                        ]
+                      }
+                    }
                   }
+
+                  styles [
+                    "flat",
+                    "two-line-window-title",
+                  ]
                 };
               }
             };
@@ -319,6 +287,39 @@ template $PaplSidebar: Widget {
           }
         }
 
+        // The connection state ("Waiting for network…", "Connecting…",
+        // "Updating…") is a row of its own under the header: between the
+        // header buttons there are about 60 px on the desktop sidebar and
+        // about 110 px on a phone, which no state fits.
+        [top]
+        Revealer connection_revealer {
+          reveal-child: false;
+
+          child: Box {
+            halign: center;
+            spacing: 6;
+            margin-top: 2;
+            margin-bottom: 4;
+            margin-start: 12;
+            margin-end: 12;
+
+            Adw.Spinner {
+              valign: center;
+              width-request: 16;
+              height-request: 16;
+            }
+
+            Label connection_label {
+              ellipsize: end;
+
+              styles [
+                "caption-heading",
+                "dim-label",
+              ]
+            }
+          };
+        }
+
         // Stories strip (ui/session/stories/strip.rs); hides itself when empty.
         [top]
         $PaplStoriesStrip {
@@ -364,6 +365,9 @@ template $PaplSidebar: Widget {
                 orientation: horizontal;
 
                 ScrolledWindow chat_rail_scroll {
+                  // One pane: the topic list takes the whole width, Back
+                  // returns to the chats.
+                  visible: bind template.compact inverted;
                   width-request: 54;
                   hscrollbar-policy: never;
 

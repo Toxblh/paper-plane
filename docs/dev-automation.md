@@ -80,7 +80,25 @@ build-aux/dev-drive.sh describe 987654321 123456789
 | `auto-screenshot-popover` | — | render the open popover → `popover.png` |
 | `auto-resize` | `(ii)` width, height | give every window this logical size, now and later → `resize.txt` |
 | `auto-measure` | — | what does not fit a phone on the topmost surface → `measure.txt` |
-| `auto-long-press` | `s` target | replay a touch long press on a widget → `longpress.txt` |
+| `auto-long-press` | `s` target | replay a touch long press on a widget → `longpress.txt`; a message is pressed in the middle of its bubble |
+| `auto-double-click` | `s` message | replay a double click on a message of the open chat → `doubleclick.txt` |
+| `auto-secondary-click` | `s` message | replay a right click on a message → `secondaryclick.txt` (message rows have no button-3 gesture of their own, so this reports what it found) |
+| `auto-bench` | `(dd)` px/s, seconds | frame statistics of the main window while the open chat scrolls at that speed (negative = older first, turns at the ends); `0` only counts frames → `bench.txt` |
+| `auto-window` | `s` verb | `close`, `hide`, `minimize` or `present` the main window → `window.txt` |
+
+`auto-click` with `message:ID` opens that message in the media viewer.
+`auto-message-menu` goes the way a click does (`MessageMenu::rebind`, then
+`present_for` on the message's `MessageBase`): parenting the shared menu to
+the row itself crashes when the row is finalised.
+
+`startup.txt` is written once per run: milliseconds from the bridge set-up
+to the first frame of the main window and to the first mapped chat row.
+
+A screenshot is taken in the `after-paint` of the next frame. Between
+`queue_draw` and that frame a widget has no render node, and the header snow
+redraws 25 times a second, so a capture at any other moment is empty when the
+frame clock is slow (macOS drops it to about 5 Hz while the window is not on
+an active display).
 
 ## Reaching any screen
 
@@ -230,7 +248,43 @@ checked against `vendor/tdlib-rs/tl/api.tl` before it is delivered; a fixture
 that does not fit is logged as `Demo mode: bad reply to …` and answered as
 error 500 instead of crashing the app.
 
-Reference screenshots made this way are in `docs/screens/demo/`.
+More of the world, added for the visual tour (`src/demo/extras.rs`):
+
+| Chat | Id | Shows |
+| --- | --- | --- |
+| Mystery Caller | `11` | unknown user: action bar (Block / Add to Contacts), pattern + gradient background, 2 unread |
+| Boris Ivanov | `3` | wallpaper image as the chat background |
+| Weekend Hikers | `-1000000000100` | non-anonymous poll with voters, 3 unread mentions and 2 unread reactions (jump buttons with counters), send-as (own account, the group, the channel) |
+| Demo News | `-1000000000101` | sponsored message |
+| Farid Karimov | `8` | `pre` blocks with a language (Rust, Python) and without, three voice notes: transcription ready, pending, none |
+| Grace Okafor | `9` | six GIFs, two TGS stickers, a video |
+| Hugo Archive | `12` | 2000 text messages |
+| Emma Larsen (secret) | `-1999999992999` | ready secret chat, auto-delete 1 day, a self-destructing photo and an expired one |
+| Trail Builders | `-1000000000103` | forum supergroup: General, a pinned topic with unread, one more, a closed one |
+
+Also answered: the payment form of the invoice, `createCall` (a call that
+keeps ringing), poll voters, close friends, the default auto-delete time, the
+recovery e-mail address, `recognizeSpeech`.
+
+`build-aux/dev-drive.sh demo-media [DIR]` makes the files that cannot be
+drawn in Rust (GIF and video clips with `ffmpeg`, two `.tgs`, a `.tgv`
+pattern) in the demo media directory; without them those messages show their
+thumbnails and stay "not downloaded".
+
+Environment variables read by the fixtures:
+
+| Variable | Effect |
+| --- | --- |
+| `PAPER_PLANE_DEMO_CONNECTION=connecting\|updating\|waiting\|proxy` | stop the start-up `updateConnectionState` sequence at that state (default: Connecting, Updating, Ready) |
+| `PAPER_PLANE_DEMO_PROMPTS=session,suggest,notify` (or `all`) | send `updateUnconfirmedSession`, `updateSuggestedActions` (check password, archive and mute) and one `updateServiceNotification` at start-up |
+
+Not in the world: saved-messages tags (the client ignores
+`updateSavedMessagesTags`), posting a story (the flow starts with the system
+file chooser), a forward header on forwarded messages.
+
+Reference screenshots made this way are in `docs/screens/demo/` (plus
+`demo-dark/`, `demo-hc/`); the findings of the last tour are in
+`docs/VISUAL-REPORT.md`.
 
 ## Test data center
 

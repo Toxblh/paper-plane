@@ -37,13 +37,14 @@ pub(crate) fn present(
 
     let cancel = gtk::Button::with_mnemonic(&gettext("_Cancel"));
     let send = gtk::Button::builder()
-        .label(gettext("_Send This Location"))
+        .label(gettext("_Send"))
         .use_underline(true)
         .css_classes(["suggested-action"])
         .build();
     let header = adw::HeaderBar::builder()
         .show_start_title_buttons(false)
         .show_end_title_buttons(false)
+        .centering_policy(adw::CenteringPolicy::Loose)
         .build();
     header.pack_start(&cancel);
     header.pack_end(&send);

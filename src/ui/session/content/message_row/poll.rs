@@ -332,7 +332,11 @@ impl MessagePoll {
         // list of its voters instead of voting.
         if show_results {
             let has_voters = can_get_voters && option.voter_count > 0;
-            button.set_sensitive(has_voters);
+            // Not `set_sensitive(false)`: that greys out the option text
+            // and the percentage, which are the results the reader came for
+            // (every option of an anonymous poll or a quiz).
+            button.set_can_target(has_voters);
+            button.set_focusable(has_voters);
             if has_voters {
                 button.set_tooltip_text(Some(&gettext("Show who voted")));
                 let option_text = option.text.text.clone();

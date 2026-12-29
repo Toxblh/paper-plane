@@ -381,11 +381,12 @@ impl RegularForm {
             .build();
 
         if !invoice.suggested_tip_amounts.is_empty() {
-            let suggestions = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(6)
+            // Wraps: four pills in one row asked for 369 px on a 360 px
+            // phone.
+            let suggestions = adw::WrapBox::builder()
+                .child_spacing(6)
+                .line_spacing(6)
                 .margin_bottom(8)
-                .homogeneous(true)
                 .build();
             for amount in &invoice.suggested_tip_amounts {
                 let amount = *amount;

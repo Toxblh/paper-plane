@@ -155,6 +155,7 @@ src/ui/session/content/message_delete_dialog.rs
 src/ui/session/content/message_menu.rs
 src/ui/session/content/message_menu_actions.rs
 src/ui/session/content/message_menu_people.rs
+src/ui/session/content/message_menu_reactions.rs
 src/ui/session/content/message_row/base.blp
 src/ui/session/content/message_row/base.rs
 src/ui/session/content/message_row/bubble.blp

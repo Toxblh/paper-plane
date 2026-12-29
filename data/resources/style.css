@@ -881,6 +881,18 @@ messagesticker {
   color: var(--accent-color);
 }
 
+/* Over a wallpaper or a custom fill (ContentBackground sets the class) the
+   plain text can land on any colour: both dividers get the pill of the
+   service messages back. */
+.custom-wallpaper .event-row.day-divider,
+.custom-wallpaper .event-row.unread-divider {
+  background-color: alpha(black, 0.35);
+  border-radius: 9999px;
+  padding: 3px 8px;
+  color: white;
+  font-weight: bold;
+}
+
 .event-photo {
   border-radius: 9999px;
 }
@@ -1060,6 +1072,19 @@ headerbar.chat-header {
   background-image: linear-gradient(to bottom,
                                     alpha(@window_bg_color, 0),
                                     alpha(@window_bg_color, 0.8));
+}
+
+/* Over a wallpaper the fades to the window colour read as a white (or, in
+   the dark scheme, black) haze across the picture. The header keeps a short
+   shadow instead; the composer's card and buttons are opaque by themselves. */
+.custom-wallpaper .chat-top-backdrop {
+  background-image: linear-gradient(to bottom,
+                                    alpha(black, 0.14),
+                                    alpha(black, 0) 10px);
+}
+
+.custom-wallpaper .chat-input-backdrop {
+  background-image: none;
 }
 
 .chat-composer .composer-row {
@@ -2203,10 +2228,18 @@ button.transcribe-button {
   margin-bottom: 6px;
 }
 
-/* Filter strips (global search, shared media), picker tabs, sticker rail. */
+/* Filter strips (global search, shared media), picker tabs, sticker rail.
+   The strip buttons have no vertical padding: 44 is their whole height. */
 .narrow .filter-strip > button,
 .narrow .filter-strip > togglebutton {
-  min-height: 34px;
+  min-height: 44px;
+}
+
+/* Approve and Decline of a join request are circular (no padding), so the
+   34 px of the list row rule above is their whole size. */
+.narrow list > row button.circular.row-action {
+  min-width: 44px;
+  min-height: 44px;
 }
 
 .narrow contentpicker toggle-group > toggle {

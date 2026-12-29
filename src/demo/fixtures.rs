@@ -91,13 +91,21 @@ impl World {
     /// A solid two-colour gradient PNG standing in for a photo.
     pub(super) fn image_file(&mut self, name: &str, width: u32, height: u32, from: [u8; 3], to: [u8; 3]) -> types::File {
         let path = self.media_dir.join(format!("{name}.png"));
-        if !path.exists() {
+        // An empty file is a leftover of an interrupted earlier write.
+        if std::fs::metadata(&path).map_or(true, |m| m.len() == 0) {
             let buffer = image::RgbImage::from_fn(width, height, |x, y| {
                 let t = (x + y) as f32 / (width + height) as f32;
                 let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
                 image::Rgb([mix(from[0], to[0]), mix(from[1], to[1]), mix(from[2], to[2])])
             });
-            if let Err(e) = buffer.save(&path) {
+            // Write under another name and rename: a start killed half-way
+            // must not leave a truncated PNG that every later run keeps.
+            let partial = self.media_dir.join(format!("{name}.partial.png"));
+            let written = buffer
+                .save(&partial)
+                .map_err(|e| e.to_string())
+                .and_then(|()| std::fs::rename(&partial, &path).map_err(|e| e.to_string()));
+            if let Err(e) = written {
                 log::warn!("Demo mode: cannot write {}: {e}", path.display());
             }
         }

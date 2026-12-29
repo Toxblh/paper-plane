@@ -36,9 +36,12 @@ pub(crate) fn form_dialog(title: &str, accept_label: &str) -> FormDialog {
         .use_underline(true)
         .css_classes(["suggested-action"])
         .build();
+    // Loose centring: at 360 px a strictly centred title only gets what is
+    // left of twice the wider button ("Schedule Mes…").
     let header = adw::HeaderBar::builder()
         .show_start_title_buttons(false)
         .show_end_title_buttons(false)
+        .centering_policy(adw::CenteringPolicy::Loose)
         .build();
     header.pack_start(&cancel);
     header.pack_end(&accept);

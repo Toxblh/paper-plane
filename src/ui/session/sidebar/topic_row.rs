@@ -164,6 +164,11 @@ mod imp {
             if let Some((topic, id)) = self.changed_handler.take() {
                 topic.disconnect(id);
             }
+            // The text column is an unnamed template child, which
+            // dispose_template() does not track ("still has children left").
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
         }
     }
 

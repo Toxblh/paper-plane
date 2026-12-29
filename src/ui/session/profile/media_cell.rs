@@ -18,9 +18,11 @@ use crate::utils;
 /// Edge length of a grid thumbnail, in pixels.
 pub(crate) const CELL_SIZE: i32 = 116;
 
-/// The narrowest a cell gets: three of them and the grid's padding fit a
-/// 360 px wide sheet.
-const MIN_CELL_SIZE: i32 = 100;
+/// The narrowest a cell gets. The grid view makes as many columns as this
+/// width allows, so it also sets the column count: three columns from 360 px
+/// (three cells and the grid's padding fit) up to a 432 px phone, where 100
+/// gave four small ones.
+const MIN_CELL_SIZE: i32 = 110;
 
 /// Minimum and natural extent of a cell: its width on its own, or its height
 /// for the width `for_size` (as high as it is wide; unknown width: the
@@ -143,6 +145,11 @@ mod imp {
 
             obj.set_child(Some(&overlay));
             obj.set_overflow(gtk::Overflow::Hidden);
+            // With AdwBin's layout manager in place GTK never calls the
+            // `measure` below: the cell was then as small as its picture
+            // can shrink (about 25 px). Without one the vfuncs of this
+            // class measure and allocate.
+            obj.set_layout_manager(None::<gtk::LayoutManager>);
         }
     }
 
@@ -156,6 +163,12 @@ mod imp {
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let (minimum, natural) = cell_extent(orientation == gtk::Orientation::Vertical, for_size);
             (minimum, natural, -1, -1)
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            if let Some(child) = self.obj().child() {
+                child.allocate(width, height, baseline, None);
+            }
         }
 
         fn map(&self) {
@@ -258,6 +271,14 @@ mod tests {
     fn three_cells_fit_a_phone() {
         // 18 px of grid padding and spacing around three columns.
         assert!(3 * cell_extent(false, -1).0 + 18 <= 360);
+    }
+
+    #[test]
+    fn phones_get_three_columns() {
+        // The grid view divides its width by the minimum cell width.
+        for width in [360, 393, 412, 432] {
+            assert_eq!(width / cell_extent(false, -1).0, 3, "{width} px");
+        }
     }
 
     #[test]

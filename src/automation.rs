@@ -1619,7 +1619,13 @@ impl Application {
             .or_else(|| ancestors().find_map(|w| long_press(&w)));
         match hit {
             Some((widget, gesture)) => {
-                let (x, y) = (widget.width() as f64 / 2.0, widget.height() as f64 / 2.0);
+                // A message is pressed in the middle of its bubble: a short
+                // bubble does not reach the middle of the row, and a press
+                // beside it opens nothing.
+                let bubble = utils::descendant::<_, ui::MessageBase>(&widget)
+                    .and_then(|base| base.compute_bounds(&widget))
+                    .map(|b| ((b.x() + b.width() / 2.0) as f64, (b.y() + b.height() / 2.0) as f64));
+                let (x, y) = bubble.unwrap_or((widget.width() as f64 / 2.0, widget.height() as f64 / 2.0));
                 gesture.emit_by_name::<()>("pressed", &[&x, &y]);
                 self.write_artifact(
                     "longpress.txt",
@@ -1765,7 +1771,7 @@ impl Application {
         let history = utils::descendant::<_, ui::ChatHistory>(&window);
         let adjustment = history
             .as_ref()
-            .and_then(|history| utils::descendant::<_, gtk::ScrolledWindow>(history))
+            .and_then(utils::descendant::<_, gtk::ScrolledWindow>)
             .map(|scrolled| scrolled.vadjustment());
         let run = Rc::new(RefCell::new(Run {
             direction: if speed < 0.0 { -1.0 } else { 1.0 },

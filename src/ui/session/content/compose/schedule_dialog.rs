@@ -19,7 +19,7 @@ pub(crate) fn present(
     initial: Option<i32>,
     on_chosen: impl Fn(i32) + 'static,
 ) {
-    let form = form_dialog(&gettext("Schedule Message"), &gettext("_Schedule"));
+    let form = form_dialog(&gettext("Send Later"), &gettext("_Schedule"));
 
     let now = glib::DateTime::now_local().unwrap();
     let start = initial

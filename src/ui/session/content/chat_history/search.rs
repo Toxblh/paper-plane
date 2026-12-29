@@ -209,6 +209,10 @@ struct Widgets {
     sender_list: gtk::ListBox,
     list_toggle: gtk::ToggleButton,
     results_scroller: gtk::ScrolledWindow,
+    /// The counter with the previous and next buttons: beside the entry on a
+    /// wide window, on a row of its own under it on a narrow one, where the
+    /// three together left the entry about 60 px.
+    nav: gtk::Box,
     /// The filter row (type, sender, date, list toggle): under the entry on
     /// a wide window, inside `filters_popover` on a narrow one.
     tools: gtk::Box,
@@ -364,11 +368,15 @@ impl ChatHistory {
             self,
             move |_| hist.search_step(false)
         ));
+        // One group, so that a narrow window can move it to a row of its
+        // own (`place_search_tools`).
+        let nav = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        nav.append(&counter);
+        nav.append(&older_button);
+        nav.append(&newer_button);
         if let Some(entry_row) = imp.search_entry.parent().and_downcast::<gtk::Box>() {
             let entry = imp.search_entry.get();
-            entry_row.insert_child_after(&counter, Some(&entry));
-            entry_row.insert_child_after(&older_button, Some(&counter));
-            entry_row.insert_child_after(&newer_button, Some(&older_button));
+            entry_row.insert_child_after(&nav, Some(&entry));
         }
 
         // --- Filters: type, sender, date, and the result-list toggle ---
@@ -502,7 +510,7 @@ impl ChatHistory {
             .css_classes(["flat"])
             .build();
         if let Some(entry_row) = entry_row.and_downcast_ref::<gtk::Box>() {
-            entry_row.insert_child_after(&filters_button, Some(&newer_button));
+            entry_row.insert_child_after(&filters_button, Some(&nav));
         }
         self.connect_notify_local(Some("compact"), |hist, _| hist.place_search_tools());
 
@@ -529,6 +537,7 @@ impl ChatHistory {
         ));
 
         let widgets = Widgets {
+            nav,
             counter,
             older_button,
             newer_button,
@@ -546,7 +555,6 @@ impl ChatHistory {
             log::warn!("The in-chat search was set up twice");
         }
         self.place_search_tools();
-        self.update_search_ui();
     }
 
     /// Puts the filter row where the window width wants it: under the search
@@ -571,6 +579,26 @@ impl ChatHistory {
             }
         }
         widgets.filters_button.set_visible(compact);
+
+        let entry_row = imp.search_entry.parent().and_downcast::<gtk::Box>();
+        let nav_in_entry_row = widgets.nav.parent().as_ref()
+            == entry_row.as_ref().map(|row| row.upcast_ref::<gtk::Widget>());
+        if let Some(entry_row) = entry_row
+            && compact == nav_in_entry_row
+        {
+            if compact {
+                entry_row.remove(&widgets.nav);
+                imp.search_bar
+                    .insert_child_after(&widgets.nav, Some(&entry_row));
+            } else {
+                imp.search_bar.remove(&widgets.nav);
+                entry_row.insert_child_after(&widgets.nav, Some(&imp.search_entry.get()));
+            }
+            // On its own row the counter takes the room before the buttons.
+            widgets.counter.set_hexpand(compact);
+            widgets.counter.set_xalign(if compact { 0.0 } else { 0.5 });
+        }
+        self.update_search_ui();
     }
 
     pub(super) fn open_search(&self) {
@@ -864,6 +892,11 @@ impl ChatHistory {
         };
         widgets.counter.set_label(&text);
         widgets.counter.set_visible(!text.is_empty());
+        // The row of its own (narrow window) is there only while it has
+        // something to count.
+        widgets
+            .nav
+            .set_visible(!imp.compact.get() || !text.is_empty());
 
         widgets
             .older_button

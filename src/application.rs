@@ -363,6 +363,7 @@ mod imp {
             obj.load_color_scheme();
             obj.setup_automation();
             obj.setup_background();
+            obj.setup_hidden_window_release();
         }
 
         fn shutdown(&self) {
@@ -493,6 +494,30 @@ impl Application {
                 }
             ));
         }
+    }
+
+    /// A toplevel that is hidden but still realized keeps its surface and
+    /// its frame clock, and GTK's layout callback on a hidden root never
+    /// settles: the clock then runs at the display's refresh rate with
+    /// nothing to draw (measured with GTK 4.24 on macOS: 120 frames a second
+    /// for an empty hidden window, about 2 % of a core and 700 to 1000
+    /// context switches a second). Dropping the surface ends that; the next
+    /// `present` realizes the window again with all its widgets intact.
+    fn setup_hidden_window_release(&self) {
+        self.connect_window_added(|_, window| {
+            window.connect_hide(|window| {
+                // After the emission: `hide` is still unmapping the window.
+                glib::idle_add_local_once(clone!(
+                    #[weak]
+                    window,
+                    move || {
+                        if !window.is_visible() && window.is_realized() {
+                            WidgetExt::unrealize(&window);
+                        }
+                    }
+                ));
+            });
+        });
     }
 
     /// "Run in background": with the `run-in-background` setting on, closing

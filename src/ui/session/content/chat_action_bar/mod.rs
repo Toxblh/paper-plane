@@ -134,6 +134,8 @@ mod imp {
         pub(super) input_stack: TemplateChild<gtk::Stack>,
         #[template_child]
         pub(super) scheduled_button: TemplateChild<gtk::Button>,
+        /// The one-pane (phone) layout, see `ChatActionBar::set_compact`.
+        pub(super) compact: Cell<bool>,
         #[template_child]
         pub(super) keyboard_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
@@ -1175,7 +1177,18 @@ impl ChatActionBar {
         let visible = self
             .chat()
             .is_some_and(|chat| chat.has_scheduled_messages());
-        self.imp().scheduled_button.set_visible(visible);
+        // On the one-pane layout the button left the entry about 160 px; the
+        // chat header menu has "Scheduled Messages" there.
+        self.imp()
+            .scheduled_button
+            .set_visible(visible && !self.imp().compact.get());
+    }
+
+    /// Tells the bar that the window shows one pane (a phone).
+    pub(crate) fn set_compact(&self, compact: bool) {
+        if self.imp().compact.replace(compact) != compact {
+            self.update_scheduled_button();
+        }
     }
 
     /// The text-dependent send options follow the send action; "send when

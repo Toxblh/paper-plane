@@ -286,7 +286,10 @@ fn reaction_counts_follow_the_own_choice() {
     let mut world = world();
     let target = world.messages[&GROUP_CHAT]
         .iter()
-        .find(|m| m.interaction_info.is_some())
+        .find(|m| {
+            let reactions = m.interaction_info.as_ref().and_then(|info| info.reactions.as_ref());
+            reactions.is_some_and(|r| r.reactions.first().is_some_and(|first| first.total_count == 4))
+        })
         .unwrap()
         .id;
     let reply = world.answer(
@@ -431,4 +434,19 @@ fn query_matching_ignores_case_and_the_at_sign() {
     assert!(!matches_query("zed", &["Daria Sokolova"]));
     assert_eq!(page(&[1, 2, 3, 4], 1, 2), [2, 3]);
     assert_eq!(page(&[1, 2, 3], 0, 0), [1, 2, 3]);
+}
+
+#[test]
+fn the_group_has_one_pinned_message_for_the_bar() {
+    let mut world = world();
+    let reply = world.answer(
+        "searchChatMessages",
+        &j!({
+            "chat_id": GROUP_CHAT, "topic_id": null, "query": "", "sender_id": null,
+            "from_message_id": 0, "offset": 0, "limit": 100,
+            "filter": { "@type": "searchMessagesFilterPinned" },
+        }),
+    );
+    assert_eq!(reply.response["@type"], "foundChatMessages", "{:?}", reply.response);
+    assert_eq!(reply.response["messages"].as_array().map(Vec::len), Some(1));
 }

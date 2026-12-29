@@ -279,8 +279,12 @@ impl World {
                     return Some(Reply::ok());
                 };
                 vote(&mut content.poll, &chosen);
-                let poll = content.poll.clone();
-                Reply::ok().with_updates(vec![obj("updatePoll", j!({ "poll": json(poll) }))])
+                // `updatePoll` is for bots; a user sees the new votes as new content.
+                let content = message.content.clone();
+                Reply::ok().with_updates(vec![obj(
+                    "updateMessageContent",
+                    j!({ "chat_id": chat_id, "message_id": message_id, "new_content": json(content) }),
+                )])
             }
             "markChecklistTasksAsDone" => {
                 let ids = |key: &str| -> Vec<i64> {
@@ -614,6 +618,16 @@ impl World {
                         })),
                     }),
                 )
+            }
+            // A forward shows the content of the source message (the demo
+            // world does not add the "Forwarded from" header).
+            "inputMessageForwarded" => {
+                let from = input["from_chat_id"].as_i64().unwrap_or_default();
+                let id = input["message_id"].as_i64().unwrap_or_default();
+                match self.message(from, id) {
+                    Some(message) => return Ok(message.content.clone()),
+                    None => return Err(Reply::error(404, "Message not found")),
+                }
             }
             other => return Err(Reply::error(400, &format!("Demo mode cannot send {other}"))),
         };

@@ -1,9 +1,10 @@
 //! Changing the account's phone number: `sendPhoneNumberCode` with
 //! `phoneNumberCodeTypeChange`, then `checkPhoneNumberCode`.
 //!
-//! A dialog of its own with two pages (number, code), so it can be opened
-//! both from the privacy settings and from the "check your phone number"
-//! suggestion in the chat list.
+//! Two pages (number, code). From the privacy settings they are pushed onto
+//! the preferences dialog, so Back leaves them like any other settings page;
+//! from the "check your phone number" suggestion in the chat list, where
+//! there is no dialog to push onto, they get a dialog of their own.
 
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -64,11 +65,29 @@ pub(crate) fn resend_label(next: &str, seconds_left: i32) -> String {
     }
 }
 
+/// Where the two pages are shown. The flow is owned by the number page
+/// (see `present_change_phone_number`), so it only has weak references to
+/// what contains that page.
+enum Host {
+    /// Sub-pages of the preferences dialog.
+    Preferences {
+        dialog: glib::WeakRef<adw::PreferencesDialog>,
+        /// Not in any view until the first code is sent.
+        code_page: adw::NavigationPage,
+    },
+    /// A dialog of its own.
+    Dialog {
+        dialog: glib::WeakRef<adw::Dialog>,
+        view: glib::WeakRef<adw::NavigationView>,
+        toasts: glib::WeakRef<adw::ToastOverlay>,
+    },
+}
+
 struct Flow {
     client_id: i32,
-    dialog: adw::Dialog,
-    view: adw::NavigationView,
-    toasts: adw::ToastOverlay,
+    host: Host,
+    /// Whether the code page is on screen (or under a later page).
+    code_shown: Cell<bool>,
     code_group: adw::PreferencesGroup,
     code_row: adw::EntryRow,
     resend_row: adw::ButtonRow,
@@ -81,13 +100,43 @@ struct Flow {
 
 impl Flow {
     fn toast(&self, text: &str) {
-        self.toasts.add_toast(
-            adw::Toast::builder()
-                .title(text)
-                .use_markup(false)
-                .timeout(4)
-                .build(),
-        );
+        let toast = adw::Toast::builder()
+            .title(text)
+            .use_markup(false)
+            .timeout(4)
+            .build();
+        match &self.host {
+            Host::Preferences { dialog, .. } => {
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.add_toast(toast);
+                }
+            }
+            Host::Dialog { toasts, .. } => {
+                if let Some(toasts) = toasts.upgrade() {
+                    toasts.add_toast(toast);
+                }
+            }
+        }
+    }
+
+    /// Leaves the flow: back to the page it was opened from, or closes its
+    /// own dialog.
+    fn close(&self) {
+        match &self.host {
+            Host::Preferences { dialog, .. } => {
+                if let Some(dialog) = dialog.upgrade() {
+                    if self.code_shown.get() {
+                        dialog.pop_subpage();
+                    }
+                    dialog.pop_subpage();
+                }
+            }
+            Host::Dialog { dialog, .. } => {
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.close();
+                }
+            }
+        }
     }
 
     fn error(&self, context: &str, error: &tdlib::types::Error) {
@@ -151,14 +200,21 @@ impl Flow {
             self.countdown.replace(Some(source));
         }
 
-        if self
-            .view
-            .visible_page()
-            .and_then(|page| page.tag())
-            .as_deref()
-            != Some("code")
-        {
-            self.view.push_by_tag("code");
+        if !self.code_shown.replace(true) {
+            match &self.host {
+                Host::Preferences {
+                    dialog, code_page, ..
+                } => {
+                    if let Some(dialog) = dialog.upgrade() {
+                        dialog.push_subpage(code_page);
+                    }
+                }
+                Host::Dialog { view, .. } => {
+                    if let Some(view) = view.upgrade() {
+                        view.push_by_tag("code");
+                    }
+                }
+            }
         }
         self.code_row.grab_focus();
     }
@@ -202,7 +258,7 @@ impl Flow {
         match tdlib::functions::check_phone_number_code(code, self.client_id).await {
             Ok(()) => {
                 self.stop_countdown();
-                self.dialog.close();
+                self.close();
                 if let Some(parent) = parent.upgrade() {
                     utils::show_toast(&parent, gettext("Your phone number was changed"));
                 }
@@ -223,7 +279,8 @@ fn page(title: &str, tag: &str, prefs: &adw::PreferencesPage) -> adw::Navigation
         .build()
 }
 
-/// Opens the "Change Number" dialog over `parent`.
+/// Opens "Change Number": as sub-pages of the preferences dialog `parent`
+/// is in, or else as a dialog over `parent`.
 pub(crate) fn present_change_phone_number(
     parent: &impl IsA<gtk::Widget>,
     session: &model::ClientStateSession,
@@ -268,23 +325,47 @@ pub(crate) fn present_change_phone_number(
     code_prefs.add(&code_group);
     code_prefs.add(&resend_group);
 
-    let view = adw::NavigationView::new();
-    view.add(&page(&gettext("Change Number"), "number", &number_prefs));
-    view.add(&page(&gettext("Enter the Code"), "code", &code_prefs));
-    let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&view));
-    let dialog = adw::Dialog::builder()
-        .title(gettext("Change Number"))
-        .child(&toasts)
-        .content_width(420)
-        .content_height(420)
-        .build();
+    let number_page = page(&gettext("Change Number"), "number", &number_prefs);
+    let code_page = page(&gettext("Enter the Code"), "code", &code_prefs);
+    let preferences = parent
+        .as_ref()
+        .ancestor(adw::PreferencesDialog::static_type())
+        .and_downcast::<adw::PreferencesDialog>();
+    let (host, own_dialog) = match &preferences {
+        Some(preferences) => (
+            Host::Preferences {
+                dialog: preferences.downgrade(),
+                code_page: code_page.clone(),
+            },
+            None,
+        ),
+        None => {
+            let view = adw::NavigationView::new();
+            view.add(&number_page);
+            view.add(&code_page);
+            let toasts = adw::ToastOverlay::new();
+            toasts.set_child(Some(&view));
+            let dialog = adw::Dialog::builder()
+                .title(gettext("Change Number"))
+                .child(&toasts)
+                .content_width(420)
+                .content_height(420)
+                .build();
+            (
+                Host::Dialog {
+                    dialog: dialog.downgrade(),
+                    view: view.downgrade(),
+                    toasts: toasts.downgrade(),
+                },
+                Some(dialog),
+            )
+        }
+    };
 
     let flow = Rc::new(Flow {
         client_id: session.client_().id(),
-        dialog: dialog.clone(),
-        view,
-        toasts,
+        host,
+        code_shown: Cell::new(false),
         code_group,
         code_row: code_row.clone(),
         resend_row: resend_row.clone(),
@@ -292,21 +373,26 @@ pub(crate) fn present_change_phone_number(
         seconds_left: Cell::new(0),
         countdown: RefCell::default(),
     });
+    // The handlers below hold the flow weakly; the number page owns it, so
+    // it lives exactly as long as the page it started on.
+    let weak_flow = Rc::downgrade(&flow);
 
     let send = clone!(
         #[strong]
-        flow,
+        weak_flow,
         #[weak]
         number_row,
         #[weak]
         send_row,
         move || {
+            let Some(flow) = weak_flow.upgrade() else {
+                return;
+            };
             let phone_number = normalize_phone_number(&number_row.text());
             if phone_number.is_empty() {
                 flow.toast(&gettext("Enter the new phone number"));
                 return;
             }
-            let flow = flow.clone();
             send_row.set_sensitive(false);
             utils::spawn(async move {
                 flow.send_code(phone_number).await;
@@ -322,26 +408,29 @@ pub(crate) fn present_change_phone_number(
 
     resend_row.connect_activated(clone!(
         #[strong]
-        flow,
+        weak_flow,
         move |_| {
-            let flow = flow.clone();
-            utils::spawn(async move {
-                flow.resend_code().await;
-            });
+            if let Some(flow) = weak_flow.upgrade() {
+                utils::spawn(async move {
+                    flow.resend_code().await;
+                });
+            }
         }
     ));
 
-    let parent = parent.as_ref().downgrade();
+    let toast_parent = parent.as_ref().downgrade();
     let check = clone!(
         #[strong]
-        flow,
+        weak_flow,
         #[strong]
-        parent,
+        toast_parent,
         move || {
-            let (flow, parent) = (flow.clone(), parent.clone());
-            utils::spawn(async move {
-                flow.check_code(parent).await;
-            });
+            if let Some(flow) = weak_flow.upgrade() {
+                let toast_parent = toast_parent.clone();
+                utils::spawn(async move {
+                    flow.check_code(toast_parent).await;
+                });
+            }
         }
     );
     code_row.connect_apply({
@@ -350,17 +439,37 @@ pub(crate) fn present_change_phone_number(
     });
     code_row.connect_entry_activated(move |_| check());
 
-    // The rows hold the flow and the flow holds the dialog: break the cycle
-    // and stop the countdown when the dialog goes away.
-    let weak_flow = Rc::downgrade(&flow);
-    dialog.connect_closed(move |dialog| {
-        if let Some(flow) = weak_flow.upgrade() {
-            flow.stop_countdown();
+    // Back from the code page: the next code pushes it again.
+    code_page.connect_hidden(clone!(
+        #[strong]
+        weak_flow,
+        move |_| {
+            if let Some(flow) = weak_flow.upgrade() {
+                flow.code_shown.set(false);
+            }
         }
-        dialog.set_child(gtk::Widget::NONE);
+    ));
+    // The owner: dropped with the page, which ends the countdown too.
+    number_page.connect_destroy(move |_| {
+        flow.stop_countdown();
     });
 
-    dialog.present(parent.upgrade().as_ref());
+    match (&preferences, own_dialog) {
+        (Some(preferences), _) => preferences.push_subpage(&number_page),
+        (None, Some(dialog)) => {
+            dialog.connect_closed(clone!(
+                #[strong]
+                weak_flow,
+                move |_| {
+                    if let Some(flow) = weak_flow.upgrade() {
+                        flow.stop_countdown();
+                    }
+                }
+            ));
+            dialog.present(Some(parent.as_ref()));
+        }
+        (None, None) => unreachable!("a dialog is made when there are no preferences"),
+    }
     number_row.grab_focus();
 }
 

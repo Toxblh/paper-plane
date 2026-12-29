@@ -620,6 +620,7 @@ impl MediaViewer {
                     message,
                     data.video.video,
                     data.video.minithumbnail.as_ref(),
+                    data.video.thumbnail.map(|thumbnail| thumbnail.file),
                     false,
                 );
             }
@@ -628,6 +629,17 @@ impl MediaViewer {
                     message,
                     data.animation.animation,
                     data.animation.minithumbnail.as_ref(),
+                    data.animation
+                        .thumbnail
+                        .filter(|thumbnail| {
+                            matches!(
+                                thumbnail.format,
+                                tdlib::enums::ThumbnailFormat::Jpeg
+                                    | tdlib::enums::ThumbnailFormat::Png
+                                    | tdlib::enums::ThumbnailFormat::Webp
+                            )
+                        })
+                        .map(|thumbnail| thumbnail.file),
                     true,
                 );
             }
@@ -1008,11 +1020,40 @@ impl MediaViewer {
         message: &model::Message,
         file: tdlib::types::File,
         minithumbnail: Option<&tdlib::types::Minithumbnail>,
+        thumbnail: Option<tdlib::types::File>,
         animation: bool,
     ) {
         let imp = self.imp();
         if let Some(texture) = minithumbnail.and_then(minithumbnail_texture) {
             imp.canvas.set_paintable(Some(&texture));
+        }
+        // The still the chat already shows (so it is on disk) stands in
+        // until the stream has a frame, and for good when it never has one.
+        if let Some(path) = thumbnail
+            .filter(|file| file.local.is_downloading_completed && !file.local.path.is_empty())
+            .map(|file| file.local.path)
+        {
+            let generation = imp.generation.get();
+            utils::spawn(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                async move {
+                    let Ok(Ok(texture)) =
+                        gio::spawn_blocking(move || utils::decode_image_from_path(&path)).await
+                    else {
+                        return;
+                    };
+                    let imp = obj.imp();
+                    let playing = imp
+                        .media
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|media| media.is_prepared() && media.has_video());
+                    if obj.is_generation(generation) && !playing {
+                        imp.canvas.set_paintable(Some(&texture));
+                    }
+                }
+            ));
         }
 
         if !animation {
@@ -1048,21 +1089,39 @@ impl MediaViewer {
             media.set_muted(volume <= 0.0);
         }
 
-        // Keep the placeholder until the stream knows its size; an unprepared
-        // stream paints nothing.
-        if media.is_prepared() || !imp.canvas.has_paintable() {
+        // Keep the placeholder until the stream has a picture; an
+        // unprepared stream, and one without a video track it can decode,
+        // paints nothing.
+        if media.is_prepared() && media.has_video() {
             imp.canvas.set_paintable(Some(&media));
         } else {
             media.connect_prepared_notify(clone!(
                 #[weak(rename_to = obj)]
                 self,
                 move |media| {
-                    if media.is_prepared() && obj.is_current_media(media) {
+                    if media.is_prepared() && media.has_video() && obj.is_current_media(media) {
                         obj.imp().canvas.set_paintable(Some(media));
                     }
                 }
             ));
         }
+        // No media module, no decoder for the codec, a broken file: say so
+        // instead of leaving a black stage with dead controls.
+        media.connect_error_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |media| {
+                if let Some(error) = media.error()
+                    && obj.is_current_media(media)
+                {
+                    log::warn!("The viewer cannot play the media: {error}");
+                    utils::show_toast(
+                        &*obj.imp().canvas,
+                        gettext("This video cannot be played here"),
+                    );
+                }
+            }
+        ));
 
         if !animation {
             media.connect_playing_notify(clone!(

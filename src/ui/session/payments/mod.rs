@@ -119,6 +119,9 @@ fn replace_root(nav: &Nav, page: &adw::NavigationPage) {
     }
 }
 
+/// Side of the square product thumbnail, in logical pixels.
+const PRODUCT_PHOTO_SIZE: i32 = 80;
+
 /// Photo, title, description and seller of the product, as the first group
 /// of a form or a receipt.
 fn product_group(
@@ -128,31 +131,48 @@ fn product_group(
     seller_bot_user_id: i64,
 ) {
     let group = adw::PreferencesGroup::new();
+    // A thumbnail beside the text, as the official checkout has it: at its
+    // natural size the photo filled the dialog and pushed the price and the
+    // Pay button below the fold.
     let container = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(10)
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
         .build();
     if let Some(photo) = &product.photo {
-        let picture = media::photo_picture(nav.session(), photo, 396);
+        let picture = media::photo_picture(nav.session(), photo, PRODUCT_PHOTO_SIZE);
+        picture.set_content_fit(gtk::ContentFit::Cover);
+        picture.set_size_request(PRODUCT_PHOTO_SIZE, PRODUCT_PHOTO_SIZE);
+        picture.set_hexpand(false);
+        picture.set_halign(gtk::Align::Start);
+        picture.set_valign(gtk::Align::Start);
         picture.add_css_class("card");
         picture.set_overflow(gtk::Overflow::Hidden);
         container.append(&picture);
     }
+    let text = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .build();
+    container.append(&text);
     let title = gtk::Label::builder()
         .label(product.title.as_str())
         .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .xalign(0.0)
         .build();
-    title.add_css_class("title-2");
-    container.append(&title);
+    title.add_css_class("title-3");
+    text.append(&title);
     if !product.description.text.is_empty() {
         let description = gtk::Label::builder()
             .label(utils::parse_formatted_text(product.description.clone()))
             .use_markup(true)
             .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .xalign(0.0)
             .build();
-        container.append(&description);
+        text.append(&description);
     }
     if let Some(seller) = nav.session().try_user(seller_bot_user_id) {
         let seller = gtk::Label::builder()
@@ -161,11 +181,12 @@ fn product_group(
                 &[("name", &strings::user_display_name(&seller, true))],
             ))
             .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .xalign(0.0)
             .build();
         seller.add_css_class("dim-label");
         seller.add_css_class("caption");
-        container.append(&seller);
+        text.append(&seller);
     }
     group.add(&container);
     prefs.add(&group);

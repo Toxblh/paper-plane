@@ -78,6 +78,10 @@ mod imp {
         pub(super) requested_message: Cell<Option<i64>>,
         /// The badge text of the idle thumbnail (duration and size).
         pub(super) badge: RefCell<String>,
+        /// The message whose file could not be played here (no media
+        /// backend, no decoder for the codec, a broken file): it keeps its
+        /// still with a play glyph instead of trying again on every update.
+        pub(super) unplayable_message: Cell<Option<i64>>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
@@ -126,13 +130,40 @@ mod imp {
                 clone!(
                     #[weak(rename_to = obj)]
                     self,
-                    move |paintable| obj.picture.set_paintable(Some(paintable))
+                    move |paintable| {
+                        // A stream can report itself prepared with nothing
+                        // to draw (audio only, or no decoder for the video
+                        // track): the still is the better picture then.
+                        if paintable
+                            .downcast_ref::<gtk::MediaStream>()
+                            .is_some_and(|stream| !stream.has_video())
+                        {
+                            obj.obj().playback_failed_later();
+                            return;
+                        }
+                        obj.picture.set_paintable(Some(paintable))
+                    }
                 ),
             );
             gated.set_configure(clone!(
                 #[weak(rename_to = obj)]
                 self,
-                move |media| obj.obj().follow_inline_video(media)
+                move |media| {
+                    // GTK without a media module, or GStreamer without the
+                    // codec, reports an error and never a frame.
+                    media.connect_error_notify(clone!(
+                        #[weak]
+                        obj,
+                        move |media| {
+                            if media.error().is_some()
+                                && obj.gated().media().as_ref() == Some(media)
+                            {
+                                obj.obj().playback_failed_later();
+                            }
+                        }
+                    ));
+                    obj.obj().follow_inline_video(media)
+                }
             ));
             // A video the user started that stayed out of sight (or behind
             // a locked screen) for longer than the grace goes back to its
@@ -317,6 +348,16 @@ impl MessageVideo {
                     self.load_thumbnail(thumbnail.file, generation, session);
                 }
 
+                // A GIF that cannot be played here stays a still with a
+                // play glyph; a click opens it in the viewer.
+                if self.is_unplayable() {
+                    imp.play_button
+                        .set_icon_name("media-playback-start-symbolic");
+                    imp.play_button.set_tooltip_text(Some(&gettext("Open")));
+                    imp.play_button.set_visible(true);
+                    return;
+                }
+
                 // GIFs are small; keep auto-playing them inline (muted, looping).
                 let file = data.animation.animation;
                 if file.local.is_downloading_completed && !file.local.path.is_empty() {
@@ -457,6 +498,41 @@ impl MessageVideo {
         ));
     }
 
+    fn is_unplayable(&self) -> bool {
+        let imp = self.imp();
+        let unplayable = imp.unplayable_message.get();
+        unplayable.is_some() && unplayable == imp.message.upgrade().map(|message| message.id())
+    }
+
+    /// The pipeline of the current message gave up. Goes back to the still
+    /// (and, for a GIF, shows the play glyph) from an idle callback: this is
+    /// called from the stream's own signal, and the way back releases it.
+    fn playback_failed_later(&self) {
+        let imp = self.imp();
+        let Some(message) = imp.message.upgrade() else {
+            return;
+        };
+        let message_id = message.id();
+        if imp.unplayable_message.replace(Some(message_id)) == Some(message_id) {
+            return;
+        }
+        log::warn!(
+            "Message {message_id}: the video cannot be played here, showing its still"
+        );
+        glib::idle_add_local_once(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move || {
+                let Some(message) = obj.imp().message.upgrade() else {
+                    return;
+                };
+                if message.id() == message_id {
+                    obj.update_content(message.content().0, &message.chat_().session_());
+                }
+            }
+        ));
+    }
+
     /// Whether an in-flight load still applies: the row is mapped, on-demand, and its
     /// content has not been rebound (generation unchanged) since the load started.
     fn is_generation_current(&self, generation: u64) -> bool {
@@ -519,8 +595,16 @@ impl MessageVideo {
         let Some(message) = imp.message.upgrade() else {
             return;
         };
-        let tdlib::enums::MessageContent::MessageVideo(data) = message.content().0 else {
-            return;
+        let data = match message.content().0 {
+            tdlib::enums::MessageContent::MessageVideo(data) => data,
+            // The glyph of a GIF that does not play inline.
+            tdlib::enums::MessageContent::MessageAnimation(_) => {
+                if let Some(window) = utils::ancestor::<_, ui::Window>(self) {
+                    window.open_media_viewer(&message);
+                }
+                return;
+            }
+            _ => return,
         };
         let file = data.video.video;
         let session = message.chat_().session_();

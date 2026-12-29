@@ -286,13 +286,15 @@ pub(crate) fn extras_groups(nav: &Nav, chat: &model::Chat) -> Vec<adw::Preferenc
         has_collections = true;
     }
     if extras.boosts {
+        // A page of this profile, not a second dialog over it.
         let chat_id = chat.id();
-        collections.add(&session_row(
+        let row = super::link_row(&gettext("Boosts"), "", Some("starred-symbolic"));
+        row.connect_activated(clone!(
+            #[strong]
             nav,
-            &gettext("Boosts"),
-            "starred-symbolic",
-            move |session| premium::show_chat_boosts(session, chat_id),
+            move |_| nav.push(&premium::chat_boosts_page(&nav, chat_id))
         ));
+        collections.add(&row);
         has_collections = true;
     }
     if has_collections {

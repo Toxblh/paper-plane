@@ -3,11 +3,19 @@
 //!
 //! A few dozen small dots drawn as plain render nodes: no shader (the old
 //! `gsk::GLShader` one does not exist on the `ngl`/`vulkan` renderers and
-//! sampled 25 times per pixel on `gl`). It redraws 25 times a second, only
-//! while mapped and while the window is not suspended. Every redraw damages
-//! most of the window, so on a device that runs on a battery the effect is
-//! off unless `PAPER_PLANE_SNOW=1` asks for it (`PAPER_PLANE_SNOW=0` turns it
-//! off anywhere).
+//! sampled 25 times per pixel on `gl`).
+//!
+//! What it costs is the frame, not the dots: every redraw is a full cycle of
+//! the window's frame clock. So the flakes fall slowly and are redrawn 10
+//! times a second (25 before: 7.4 % of a core on the development machine),
+//! and only while somebody can see them (`ui::activity::should_animate`:
+//! mapped, window focused, not suspended, session not idle). The effect is
+//! off, with no timer and nothing drawn:
+//!
+//! - outside the season, and with `PAPER_PLANE_SNOW=0`;
+//! - on a device that runs on a battery, unless `PAPER_PLANE_SNOW=1`;
+//! - while the window has the `low-gfx` class (the phone layout on a touch
+//!   device) or the activity gate reports power saving.
 
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -20,8 +28,12 @@ use gtk::gsk;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
-/// Time between redraws: 25 frames a second is smooth for slow flakes.
-const FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(40);
+/// Time between redraws. The slowest flake moves 0.8 px and the fastest
+/// 2.2 px per redraw, which still reads as falling.
+const FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+/// Fall speed in pixels per second: the slowest flake and the range above it.
+const MIN_SPEED: f32 = 8.0;
+const SPEED_RANGE: f32 = 14.0;
 /// One flake per this many square pixels of the widget, within the bounds.
 const AREA_PER_FLAKE: f32 = 12_000.0;
 const MIN_FLAKES: usize = 12;
@@ -55,7 +67,7 @@ fn hash(index: usize, salt: f32) -> f32 {
 /// the bottom.
 pub(crate) fn flake(index: usize, seconds: f32, width: f32, height: f32) -> Flake {
     let radius = 1.0 + 1.5 * hash(index, 12.9898);
-    let speed = 18.0 + 30.0 * hash(index, 78.233);
+    let speed = MIN_SPEED + SPEED_RANGE * hash(index, 78.233);
     let sway = 6.0 + 10.0 * hash(index, 37.719);
     let phase = std::f32::consts::TAU * hash(index, 4.1414);
 
@@ -103,6 +115,12 @@ fn has_system_battery() -> bool {
     })
 }
 
+/// Whether the effect is drawn at all in a window: not with the `low-gfx`
+/// class (a phone GPU) and not while animations are reduced to save power.
+pub(crate) fn effect_wanted(low_gfx: bool, power_saving: bool) -> bool {
+    !low_gfx && !power_saving
+}
+
 /// Whether the effect runs on this device; decided once per process.
 fn enabled() -> bool {
     thread_local! {
@@ -122,8 +140,12 @@ mod imp {
         /// Monotonic time (µs) the current run of the animation started at.
         pub(super) time_start: Cell<i64>,
         pub(super) timer: RefCell<Option<glib::SourceId>>,
-        pub(super) suspended_watch:
-            RefCell<Option<(glib::WeakRef<gtk::Window>, glib::SignalHandlerId)>>,
+        /// The toplevel's style classes, watched while mapped.
+        pub(super) classes_watch:
+            RefCell<Option<(glib::WeakRef<gtk::Root>, glib::SignalHandlerId)>>,
+        /// The activity gate (focus, suspension, idle session, power saving),
+        /// listened to while mapped.
+        pub(super) activity_watch: RefCell<Option<crate::ui::activity::Subscription>>,
     }
 
     #[glib::object_subclass]
@@ -137,6 +159,7 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             if !super::Snow::correct_date() || !enabled() {
+                // Never mapped: no timer, no listener, nothing drawn.
                 self.obj().set_visible(false);
             }
         }
@@ -151,7 +174,7 @@ mod imp {
             self.parent_map();
             let obj = self.obj();
             self.time_start.set(glib::monotonic_time());
-            obj.watch_suspended();
+            obj.watch_classes();
             obj.update_timer();
         }
 
@@ -162,6 +185,9 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let widget = self.obj();
+            if !widget.wanted() {
+                return;
+            }
             let width = widget.width() as f32;
             let height = widget.height() as f32;
             let count = flake_count(width, height);
@@ -203,35 +229,54 @@ glib::wrapper! {
 }
 
 impl Snow {
-    fn window(&self) -> Option<gtk::Window> {
-        self.root().and_downcast::<gtk::Window>()
-    }
-
-    /// Follows the toplevel's `suspended` state while mapped.
-    fn watch_suspended(&self) {
+    /// Follows, while mapped, the toplevel's style classes (`low-gfx` comes
+    /// and goes with the phone layout) and the activity gate.
+    fn watch_classes(&self) {
         let imp = self.imp();
-        if imp.suspended_watch.borrow().is_some() {
+        if imp.classes_watch.borrow().is_some() {
             return;
         }
-        let Some(window) = self.window() else {
+        let Some(root) = self.root() else {
             return;
         };
-        let handler = window.connect_suspended_notify(clone!(
+        let handler = root.connect_css_classes_notify(clone!(
             #[weak(rename_to = obj)]
             self,
             move |_| obj.update_timer()
         ));
-        imp.suspended_watch
-            .replace(Some((window.downgrade(), handler)));
+        imp.classes_watch.replace(Some((root.downgrade(), handler)));
+
+        let weak = self.downgrade();
+        imp.activity_watch
+            .replace(Some(crate::ui::activity::connect_changed(move || {
+                if let Some(obj) = weak.upgrade() {
+                    obj.update_timer();
+                }
+            })));
     }
 
-    /// Runs the redraw timer exactly while the snow can be seen: mapped and
-    /// the window not suspended (covered, minimised, screen off).
+    /// Whether flakes are drawn at all: not on a `low-gfx` window, not while
+    /// power is being saved.
+    fn wanted(&self) -> bool {
+        let low_gfx = self
+            .root()
+            .is_some_and(|root| root.has_css_class("low-gfx"));
+        self.is_mapped() && effect_wanted(low_gfx, crate::ui::activity::power_saving())
+    }
+
+    /// Whether the flakes move: wanted, and somebody can see them.
+    fn should_run(&self) -> bool {
+        self.wanted() && crate::ui::activity::should_animate(self)
+    }
+
+    /// Runs the redraw timer exactly while the snow is wanted and can be
+    /// seen. Unfocused or covered, the flakes stay where they are.
     fn update_timer(&self) {
         let imp = self.imp();
-        let active = self.is_mapped() && !self.window().is_some_and(|window| window.is_suspended());
+        // Whatever changed, the picture may have: flakes appear or go.
+        self.queue_draw();
 
-        if !active {
+        if !self.should_run() {
             if let Some(timer) = imp.timer.take() {
                 timer.remove();
             }
@@ -249,11 +294,11 @@ impl Snow {
                 #[upgrade_or]
                 glib::ControlFlow::Break,
                 move || {
-                    if obj.is_mapped() {
+                    if obj.should_run() {
                         obj.queue_draw();
                         glib::ControlFlow::Continue
                     } else {
-                        // Unmap removes the timer; never outlive it.
+                        // The watchers stop the timer; never outlive them.
                         obj.imp().timer.take();
                         glib::ControlFlow::Break
                     }
@@ -261,19 +306,19 @@ impl Snow {
             ),
         );
         imp.timer.replace(Some(timer));
-        self.queue_draw();
     }
 
     /// Stops all work; called on unmap and dispose.
     fn stop(&self) {
         let imp = self.imp();
+        imp.activity_watch.take();
         if let Some(timer) = imp.timer.take() {
             timer.remove();
         }
-        if let Some((window, handler)) = imp.suspended_watch.take()
-            && let Some(window) = window.upgrade()
+        if let Some((root, handler)) = imp.classes_watch.take()
+            && let Some(root) = root.upgrade()
         {
-            window.disconnect(handler);
+            root.disconnect(handler);
         }
     }
 
@@ -328,9 +373,24 @@ mod tests {
         // Within one pass over the screen a flake only moves down.
         let before = flake(3, 0.0, 360.0, 100_000.0);
         let after = flake(3, 1.0, 360.0, 100_000.0);
-        assert!(after.y > before.y + 17.0 && after.y < before.y + 49.0);
+        assert!(after.y > before.y + MIN_SPEED - 1.0);
+        assert!(after.y < before.y + MIN_SPEED + SPEED_RANGE + 1.0);
         // The same moment gives the same picture: nothing is stored.
         assert_eq!(flake(3, 1.0, 360.0, 720.0), flake(3, 1.0, 360.0, 720.0));
+    }
+
+    #[test]
+    fn a_redraw_moves_a_flake_by_a_pixel_or_two() {
+        let step = FRAME_INTERVAL.as_secs_f32();
+        assert!(MIN_SPEED * step >= 0.5);
+        assert!((MIN_SPEED + SPEED_RANGE) * step <= 2.5);
+    }
+
+    #[test]
+    fn the_effect_is_off_on_a_phone_gpu_and_when_saving_power() {
+        assert!(effect_wanted(false, false));
+        assert!(!effect_wanted(true, false));
+        assert!(!effect_wanted(false, true));
     }
 
     #[test]

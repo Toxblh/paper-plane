@@ -28,6 +28,7 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
 
+pub(crate) use self::boosts::chat_boosts_page;
 pub(crate) use self::boosts::show_chat_boosts;
 pub(crate) use self::boosts::show_giveaway_info;
 pub(crate) use self::emoji_status::pick_emoji_status;

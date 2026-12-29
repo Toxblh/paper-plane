@@ -451,9 +451,9 @@ fn join_requests_page(nav: &Nav, chat: &model::Chat) -> adw::NavigationPage {
                         .tooltip_text(tooltip)
                         .valign(gtk::Align::Center)
                         .css_classes(if approve {
-                            ["circular", "suggested-action"]
+                            ["circular", "suggested-action", "row-action"]
                         } else {
-                            ["circular", "flat"]
+                            ["circular", "flat", "row-action"]
                         })
                         .build();
                     let user_id = request.user_id;

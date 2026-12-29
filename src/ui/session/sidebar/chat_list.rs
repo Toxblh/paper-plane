@@ -257,6 +257,15 @@ mod imp {
             // Re-activating the chat that is already open drops the view to its newest
             // message (the set_selected_chat above is a no-op in that case).
             let newly_selected = obj.selected_chat();
+            // On the one-pane (phone) layout a forum shows its topic list
+            // first, as Telegram for Android does; a tap on a topic reveals
+            // the chat. Two panes show both at once.
+            if let Some(chat) = newly_selected.as_ref()
+                && let Some(sidebar) = utils::ancestor::<_, ui::Sidebar>(obj)
+                && sidebar.show_topics_first(chat)
+            {
+                return;
+            }
             if let Some(session) = utils::ancestor::<_, ui::Session>(obj) {
                 session.show_chat_content();
                 if newly_selected.is_some() && newly_selected == previously_selected {

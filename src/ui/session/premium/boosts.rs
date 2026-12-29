@@ -100,6 +100,12 @@ pub(crate) fn show_chat_boosts(session: &ui::Session, chat_id: i64) {
     dialog.present(Some(session));
 }
 
+/// The boost page of a chat, for a host that already has a navigation view
+/// (the chat profile pushes it instead of opening a second dialog).
+pub(crate) fn chat_boosts_page(nav: &Nav, chat_id: i64) -> adw::NavigationPage {
+    boost_page(nav, chat_id)
+}
+
 fn boost_page(nav: &Nav, chat_id: i64) -> adw::NavigationPage {
     let title = nav
         .session()

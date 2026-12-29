@@ -71,7 +71,11 @@ pub(crate) fn close_friends_page(session: &ui::Session) -> adw::NavigationPage {
         .sensitive(false)
         .css_classes(["suggested-action"])
         .build();
+    // The number of chosen contacts is the subtitle: appended to the title
+    // it was cut at 360 px ("Close Friends · 2 c…").
+    let title = adw::WindowTitle::new(&gettext("Close Friends"), "");
     let header = adw::HeaderBar::new();
+    header.set_title_widget(Some(&title));
     header.pack_end(&save);
 
     let search = gtk::SearchEntry::builder()
@@ -126,16 +130,10 @@ pub(crate) fn close_friends_page(session: &ui::Session) -> adw::NavigationPage {
     let chosen: Rc<RefCell<BTreeSet<i64>>> = Default::default();
     let update_title = clone!(
         #[weak]
-        page,
+        title,
         #[strong]
         chosen,
-        move || {
-            page.set_title(&format!(
-                "{} · {}",
-                gettext("Close Friends"),
-                count_text(chosen.borrow().len())
-            ));
-        }
+        move || title.set_subtitle(&count_text(chosen.borrow().len()))
     );
 
     // The names of the rows, for the search filter.

@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use glib::clone;
 use glib::closure;
@@ -91,6 +92,22 @@ struct CellEntry {
     target: (i32, i32),
     /// The album member the cell shows.
     message: model::Message,
+    /// Loads of this cell that ended without a picture since the row was
+    /// last mapped (shared by the clones handed to the load tasks).
+    failures: Rc<Cell<u8>>,
+}
+
+/// How long to wait before a cell whose load ended without a picture is
+/// tried again, after `failures` such endings; `None` when it has had its
+/// tries until the row is mapped again. A cell with no inline placeholder is
+/// an empty rectangle for as long as its load is not repeated: a decode that
+/// failed once (a file still being written, a decoder short of memory beside
+/// two others) or a download that stopped early must not leave it that way.
+fn retry_delay(failures: u8) -> Option<std::time::Duration> {
+    const DELAYS_MS: [u64; 4] = [250, 1000, 3000, 8000];
+    DELAYS_MS
+        .get(usize::from(failures).checked_sub(1)?)
+        .map(|ms| std::time::Duration::from_millis(*ms))
 }
 
 /// Whether the cell's file is the photo itself, which the auto-download
@@ -186,6 +203,8 @@ mod imp {
             let cells = self.cells.borrow().clone();
             let obj = &*self.obj();
             for cell in cells {
+                // A fresh set of tries for a cell that is still empty.
+                cell.failures.set(0);
                 obj.load_cell(&cell, generation);
             }
         }
@@ -506,6 +525,7 @@ impl MessageAlbum {
                 file,
                 target,
                 message: member,
+                failures: Rc::default(),
             }),
         }
     }
@@ -558,15 +578,21 @@ impl MessageAlbum {
                     // The file is here: show it even if the row left the
                     // screen meanwhile (`decode_cell` checks that the cell
                     // still exists), so it is not empty when it comes back.
-                    Ok(file) if file.local.is_downloading_completed => {
+                    Ok(file)
+                        if file.local.is_downloading_completed && !file.local.path.is_empty() =>
+                    {
                         obj.decode_cell(&cell, key, file.local.path, generation)
                     }
-                    Ok(_) => {}
                     // Scrolled away or rebuilt meanwhile: the request was
                     // cancelled on purpose.
-                    Err(_) if !imp.demand.get() || imp.generation.get() != generation => {}
+                    _ if !imp.demand.get() || imp.generation.get() != generation => {}
+                    Ok(_) => {
+                        log::warn!("album cell {}: the download stopped early", file.id);
+                        obj.retry_cell(&cell);
+                    }
                     Err(e) => {
-                        log::debug!("album cell {} failed to download: {}", file.id, e.message)
+                        log::warn!("album cell {} failed to download: {}", file.id, e.message);
+                        obj.retry_cell(&cell);
                     }
                 }
             }
@@ -582,11 +608,15 @@ impl MessageAlbum {
         }
         let picture = cell.picture.clone();
         let file_id = cell.file.id;
+        let cell = cell.clone();
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
                 let Some(decoded) = texture_cache::load(Pool::Media, key, path).await else {
+                    // Failed, or shared with a decode that was given up.
+                    // Without another try the cell stays empty for good.
+                    obj.retry_cell(&cell);
                     return;
                 };
                 let imp = obj.imp();
@@ -607,6 +637,41 @@ impl MessageAlbum {
                 picture.set_paintable(Some(&decoded));
             }
         ));
+    }
+}
+
+impl MessageAlbum {
+    /// Loads `cell` again after a pause (see [`retry_delay`]), as long as the
+    /// row is on screen and the cell is still part of its grid.
+    fn retry_cell(&self, cell: &CellEntry) {
+        let failures = cell.failures.get().saturating_add(1);
+        cell.failures.set(failures);
+        let Some(delay) = retry_delay(failures) else {
+            log::warn!(
+                "album cell {}: no picture after {failures} tries",
+                cell.file.id
+            );
+            return;
+        };
+        let cell = cell.clone();
+        glib::timeout_add_local_once(
+            delay,
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move || {
+                    let imp = obj.imp();
+                    let current = imp
+                        .cells
+                        .borrow()
+                        .iter()
+                        .any(|entry| entry.picture == cell.picture && entry.file.id == cell.file.id);
+                    if current && imp.demand.get() {
+                        obj.load_cell(&cell, imp.generation.get());
+                    }
+                }
+            ),
+        );
     }
 }
 
@@ -654,6 +719,16 @@ mod tests {
     #[test]
     fn empty_album_has_no_placements() {
         assert!(album_placements(0).is_empty());
+    }
+
+    #[test]
+    fn a_failed_cell_is_tried_again_a_few_times() {
+        // Nothing failed yet: nothing to wait for.
+        assert_eq!(retry_delay(0), None);
+        let delays: Vec<_> = (1..=4).map(|n| retry_delay(n).unwrap()).collect();
+        assert!(delays.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(retry_delay(5), None);
+        assert_eq!(retry_delay(u8::MAX), None);
     }
 
     #[test]

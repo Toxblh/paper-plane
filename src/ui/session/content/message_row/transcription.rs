@@ -81,23 +81,25 @@ pub(super) fn availability(
     }
 }
 
-/// The message explaining why a transcription is not available.
+/// The message explaining why a transcription is not available. It is shown
+/// as a toast, which is one line of about 30 characters on a phone: keep
+/// each text that short.
 fn refusal_text(availability: Availability) -> Option<String> {
     match availability {
         Availability::Allowed { .. } => None,
         Availability::PremiumRequired => {
-            Some(gettext("Transcribing voice messages requires Telegram Premium"))
+            Some(gettext("Transcription needs Premium"))
         }
         Availability::TrialExhausted { next_reset_date } => Some(if next_reset_date > 0 {
             gettext_f(
-                "No free transcriptions left this week. More will be available on {date}.",
+                "No free transcriptions until {date}",
                 &[("date", &strings::format_date_time(next_reset_date))],
             )
         } else {
             gettext("No free transcriptions left this week")
         }),
         Availability::TooLong { max_duration } => Some(gettext_f(
-            "Without Telegram Premium only messages up to {duration} can be transcribed",
+            "Over {duration}: needs Premium",
             &[("duration", &utils::format_duration(max_duration))],
         )),
     }
@@ -170,9 +172,13 @@ impl Transcription {
             .tooltip_text(gettext("The transcription is bad"))
             .css_classes(["flat", "circular"])
             .build();
+        // At the start of the line with room under it: the bubble draws the
+        // message time over its bottom end corner, where the thumbs used to
+        // sit.
         let rate_box = gtk::Box::builder()
             .spacing(4)
-            .halign(gtk::Align::End)
+            .halign(gtk::Align::Start)
+            .margin_bottom(12)
             .visible(false)
             .build();
         rate_box.append(

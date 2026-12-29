@@ -133,6 +133,12 @@ impl MessageCommentsBar {
         // Render newest-first but overlap visually left-to-right; reverse so the
         // most recent replier sits on top of the overlap.
         let repliers = interaction.recent_repliers();
+        // Overlap avatars (tdesktop style): each one starts two thirds of an
+        // avatar after the previous and paints on top of it. A `GtkFixed`
+        // places them; a negative margin made GTK warn that the avatar
+        // "must not decrease below" its minimum size.
+        let fixed = gtk::Fixed::new();
+        let step = AVATAR_SIZE - AVATAR_SIZE / 3;
         for (index, sender) in repliers.iter().take(MAX_AVATARS).rev().enumerate() {
             let sender = model::MessageSender::new(&session, sender);
             let avatar = ui::Avatar::new();
@@ -141,12 +147,10 @@ impl MessageCommentsBar {
                 model::MessageSender::User(user) => avatar.set_item(Some(user.clone().upcast())),
                 model::MessageSender::Chat(chat) => avatar.set_item(Some(chat.clone().upcast())),
             }
-            // Overlap avatars (tdesktop style): every non-leading one is pulled
-            // back under its neighbour, which paints on top.
-            if index > 0 {
-                avatar.set_margin_end(-(AVATAR_SIZE / 3));
-            }
-            imp.avatars_box.append(&avatar);
+            fixed.put(&avatar, f64::from(index as i32 * step), 0.0);
+        }
+        if fixed.first_child().is_some() {
+            imp.avatars_box.append(&fixed);
         }
     }
 }

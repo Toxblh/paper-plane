@@ -188,6 +188,9 @@ impl MessageMenuReactions {
                 let chevron = gtk::Button::from_icon_name("pan-down-symbolic");
                 chevron.add_css_class("flat");
                 chevron.add_css_class("reaction-bar-expand");
+                let more = gettextrs::gettext("More Reactions");
+                chevron.set_tooltip_text(Some(&more));
+                chevron.update_property(&[gtk::accessible::Property::Label(&more)]);
                 chevron.connect_clicked(clone!(
                     #[weak]
                     obj,

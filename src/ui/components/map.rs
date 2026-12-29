@@ -148,7 +148,12 @@ mod imp {
                 let mut child = self.obj().first_child();
                 while let Some(child_) = child {
                     child = child_.next_sibling();
-                    child_.measure(gtk::Orientation::Horizontal, for_size);
+                    // Only so that GTK sees the children measured before
+                    // they are allocated. Without a height: `for_size` is a
+                    // width on one of the two paths here, and as a height
+                    // it can be below what the licence label needs ("Trying
+                    // to measure GtkLabel for height of 0").
+                    child_.measure(gtk::Orientation::Horizontal, -1);
                 }
 
                 for_size.min(max_size).max(min_size)

@@ -87,11 +87,11 @@ mod imp {
         /// actions); see `banners.rs`.
         pub(super) banners: RefCell<Option<gtk::Box>>,
         /// The session's client and its connection state handler, driving
-        /// the header title.
+        /// the row under the header.
         pub(super) connection_handler:
             RefCell<Option<(glib::WeakRef<model::Client>, glib::SignalHandlerId)>>,
         #[template_child]
-        pub(super) header_title_stack: TemplateChild<gtk::Stack>,
+        pub(super) connection_revealer: TemplateChild<gtk::Revealer>,
         #[template_child]
         pub(super) connection_label: TemplateChild<gtk::Label>,
         #[template_child]
@@ -167,6 +167,12 @@ mod imp {
                 // chat list again right away and persist the preference.
                 if let Some(chat) = widget.selected_chat().filter(|chat| chat.is_forum()) {
                     widget.pop_to_chats();
+                    // One pane: the topic list was all there was to see.
+                    if widget.compact()
+                        && let Some(session) = utils::ancestor::<_, ui::Session>(widget)
+                    {
+                        session.show_chat_content();
+                    }
                     let client_id = chat.session_().client_().id();
                     let chat_id = chat.id();
                     utils::spawn(async move {
@@ -521,7 +527,7 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
-/// The header text for a connection state; `None` while connected.
+/// The text for a connection state; `None` while connected.
 pub(crate) fn connection_state_label(state: model::ConnectionState) -> Option<String> {
     use gettextrs::gettext;
 
@@ -534,17 +540,52 @@ pub(crate) fn connection_state_label(state: model::ConnectionState) -> Option<St
     }
 }
 
+/// Whether activating a chat row shows the forum's topic list instead of
+/// revealing the chat: only on the one-pane layout, only for a forum that is
+/// viewed as topics, and only from the main list (the topic list is a page
+/// of it; the archive and the search results are other pages).
+pub(crate) fn opens_topic_list_first(
+    compact: bool,
+    is_forum: bool,
+    view_as_topics: bool,
+    on_main_page: bool,
+) -> bool {
+    compact && is_forum && view_as_topics && on_main_page
+}
+
 impl Sidebar {
-    /// Swaps the header title for the connection state while TDLib is not
-    /// connected, as the official apps do.
+    /// On the one-pane layout, shows `chat`'s topic list in place of the
+    /// chat list and returns true; the caller then leaves the chat page
+    /// alone. Returns false when the chat should be revealed as usual.
+    pub(crate) fn show_topics_first(&self, chat: &model::Chat) -> bool {
+        let imp = self.imp();
+        let on_main_page = imp
+            .navigation_view
+            .visible_page()
+            .and_then(|page| page.tag())
+            .is_some_and(|tag| tag == "chats");
+        if !opens_topic_list_first(
+            self.compact(),
+            chat.is_forum(),
+            chat.view_as_topics(),
+            on_main_page,
+        ) {
+            return false;
+        }
+        self.sync_topics_page();
+        imp.topic_stack.visible_child_name().as_deref() == Some("topics")
+    }
+
+    /// Shows the connection state in a row under the header while TDLib is
+    /// not connected.
     fn show_connection_state(&self, state: model::ConnectionState) {
         let imp = self.imp();
         match connection_state_label(state) {
             Some(label) => {
                 imp.connection_label.set_label(&label);
-                imp.header_title_stack.set_visible_child_name("connection");
+                imp.connection_revealer.set_reveal_child(true);
             }
-            None => imp.header_title_stack.set_visible_child_name("title"),
+            None => imp.connection_revealer.set_reveal_child(false),
         }
     }
 
@@ -667,5 +708,23 @@ impl Sidebar {
 
     pub(crate) fn show_archived_chats(&self) {
         self.imp().navigation_view.push_by_tag("archived-chats");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opens_topic_list_first;
+
+    #[test]
+    fn a_forum_shows_its_topics_first_only_on_one_pane() {
+        // Phone, forum viewed as topics, tapped in the main list.
+        assert!(opens_topic_list_first(true, true, true, true));
+        // Two panes show the topics beside the chat.
+        assert!(!opens_topic_list_first(false, true, true, true));
+        // "View as Messages" and ordinary chats open the chat.
+        assert!(!opens_topic_list_first(true, true, false, true));
+        assert!(!opens_topic_list_first(true, false, true, true));
+        // From the archive page the topic list is not on screen.
+        assert!(!opens_topic_list_first(true, true, true, false));
     }
 }

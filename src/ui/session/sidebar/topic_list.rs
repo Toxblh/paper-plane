@@ -77,6 +77,17 @@ mod imp {
             });
             self.obj().add_controller(escape);
         }
+
+        fn dispose(&self) {
+            self.list_view.set_model(None::<&gtk::NoSelection>);
+            self.dispose_template();
+            // The scrolled window is an unnamed template child, which
+            // dispose_template() does not track; left attached it warns
+            // "still has children left" on finalize.
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
     }
 
     impl WidgetImpl for TopicList {}

@@ -25,7 +25,10 @@ listview.chat-history > row.menu-active messagebubble {
               0 -8px 16px -8px rgba(0, 0, 0, 0.24);
 }
 
-.event-row {
+/* Not the date and unread dividers: this sheet is a provider of its own, so
+   its rule would win over their `background: none` in style.css whatever the
+   specificity, and put a dark box behind the text. */
+.event-row:not(.day-divider):not(.unread-divider) {
   background-color: alpha(#404040, 0.8);
 }
 

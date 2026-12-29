@@ -115,6 +115,14 @@ impl ChatHistory {
         container.append(&reaction.root);
         imp.content_overlay.add_overlay(&container);
 
+        // The pinned-list page covers the history; the buttons, added to the
+        // overlay after it, stayed on top of that page.
+        imp.pinned_view.connect_visible_notify(clone!(
+            #[weak]
+            container,
+            move |pinned_view| container.set_visible(!pinned_view.get_visible())
+        ));
+
         // Sit right above the scroll-to-bottom button while it is shown.
         imp.scroll_down_revealer
             .connect_reveal_child_notify(clone!(

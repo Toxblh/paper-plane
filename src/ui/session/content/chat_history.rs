@@ -159,6 +159,9 @@ mod imp {
         pub(super) message_menu: OnceCell<ui::MessageMenu>,
         pub(super) is_auto_scrolling: Cell<bool>,
         pub(super) is_loading_messages: Cell<bool>,
+        /// A reload of a jumped-to window to the newest message is running
+        /// (see `ChatHistory::scroll_down`).
+        pub(super) reloading_to_newest: Cell<bool>,
         pub(super) sticky: Cell<bool>,
         /// Unread credited to the open topic window; the scroll-down badge
         /// shows it because TDLib keeps a forum chat's own counter at 0.
@@ -495,6 +498,7 @@ mod imp {
                     let compact = value.get().unwrap();
                     self.compact.set(compact);
                     self.header_avatar.set_visible(compact);
+                    self.chat_action_bar.set_compact(compact);
                     obj.update_compact_chrome();
                 }
                 _ => unimplemented!(),
@@ -627,7 +631,7 @@ mod imp {
             adj.connect_value_changed(clone!(
                 #[weak]
                 obj,
-                move |adj| {
+                move |_| {
                     // Read receipts and the pinned bar follow the scroll at
                     // most every 100 ms and once more when it stops, not on
                     // every frame.
@@ -641,116 +645,7 @@ mod imp {
                         obj.schedule_deferred_resweep();
                     }
 
-                    let imp = obj.imp();
-
-                    if imp.is_loading_messages.get() {
-                        return;
-                    }
-
-                    // A selection-mode relayout (checkboxes/toolbar) changes the
-                    // adjustment but carries no scroll intent — pin the view and don't
-                    // latch `sticky` or load more.
-                    if obj.pin_scroll_during_transition() {
-                        return;
-                    }
-
-                    let newest_loaded = imp
-                        .model
-                        .borrow()
-                        .as_ref()
-                        .is_none_or(|model| model.newest_loaded());
-
-                    if imp.is_auto_scrolling.get() {
-                        if adj.value() + adj.page_size() >= adj.upper() {
-                            imp.is_auto_scrolling.set(false);
-                            obj.set_sticky(newest_loaded);
-                        }
-                    } else {
-                        // The bottom of a jumped-to window isn't the bottom of the chat.
-                        obj.set_sticky(
-                            newest_loaded && adj.value() + adj.page_size() >= adj.upper(),
-                        );
-
-                        // At the bottom edge of a jumped-to window: pull newer messages
-                        // in to close the gap towards the present.
-                        if !newest_loaded
-                            && adj.value() + adj.page_size() * 1.5 >= adj.upper()
-                            && let Some(model) = imp.model.borrow().as_ref()
-                        {
-                            let generation = imp.generation.get();
-                            let Some(chat_id) = obj.chat().map(|chat| chat.id()) else {
-                                return;
-                            };
-                            imp.is_loading_messages.set(true);
-                            utils::spawn(clone!(
-                                #[weak]
-                                obj,
-                                #[weak]
-                                model,
-                                async move {
-                                    let result = model.load_newer_messages(30).await;
-                                    // Release the trigger before deciding whether
-                                    // the answer still belongs to this window: a
-                                    // task that dies (panic in the load) or lands
-                                    // after a chat switch must never leave the
-                                    // guard set — that wedges older/newer loading
-                                    // for the whole view lifetime.
-                                    obj.imp().is_loading_messages.set(false);
-                                    if !obj.is_current_history(generation, chat_id, &model) {
-                                        return;
-                                    }
-                                    if let Err(model::ChatHistoryError::Tdlib(e)) = result {
-                                        log::warn!("Couldn't load newer chat messages: {e:?}");
-                                    }
-                                }
-                            ));
-                            return;
-                        }
-
-                        if adj.value() >= adj.page_size() * 2.0
-                            && adj.upper() > adj.page_size() * 2.0
-                        {
-                            return;
-                        }
-
-                        if let Some(model) = imp.model.borrow().as_ref() {
-                            let generation = imp.generation.get();
-                            let Some(chat_id) = obj.chat().map(|chat| chat.id()) else {
-                                return;
-                            };
-                            imp.is_loading_messages.set(true);
-
-                            // Enough rows for about two viewports per request.
-                            // This used to ask for 2 messages at a time, a
-                            // leftover of the 2023 "load until the scrollbar
-                            // appears" loop that shared the constant: not a
-                            // scroll workaround. The list view keeps its
-                            // anchor row in place whatever the amount that is
-                            // inserted above it.
-                            let limit = older_page_size(
-                                adj.page_size(),
-                                adj.upper() - adj.lower(),
-                                imp.list_view.model().map_or(0, |model| model.n_items()),
-                            );
-
-                            utils::spawn(clone!(
-                                #[weak]
-                                obj,
-                                #[weak]
-                                model,
-                                async move {
-                                    let result = model.load_older_messages(limit).await;
-                                    obj.imp().is_loading_messages.set(false);
-                                    if !obj.is_current_history(generation, chat_id, &model) {
-                                        return;
-                                    }
-                                    if let Err(model::ChatHistoryError::Tdlib(e)) = result {
-                                        log::warn!("Couldn't load more chat messages: {e:?}");
-                                    }
-                                }
-                            ));
-                        }
-                    }
+                    obj.load_at_edges();
                 }
             ));
 
@@ -1092,6 +987,7 @@ impl ChatHistory {
         imp.back_button.set_visible(return_to.is_some());
         imp.generation.set(imp.generation.get().wrapping_add(1));
         imp.is_loading_messages.set(false);
+        imp.reloading_to_newest.set(false);
         imp.scrolled_window.vscrollbar().set_visible(true);
 
         // A ghost from the previous chat must not float over the new one.
@@ -2242,6 +2138,164 @@ impl ChatHistory {
             ),
         );
         imp.selection_transition_source.replace(Some(source));
+    }
+
+    /// Follows the scroll position: keeps `sticky` in step and loads the
+    /// next page when the view is near an edge of the loaded window. Runs on
+    /// every change of the adjustment's value and again after a page has
+    /// landed (see [`Self::recheck_edges_later`]): a view that rests at the
+    /// very top gets no further `value-changed`, and a change that arrived
+    /// while a load was running was dropped by the guard below.
+    fn load_at_edges(&self) {
+        let imp = self.imp();
+        let obj = self;
+        let Some(adj) = imp.list_view.vadjustment() else {
+            return;
+        };
+
+        if imp.is_loading_messages.get() {
+            return;
+        }
+
+        // A selection-mode relayout (checkboxes/toolbar) changes the
+        // adjustment but carries no scroll intent — pin the view and don't
+        // latch `sticky` or load more.
+        if obj.pin_scroll_during_transition() {
+            return;
+        }
+
+        let newest_loaded = imp
+            .model
+            .borrow()
+            .as_ref()
+            .is_none_or(|model| model.newest_loaded());
+
+        if imp.is_auto_scrolling.get() {
+            if adj.value() + adj.page_size() >= adj.upper() {
+                imp.is_auto_scrolling.set(false);
+                obj.set_sticky(newest_loaded);
+            }
+        } else {
+            // The bottom of a jumped-to window isn't the bottom of the chat.
+            obj.set_sticky(
+                newest_loaded && adj.value() + adj.page_size() >= adj.upper(),
+            );
+
+            // At the bottom edge of a jumped-to window: pull newer messages
+            // in to close the gap towards the present.
+            if !newest_loaded
+                && adj.value() + adj.page_size() * 1.5 >= adj.upper()
+                && let Some(model) = imp.model.borrow().as_ref()
+            {
+                let generation = imp.generation.get();
+                let Some(chat_id) = obj.chat().map(|chat| chat.id()) else {
+                    return;
+                };
+                imp.is_loading_messages.set(true);
+                utils::spawn(clone!(
+                    #[weak]
+                    obj,
+                    #[weak]
+                    model,
+                    async move {
+                        let result = model.load_newer_messages(30).await;
+                        // Release the trigger before deciding whether
+                        // the answer still belongs to this window: a
+                        // task that dies (panic in the load) or lands
+                        // after a chat switch must never leave the
+                        // guard set — that wedges older/newer loading
+                        // for the whole view lifetime.
+                        obj.imp().is_loading_messages.set(false);
+                        if !obj.is_current_history(generation, chat_id, &model) {
+                            return;
+                        }
+                        if let Err(model::ChatHistoryError::Tdlib(e)) = result {
+                            log::warn!("Couldn't load newer chat messages: {e:?}");
+                        }
+                    }
+                ));
+                return;
+            }
+
+            if adj.value() >= adj.page_size() * 2.0
+                && adj.upper() > adj.page_size() * 2.0
+            {
+                return;
+            }
+
+            if let Some(model) = imp.model.borrow().as_ref() {
+                let generation = imp.generation.get();
+                let Some(chat_id) = obj.chat().map(|chat| chat.id()) else {
+                    return;
+                };
+                imp.is_loading_messages.set(true);
+
+                // Step off the very top before the page arrives (the guard
+                // above is set, so the `value-changed` this causes loads
+                // nothing): see `top_edge_nudge`.
+                if let Some(value) = top_edge_nudge(adj.value(), adj.upper(), adj.page_size()) {
+                    adj.set_value(value);
+                }
+
+                // Enough rows for about two viewports per request.
+                // This used to ask for 2 messages at a time, a
+                // leftover of the 2023 "load until the scrollbar
+                // appears" loop that shared the constant: not a
+                // scroll workaround. The list view keeps its
+                // anchor row in place whatever the amount that is
+                // inserted above it.
+                let limit = older_page_size(
+                    adj.page_size(),
+                    adj.upper() - adj.lower(),
+                    imp.list_view.model().map_or(0, |model| model.n_items()),
+                );
+
+                utils::spawn(clone!(
+                    #[weak]
+                    obj,
+                    #[weak]
+                    model,
+                    async move {
+                        let result = model.load_older_messages(limit).await;
+                        obj.imp().is_loading_messages.set(false);
+                        if !obj.is_current_history(generation, chat_id, &model) {
+                            return;
+                        }
+                        match result {
+                            // The page is in the model but not laid out yet.
+                            // Look at the edge again when it is: a view that
+                            // still rests at the top would otherwise wait
+                            // for a scroll that cannot happen there.
+                            Ok(true) => obj.recheck_edges_later(generation, chat_id),
+                            Ok(false) => {}
+                            Err(model::ChatHistoryError::Tdlib(e)) => {
+                                log::warn!("Couldn't load more chat messages: {e:?}");
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                ));
+            }
+        }
+    }
+
+    /// Runs [`Self::load_at_edges`] once the page that has just been added
+    /// is laid out. A tick callback runs before the layout of its frame, so
+    /// the check waits for the second one; an unmapped view has no frames
+    /// and loads nothing more, which is what it should do.
+    fn recheck_edges_later(&self, generation: u64, chat_id: i64) {
+        let frames = Cell::new(0u8);
+        self.add_tick_callback(move |obj, _| {
+            if !obj.is_current_chat(generation, chat_id) {
+                return glib::ControlFlow::Break;
+            }
+            frames.set(frames.get() + 1);
+            if frames.get() < 2 {
+                return glib::ControlFlow::Continue;
+            }
+            obj.load_at_edges();
+            glib::ControlFlow::Break
+        });
     }
 
     /// Restores the pinned scroll value during a selection-mode transition (unless a drag
@@ -3460,9 +3514,12 @@ impl ChatHistory {
     /// together left about 60 px of the chat above an on-screen keyboard.
     pub(super) fn update_pinned_bar_slot(&self) {
         let imp = self.imp();
-        let searching = imp.compact.get() && imp.search_bar.is_visible();
+        // `get_visible` is the widget's own flag. `is_visible` also asks the
+        // ancestors, and the bar's parent is this very slot: once the slot
+        // was hidden the bar never counted as visible again.
+        let searching = imp.compact.get() && imp.search_bar.get_visible();
         imp.pinned_bar_slot
-            .set_visible(imp.pinned_message_bar.is_visible() && !searching);
+            .set_visible(imp.pinned_message_bar.get_visible() && !searching);
     }
 
     /// What the one-pane (phone) layout changes around the history: the
@@ -3486,7 +3543,7 @@ impl ChatHistory {
             .ancestor(adw::HeaderBar::static_type())
             .and_downcast::<adw::HeaderBar>()
         {
-            header.set_show_back_button(!(compact && imp.back_button.is_visible()));
+            header.set_show_back_button(!(compact && imp.back_button.get_visible()));
         }
     }
 
@@ -3827,11 +3884,29 @@ impl ChatHistory {
             let Some(chat_id) = self.chat().map(|chat| chat.id()) else {
                 return;
             };
+            // One reload at a time: sending while scrolled up asks for the
+            // bottom more than once (the send itself, then the growing
+            // list), and the later calls found the model busy.
+            if imp.reloading_to_newest.replace(true) {
+                return;
+            }
             utils::spawn(clone!(
                 #[weak(rename_to = obj)]
                 self,
                 async move {
-                    let result = model.reload_to_newest().await;
+                    // A page that is on its way (older or newer) finishes
+                    // first; the model refuses a second request meanwhile.
+                    let mut result = model.reload_to_newest().await;
+                    for _ in 0..50 {
+                        if !matches!(result, Err(model::ChatHistoryError::AlreadyLoading))
+                            || !obj.is_current_history(generation, chat_id, &model)
+                        {
+                            break;
+                        }
+                        glib::timeout_future(std::time::Duration::from_millis(100)).await;
+                        result = model.reload_to_newest().await;
+                    }
+                    obj.imp().reloading_to_newest.set(false);
                     if !obj.is_current_history(generation, chat_id, &model) {
                         return;
                     }
@@ -3861,6 +3936,17 @@ impl ChatHistory {
 
         imp.scrolled_window
             .emit_by_name::<bool>("scroll-child", &[&gtk::ScrollType::End, &false]);
+
+        // `value-changed` ends the auto-scroll when the bottom is reached.
+        // A view that was already there gets no such signal, and the flag
+        // stayed set: scrolling up then neither released `sticky` nor loaded
+        // older messages, and the next growth of the list threw the reader
+        // back to the bottom.
+        if let Some(adj) = imp.list_view.vadjustment()
+            && adj.value() + adj.page_size() >= adj.upper()
+        {
+            imp.is_auto_scrolling.set(false);
+        }
     }
 
     /// Jumps to the newest message, pinning the view to the bottom. Used when the user
@@ -4548,6 +4634,30 @@ fn older_page_size(page_height: f64, content_height: f64, loaded_items: u32) -> 
     }
 }
 
+/// Where to put a view that rests at the top edge before older messages are
+/// added above it; `None` when it is far enough from the edge already, or the
+/// content is too short to scroll there.
+///
+/// The row at the very top is the date divider that heads the window, and
+/// the model replaces that divider when a page lands above it. It was the
+/// list view's scroll anchor, so the view stayed at `value = 0`, now showing
+/// the oldest of the new messages: the reader lost their place, and with no
+/// further change of the value nothing asked for the next page (the chat
+/// "stopped loading" at the top until one scrolled down and up again). With
+/// the anchor on a message row the list keeps that row where it is and the
+/// new page ends up above the viewport.
+fn top_edge_nudge(value: f64, upper: f64, page_size: f64) -> Option<f64> {
+    /// Past the divider (about 40 px with its margins) at any text scale
+    /// the app is used with.
+    const NUDGE: f64 = 72.0;
+
+    let max = upper - page_size;
+    if !value.is_finite() || !max.is_finite() {
+        return None;
+    }
+    (value < NUDGE && max >= NUDGE).then_some(NUDGE)
+}
+
 /// Live state while the view shows a single comment thread instead of a whole
 /// chat: how to route sends and how to return to the channel post. The channel
 /// itself stays the current chat the whole time, so it needs no recording.
@@ -4631,6 +4741,24 @@ where
 #[cfg(test)]
 mod tests {
     use super::claim_return;
+    use super::top_edge_nudge;
+
+    #[test]
+    fn a_view_at_the_top_edge_steps_off_it_before_a_page_lands() {
+        // At the top of a scrollable window: move past the date divider.
+        let nudged = top_edge_nudge(0.0, 9000.0, 627.0).unwrap();
+        assert!(nudged > 40.0 && nudged < 627.0);
+        assert_eq!(top_edge_nudge(10.0, 9000.0, 627.0), Some(nudged));
+        // Already past it: the reader is not moved.
+        assert_eq!(top_edge_nudge(nudged, 9000.0, 627.0), None);
+        assert_eq!(top_edge_nudge(1200.0, 9000.0, 627.0), None);
+        // Content that does not scroll that far (a chat still filling up).
+        assert_eq!(top_edge_nudge(0.0, 600.0, 627.0), None);
+        assert_eq!(top_edge_nudge(0.0, 650.0, 627.0), None);
+        // No layout yet.
+        assert_eq!(top_edge_nudge(0.0, 0.0, 0.0), None);
+        assert_eq!(top_edge_nudge(f64::NAN, 9000.0, 627.0), None);
+    }
     use super::older_page_size;
     use super::row_counts_as_seen;
     use super::scroll_flush_wait;
