@@ -57,6 +57,15 @@ fn media_file_of(message: &model::Message) -> Option<tdlib::types::File> {
         .map(|(file, _)| file)
 }
 
+/// Whether the menu of a message under `widget` is the bottom sheet. The
+/// window carries `narrow` on the one-pane layout and on touch-only devices
+/// (`Session::apply_adaptive_layout`).
+fn shows_as_sheet(widget: &gtk::Widget) -> bool {
+    let root = widget.root();
+    let window_width = root.as_ref().map_or(0, |root| root.width());
+    root.is_some_and(|root| root.has_css_class("narrow")) || uses_sheet(window_width)
+}
+
 /// Whether reactions of `message` can be listed per user: there are some and
 /// the chat is not a channel (channels only expose anonymous counts).
 fn can_list_reactors(message: &model::Message) -> bool {
@@ -510,12 +519,7 @@ impl MessageMenu {
         self.unparent();
         self.set_parent(anchor);
 
-        // The window carries `narrow` on the one-pane layout and on
-        // touch-only devices (`Session::apply_adaptive_layout`).
-        let root = anchor.root();
-        let window_width = root.as_ref().map_or(0, |root| root.width());
-        let narrow = root.is_some_and(|root| root.has_css_class("narrow"));
-        if narrow || uses_sheet(window_width) {
+        if shows_as_sheet(anchor.upcast_ref()) {
             self.present_sheet(anchor.upcast_ref());
         } else {
             self.popup();
@@ -550,6 +554,15 @@ impl MessageMenu {
             .propagate_natural_height(true)
             .child(container)
             .build();
+        // The reactions stay above the scrolling rows, so a long menu on a
+        // short screen never pushes them out of sight.
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.add_css_class("message-menu-sheet-content");
+        if let Some(reactions) = imp.reactions.get() {
+            container.remove(reactions);
+            content.append(reactions);
+        }
+        content.append(&scroller);
         // A short window (the on-screen keyboard is up) shows only part of
         // the menu: the edge shadows say that it scrolls.
         scroller.add_css_class("undershoot-top");
@@ -562,7 +575,7 @@ impl MessageMenu {
         let sheet = adw::Dialog::builder()
             .presentation_mode(adw::DialogPresentationMode::BottomSheet)
             .follows_content_size(true)
-            .child(&scroller)
+            .child(&content)
             .build();
         sheet.add_css_class("message-menu-sheet");
         sheet.connect_closed(clone!(
@@ -595,10 +608,14 @@ impl MessageMenu {
             return false;
         };
         scroller.set_child(gtk::Widget::NONE);
-        if let Some(reactions) = imp.reactions.get() {
+        if let (Some(reactions), Some(container)) = (imp.reactions.get(), imp.container.get()) {
             reactions.set_homogeneous(false);
-        }
-        if let Some(container) = imp.container.get() {
+            if let Some(holder) = reactions.parent().and_downcast::<gtk::Box>()
+                && &holder != container
+            {
+                holder.remove(reactions);
+                container.prepend(reactions);
+            }
             self.set_child(Some(container));
         }
         if close {
@@ -622,7 +639,11 @@ impl MessageMenu {
 
     fn build_row(&self, spec: &'static RowSpec) -> (gtk::Button, gtk::Label) {
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        content.append(&gtk::Image::from_icon_name(spec.icon));
+        // One size for every glyph keeps the icons and the labels in two
+        // straight columns.
+        let icon = gtk::Image::from_icon_name(spec.icon);
+        icon.set_pixel_size(16);
+        content.append(&icon);
         let label = gtk::Label::new(Some(&gettext(spec.label)));
         label.set_xalign(0.0);
         label.set_hexpand(true);
@@ -748,10 +769,12 @@ impl MessageMenu {
             is_pinned: target.is_pinned(),
             has_text: row.has_copyable_text(),
             can_select_text: row.can_select_text(),
+            touch_layout: shows_as_sheet(row.upcast_ref()),
             has_selected_fragment: is_row_message
                 && super::message_menu_actions::has_translatable_text(&content)
                 && selected_fragment(row).is_some(),
-            has_translatable_text: super::message_menu_actions::has_translatable_text(&content),
+            has_translatable_text: super::message_menu_actions::has_translatable_text(&content)
+                && super::message_menu_actions::worth_translating(&content),
             has_editable_content: matches!(content, tdlib::enums::MessageContent::MessageText(_))
                 || super::captioned_media_caption(&content).is_some(),
             reply_count: target.interaction_info().reply_count(),

@@ -114,6 +114,9 @@ pub(crate) struct Context {
     pub(crate) has_text: bool,
     /// The bubble has a label "Select Text" can make selectable.
     pub(crate) can_select_text: bool,
+    /// The menu is the phone's bottom sheet: the mobile clients have no
+    /// pointer-driven entries ("Select Text", "Show in Folder") there.
+    pub(crate) touch_layout: bool,
     /// Part of the text is selected in the bubble.
     pub(crate) has_selected_fragment: bool,
     /// Text `translateMessageText` takes.
@@ -197,7 +200,7 @@ pub(crate) fn entries(ctx: &Context) -> Vec<Entry> {
             if can_copy {
                 block.push(Copy);
             }
-            if ctx.can_select_text && allowed.save {
+            if ctx.can_select_text && allowed.save && !ctx.touch_layout {
                 block.push(SelectText);
             }
             if !scheduled && !ctx.in_thread && ctx.chat == ChatKind::Supergroup && allowed.thread {
@@ -228,7 +231,7 @@ pub(crate) fn entries(ctx: &Context) -> Vec<Entry> {
             if allowed.save && ctx.has_copyable_image {
                 block.push(CopyImage);
             }
-            if allowed.save && ctx.media_file_on_disk {
+            if allowed.save && ctx.media_file_on_disk && !ctx.touch_layout {
                 block.push(ShowInFolder);
             }
             if allowed.save && ctx.is_animation && !secret {
@@ -553,6 +556,20 @@ mod tests {
         for hidden in [Copy, SelectText, SaveAs, CopyImage, ShowInFolder, SaveToGifs, Forward] {
             assert!(!shown.contains(&hidden), "{hidden:?}");
         }
+    }
+
+    #[test]
+    fn the_phone_sheet_has_no_pointer_entries() {
+        use Item::*;
+        let mut ctx = text(ChatKind::Private);
+        ctx.has_media_file = true;
+        ctx.media_file_on_disk = true;
+        ctx.touch_layout = true;
+        let shown = items(&ctx);
+        assert!(!shown.contains(&SelectText));
+        assert!(!shown.contains(&ShowInFolder));
+        assert!(shown.contains(&SaveAs));
+        assert_eq!(shown[shown.len() - 1], Select);
     }
 
     #[test]
