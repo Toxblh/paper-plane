@@ -1,0 +1,97 @@
+id: io.github.toxblh.Strizh
+runtime: org.altlinux.GNOME.Platform
+sdk: org.altlinux.GNOME.Sdk
+runtime-version: '20261209'
+sdk-extensions:
+  # cargo and rustc
+  - org.altlinux.Sdk.Extension.rust-stable
+  # libclang, for bindgen in the rlottie-sys crate (build time only)
+  - org.altlinux.Sdk.Extension.llvm21
+command: strizh
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Telegram servers, map tiles, proxies
+  - --share=network
+  # playback of voice messages and video; recording of voice messages
+  - --socket=pulseaudio
+  # idle and lock state of the session (logind): animations stop while the
+  # screen is locked or blank
+  - --system-talk-name=org.freedesktop.login1
+  # battery state, for the same power saving
+  - --system-talk-name=org.freedesktop.UPower
+  # No filesystem access: files are opened and saved through the file chooser
+  # portal. Notifications, "open with" and autostart also go through portals.
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /lib/cmake
+  - '*.la'
+  - '*.a'
+modules:
+  # Lottie renderer for animated stickers (the fork the gtk-rlottie crate needs)
+  - name: rlottie
+    buildsystem: meson
+    config-opts:
+      - -Dexample=false
+      - -Dwerror=false
+    sources:
+      - type: git
+        url: https://github.com/paper-plane-developers/rlottie.git
+        commit: 1dd47cec7eb8e1f657f02dce9c497ae60f7cf8c5
+
+  # For the vector tiles of libshumate
+  - name: protobuf-c
+    buildsystem: autotools
+    config-opts:
+      - --disable-protoc
+      - --disable-static
+    sources:
+      - type: archive
+        url: https://github.com/protobuf-c/protobuf-c/releases/download/v1.5.2/protobuf-c-1.5.2.tar.gz
+        sha256: e2c86271873a79c92b58fef7ebf8de1aa0df4738347a8bd5d4e65a80a16d0d24
+
+  # Maps in location and venue messages
+  - name: libshumate
+    buildsystem: meson
+    config-opts:
+      - -Dgir=false
+      - -Dvapi=false
+      - -Dgtk_doc=false
+      - -Dsysprof=disabled
+    sources:
+      - type: archive
+        url: https://download.gnome.org/sources/libshumate/1.6/libshumate-1.6.2.tar.xz
+        sha256: 22364bb98f8b520334336ab82240196a0963489b86a5b38328e1bea2b64f3a9e
+
+  # TDLib 1.8.66: the application requires exactly this version of tdjson.
+  # Only the shared tdjson is built; four jobs and no LTO keep the memory use
+  # of the build moderate.
+  - name: tdlib
+    buildsystem: simple
+    build-commands:
+      - cmake -S . -B _build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/app -DCMAKE_INSTALL_LIBDIR=lib -DTD_INSTALL_STATIC_LIBRARIES=OFF -DTD_INSTALL_SHARED_LIBRARIES=ON -DTD_ENABLE_LTO=OFF
+      - cmake --build _build --target tdjson --parallel 4
+      - cmake --install _build
+    sources:
+      - type: archive
+        url: https://github.com/tdlib/td/archive/022d60202e446ad1287b9fb68e687c8a0760788b.tar.gz
+        sha256: b0837cd880a6de8d45abdfd5024fe0f042c100eb5f241a5f185ba65579acfc32
+
+  - name: strizh
+    buildsystem: meson
+    build-options:
+      # clang in PATH lets bindgen find the compiler's own headers (stddef.h)
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm21/lib/llvm-21.1/bin
+      prepend-ld-library-path: /usr/lib/sdk/rust-stable/lib64
+      # cargo downloads the crates listed in Cargo.lock
+      build-args:
+        - --share=network
+      env:
+        LIBCLANG_PATH: /usr/lib/sdk/llvm21/lib/llvm-21.1/lib64
+    sources:
+      - type: git
+        url: https://github.com/Toxblh/paper-plane.git
+        commit: cf5a78188d005ad1910487554cd95cb1db22e3c0

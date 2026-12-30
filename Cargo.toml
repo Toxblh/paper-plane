@@ -1,6 +1,6 @@
 [package]
 name = "strizh"
-version = "0.7.1"
+version = "0.8.0"
 authors = ["Marco Melorio <marco.melorio@protonmail.com>", "Marcus Behrendt <marcus.behrendt.86@gmail.com>"]
 edition = "2024"
 rust-version = "1.97"

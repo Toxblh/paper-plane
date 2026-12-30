@@ -22,7 +22,7 @@ msgstr ""
 #: data/io.github.toxblh.Strizh.desktop.in.in:3
 #: data/io.github.toxblh.Strizh.metainfo.xml.in.in:7
 msgid "Strizh"
-msgstr "ටෙලිග්‍රෑන්ඩ්"
+msgstr "Strizh"
 
 #: data/io.github.toxblh.Strizh.desktop.in.in:4
 #: data/io.github.toxblh.Strizh.metainfo.xml.in.in:8

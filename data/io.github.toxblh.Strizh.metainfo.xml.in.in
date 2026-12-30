@@ -39,8 +39,24 @@
   <url type="homepage">https://github.com/Toxblh/paper-plane</url>
   <url type="bugtracker">https://github.com/Toxblh/paper-plane/issues</url>
   <url type="vcs-browser">https://github.com/Toxblh/paper-plane</url>
-  <content_rating type="oars-1.1" />
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-info">mild</content_attribute>
+    <content_attribute id="social-contacts">intense</content_attribute>
+  </content_rating>
   <releases>
+    <release version="0.8.0" date="2026-12-30">
+      <description translatable="no">
+        <p>First release under the name Strizh, a fork of Paper Plane:</p>
+        <ul>
+          <li>Chat folders with swipe between them, swipe actions on chats, stories, profiles, settings and search reworked for phones.</li>
+          <li>A new history list that keeps the reading position while older messages load.</li>
+          <li>Touch scrolling that is never taken by text or links; text selection by press and hold.</li>
+          <li>Much less work while idle or hidden, cheaper drawing and a cached chat wallpaper.</li>
+          <li>QR code login.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.7.1" date="2026-11-01">
       <description translatable="no">
         <p>This release adds Telegram forum (topics) support:</p>
@@ -127,7 +143,9 @@
      <kudo>ModernToolkit</kudo>
      <kudo>HiDpiIcon</kudo>
   </kudos>
-  <developer_name translatable="no">Strizh contributors, based on Paper Plane by Marco Melorio and others</developer_name>
+  <developer id="io.github.toxblh">
+    <name translatable="no">Strizh contributors</name>
+  </developer>
   <translation type="gettext">@gettext-package@</translation>
   <launchable type="desktop-id">@app-id@.desktop</launchable>
 </component>
