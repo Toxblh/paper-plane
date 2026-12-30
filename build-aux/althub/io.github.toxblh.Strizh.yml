@@ -94,4 +94,4 @@ modules:
     sources:
       - type: git
         url: https://github.com/Toxblh/paper-plane.git
-        commit: 652e15eb3aa26ec73b68d402f26d94ba7eabc7ea
+        commit: 1dce51bbbee2cfd38dcaa8cb994a42a8dd254b1a
