@@ -25,7 +25,7 @@ mod imp {
 
     #[derive(Debug, Default, Properties, CompositeTemplate)]
     #[properties(wrapper_type = super::TopicRow)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/topic_row.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/sidebar/topic_row.ui")]
     pub(crate) struct TopicRow {
         /// The topic this row currently renders.
         pub(super) topic: RefCell<Option<model::Topic>>,
@@ -400,7 +400,7 @@ impl TopicRow {
         let imp = self.imp();
         let menu = imp.menu.get_or_init(|| {
             gtk::Builder::from_resource(
-                "/app/drey/paper-plane/ui/session/sidebar/topic_row_menu.ui",
+                "/io/github/toxblh/strizh/ui/session/sidebar/topic_row_menu.ui",
             )
             .object::<gtk::PopoverMenu>("menu")
             .unwrap()

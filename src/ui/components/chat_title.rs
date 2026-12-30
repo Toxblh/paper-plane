@@ -22,7 +22,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/components/chat_title.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/components/chat_title.ui")]
     pub(crate) struct ChatTitle {
         pub(super) chat: glib::WeakRef<model::Chat>,
         pub(super) chat_group: OnceCell<glib::SignalGroup>,

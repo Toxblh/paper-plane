@@ -66,7 +66,7 @@ pub(super) async fn load_sticker_set_cache(path: PathBuf) -> StickerSetCache {
     match result {
         Ok(Ok(cache)) if cache.version == STICKER_SET_CACHE_VERSION => {
             log::info!(
-                target: "paper_plane::content_picker",
+                target: "strizh::content_picker",
                 "sticker set cache loaded; sets={} elapsed={:?}",
                 cache.sets.len(),
                 started.elapsed(),
@@ -75,7 +75,7 @@ pub(super) async fn load_sticker_set_cache(path: PathBuf) -> StickerSetCache {
         }
         Ok(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
             log::warn!(
-                target: "paper_plane::content_picker",
+                target: "strizh::content_picker",
                 "failed to load sticker set cache: {error}"
             );
             StickerSetCache::default()
@@ -97,16 +97,16 @@ pub(super) async fn save_sticker_set_cache(path: PathBuf, cache: StickerSetCache
     .await;
     match result {
         Ok(Ok(())) => log::info!(
-            target: "paper_plane::content_picker",
+            target: "strizh::content_picker",
             "sticker set cache saved; sets={set_count} elapsed={:?}",
             started.elapsed(),
         ),
         Ok(Err(error)) => log::warn!(
-            target: "paper_plane::content_picker",
+            target: "strizh::content_picker",
             "failed to save sticker set cache: {error}"
         ),
         Err(_) => log::warn!(
-            target: "paper_plane::content_picker",
+            target: "strizh::content_picker",
             "sticker set cache writer failed"
         ),
     }

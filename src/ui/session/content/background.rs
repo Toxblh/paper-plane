@@ -936,7 +936,7 @@ impl Background {
         let texture = self
             .imp()
             .builtin_pattern
-            .get_or_init(|| gdk::Texture::from_resource("/app/drey/paper-plane/images/pattern.svg"))
+            .get_or_init(|| gdk::Texture::from_resource("/io/github/toxblh/strizh/images/pattern.svg"))
             .clone();
         let pattern = Pattern {
             tile: (

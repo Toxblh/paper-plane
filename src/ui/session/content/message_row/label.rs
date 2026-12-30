@@ -46,7 +46,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/label.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/label.ui")]
     pub(crate) struct MessageLabel {
         pub(super) text: RefCell<String>,
         pub(super) indicators: RefCell<Option<ui::MessageIndicators>>,

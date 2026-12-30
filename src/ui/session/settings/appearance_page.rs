@@ -64,7 +64,7 @@ settings_page! {
     /// Theme, message look, sticker behaviour and content options.
     AppearancePage,
     "PaplSettingsAppearancePage",
-    "/app/drey/paper-plane/ui/session/settings/appearance_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/appearance_page.ui",
     children {
         follow_system_colors_row: adw::SwitchRow,
         dark_theme_row: adw::SwitchRow,

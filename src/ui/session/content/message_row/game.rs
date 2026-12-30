@@ -18,7 +18,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/game.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/game.ui")]
     #[properties(wrapper_type = super::MessageGame)]
     pub(crate) struct MessageGame {
         #[property(get, set = Self::set_message, explicit_notify)]

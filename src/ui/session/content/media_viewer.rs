@@ -56,7 +56,7 @@ mod imp {
     use super::*;
 
     #[derive(Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/media_viewer.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/media_viewer.ui")]
     pub(crate) struct MediaViewer {
         pub(super) message: RefCell<Option<model::Message>>,
         /// A gallery of plain photos (profile photos) shown instead of a

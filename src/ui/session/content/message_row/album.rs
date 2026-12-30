@@ -137,7 +137,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/album.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/album.ui")]
     #[properties(wrapper_type = super::MessageAlbum)]
     pub(crate) struct MessageAlbum {
         pub(super) binding: RefCell<Option<gtk::ExpressionWatch>>,

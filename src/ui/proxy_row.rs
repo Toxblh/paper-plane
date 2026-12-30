@@ -19,7 +19,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/proxy_row.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/proxy_row.ui")]
     pub(crate) struct ProxyRow {
         #[template_child]
         pub(super) kind_image: TemplateChild<gtk::Image>,

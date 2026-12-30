@@ -24,7 +24,7 @@
 #   --flatpak-builder (org.flatpak.Builder, GNOME 50 SDK)--> user installation.
 #
 #   ~/git/paper-plane/build-aux/local.json   the manifest really built: generated
-#       here from app.drey.PaperPlane.Devel.json on every build. Differences:
+#       here from io.github.toxblh.Strizh.Devel.json on every build. Differences:
 #       - no llvm20 SDK extension, no clang/mold linker (the extension cannot
 #         be installed on that laptop); bindgen (rlottie-sys) gets libclang from
 #         the PyPI "libclang" wheel, unpacked into /app/lib/libclang by a module
@@ -41,11 +41,11 @@
 #   (TDLib alone is about an hour at four jobs).
 #
 # On the laptop:
-#   app.drey.PaperPlane.Devel   the Flatpak, user installation; "Paper Plane" in
-#       the app grid, real login; data in ~/.var/app/app.drey.PaperPlane.Devel
-#   ~/.local/share/applications/app.drey.PaperPlane.Devel.Demo.desktop
-#       "Paper Plane (Demo)": PAPER_PLANE_DEMO=1 with its own data and cache in
-#       ~/.var/app/app.drey.PaperPlane.Devel/demo, never the real account's
+#   io.github.toxblh.Strizh.Devel   the Flatpak, user installation; "Strizh" in
+#       the app grid, real login; data in ~/.var/app/io.github.toxblh.Strizh.Devel
+#   ~/.local/share/applications/io.github.toxblh.Strizh.Devel.Demo.desktop
+#       "Strizh (Demo)": PAPER_PLANE_DEMO=1 with its own data and cache in
+#       ~/.var/app/io.github.toxblh.Strizh.Devel/demo, never the real account's
 #       (set inside the sandbox: Flatpak ignores --env for the XDG directories)
 #   Both share one application id, so only one of them runs at a time.
 #   Automation artifacts (build-aux/dev-drive.sh): .../cache/automation for the
@@ -70,7 +70,7 @@ if [ -f "$_DEV_ENV" ]; then . "$_DEV_ENV"; fi
 : "${LAPTOP_SSH:?set LAPTOP_SSH in build-aux/dev/devices.env}"
 PP_JOBS="${PP_JOBS:-6}"
 SMOKE_WAIT="${SMOKE_WAIT:-20}"
-APP_ID=app.drey.PaperPlane.Devel
+APP_ID=io.github.toxblh.Strizh.Devel
 LIBCLANG_URL=https://files.pythonhosted.org/packages/1d/fc/716c1e62e512ef1c160e7984a73a5fc7df45166f2ff3f254e71c58076f7c/libclang-18.1.1-py2.py3-none-manylinux2010_x86_64.whl
 LIBCLANG_SHA256=c533091d8a3bbf7460a00cb6c1a71da93bffe148f172c7d03b1c31fbf8aa2a0b
 
@@ -109,12 +109,12 @@ cd ~/git/paper-plane
 python3 -I - "$@" <<'PY'
 import json, sys
 jobs, url, sha, api_id, api_hash = sys.argv[1:6]
-m = json.load(open("build-aux/app.drey.PaperPlane.Devel.json"))
+m = json.load(open("build-aux/io.github.toxblh.Strizh.Devel.json"))
 m["sdk-extensions"] = [e for e in m["sdk-extensions"] if "llvm" not in e]
 m["build-options"]["append-path"] = "/usr/lib/sdk/rust-stable/bin:/app/bin"
 m["build-options"]["env"] = {"CARGO_REGISTRIES_CRATES_IO_PROTOCOL": "sparse"}
 app = m["modules"].pop()
-assert app["name"] == "paper-plane", app["name"]
+assert app["name"] == "strizh", app["name"]
 opts = " ".join(app.get("config-opts", []))
 if api_id != "-" and api_hash != "-":
     opts += " -Dtg_api_id=%d -Dtg_api_hash=%s" % (int(api_id), api_hash)
@@ -129,7 +129,7 @@ m["modules"].append({
                  "dest-filename": "libclang.zip"}],
 })
 m["modules"].append({
-    "name": "paper-plane",
+    "name": "strizh",
     "buildsystem": "simple",
     "build-options": {"env": {
         "LIBCLANG_PATH": "/app/lib/libclang",
@@ -154,17 +154,17 @@ json.dump(m, open("build-aux/local.json", "w"), indent=2)
 PY
 S=$HOME/git/.pp-fb
 # A failed build leaves its directory behind; a finished one does not.
-rm -rf $S/state/build/paper-plane* $S/state/build/libclang*
+rm -rf $S/state/build/strizh* $S/state/build/libclang*
 nice -n 15 flatpak run --command=flatpak-builder org.flatpak.Builder --user --install \
     --ccache --jobs=4 --state-dir=$S/state --force-clean $S/app build-aux/local.json
 # The builder is a Flatpak itself and writes its own /app/bin/flatpak into the
 # exported launcher; installing again with the host's flatpak puts that right.
 flatpak install --user --reinstall -y --noninteractive \
-    "$(flatpak info --user -o app.drey.PaperPlane.Devel)" app.drey.PaperPlane.Devel >/dev/null
+    "$(flatpak info --user -o io.github.toxblh.Strizh.Devel)" io.github.toxblh.Strizh.Devel >/dev/null
 grep -q '^Exec=/usr/bin/flatpak ' \
-    ~/.local/share/flatpak/exports/share/applications/app.drey.PaperPlane.Devel.desktop \
+    ~/.local/share/flatpak/exports/share/applications/io.github.toxblh.Strizh.Devel.desktop \
     || echo "WARNING: the exported launcher does not start /usr/bin/flatpak" >&2
-flatpak info --user app.drey.PaperPlane.Devel | grep -E '^ *(Version|Commit|Installed|Date|Runtime):'
+flatpak info --user io.github.toxblh.Strizh.Devel | grep -E '^ *(Version|Commit|Installed|Date|Runtime):'
 EOF
 }
 
@@ -177,10 +177,10 @@ DEMO=$HOME/.var/app/$APP_ID/demo
 mkdir -p "$D" "$DEMO/data" "$DEMO/cache"
 cat > "$D/$APP_ID.Demo.desktop" <<DESK
 [Desktop Entry]
-Name=Paper Plane (Demo)
-Comment=Paper Plane with a made-up account, no network and no login
+Name=Strizh (Demo)
+Comment=Strizh with a made-up account, no network and no login
 Type=Application
-Exec=flatpak run --env=PAPER_PLANE_DEMO=1 --command=sh $APP_ID -c "XDG_DATA_HOME=$DEMO/data XDG_CACHE_HOME=$DEMO/cache exec paper-plane"
+Exec=flatpak run --env=PAPER_PLANE_DEMO=1 --command=sh $APP_ID -c "XDG_DATA_HOME=$DEMO/data XDG_CACHE_HOME=$DEMO/cache exec strizh"
 Terminal=false
 Categories=GNOME;GTK;Chat;Network;InstantMessaging;
 Icon=$APP_ID
@@ -208,11 +208,11 @@ L=$DEMO/smoke.log; shot=$DEMO/cache/automation/screenshot.png
 mkdir -p "$DEMO/data" "$DEMO/cache"
 if gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
         --method org.freedesktop.DBus.NameHasOwner $APP_ID | grep -q true; then
-    echo "Paper Plane ($APP_ID) is already running on the laptop; close it first"; exit 1
+    echo "Strizh ($APP_ID) is already running on the laptop; close it first"; exit 1
 fi
 rm -f "$shot" "$DEMO/cache/automation/chats.txt"
 flatpak run --env=PAPER_PLANE_DEMO=1 --command=sh $APP_ID \
-    -c "XDG_DATA_HOME=$DEMO/data XDG_CACHE_HOME=$DEMO/cache exec paper-plane" > "$L" 2>&1 &
+    -c "XDG_DATA_HOME=$DEMO/data XDG_CACHE_HOME=$DEMO/cache exec strizh" > "$L" 2>&1 &
 sleep $((WAIT - 3))
 act() { timeout 10 gdbus call --session --dest $APP_ID --object-path "/$(echo $APP_ID | tr . /)" \
     --method org.gtk.Actions.Activate "$1" "[]" "{}" >/dev/null; }

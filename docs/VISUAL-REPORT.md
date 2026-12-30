@@ -187,7 +187,7 @@ runs (about 470 screenshots).
 | 18 + 18 | `Adwaita-WARNING: The resource style-dark.css / style-hc.css is deprecated` | every start | `data/resources/` |
 | 20 | `Gtk-WARNING: Use GtkSettings:gtk-interface-color-scheme instead` | every start | where `gtk-application-prefer-dark-theme` is set |
 | 10 | `WARN … video_note: Failed to download a video note: 404 Not available in demo mode` | media chat | demo |
-| 6 | `WARN paper_plane::sticker: slow sticker preview load … decode=420–470 ms` | sticker picker | first decode of the demo TGS files |
+| 6 | `WARN strizh::sticker: slow sticker preview load … decode=420–470 ms` | sticker picker | first decode of the demo TGS files |
 | 3 | `WARN content_picker: failed to save sticker set cache: No such file or directory` | sticker picker | cache directory is not created first |
 | 5 | `ERROR demo: dropped a bad update after setPollAnswer: unknown constructor updatePoll` | poll vote | fixture bug, fixed during the tour (`updateMessageContent` now) |
 | 1 | `WARN chat_history: Couldn't reload history to the newest message` | N25 | |

@@ -164,7 +164,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/chat_history.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/chat_history.ui")]
     pub(crate) struct ChatHistory {
         pub(super) chat: glib::WeakRef<model::Chat>,
         pub(super) chat_handler: RefCell<Option<glib::SignalHandlerId>>,
@@ -2607,7 +2607,7 @@ impl ChatHistory {
         let name = name.trim();
         let name = if name.is_empty() { "chat" } else { name };
 
-        let dir = glib::user_cache_dir().join("paper-plane").join("exports");
+        let dir = glib::user_cache_dir().join("strizh").join("exports");
         std::fs::create_dir_all(&dir).ok()?;
         let path = dir.join(format!("{name} history.txt"));
         std::fs::write(&path, transcript).ok()?;

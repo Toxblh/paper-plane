@@ -1,6 +1,6 @@
 # Development automation bridge
 
-Paper Plane's **Devel** builds ship a small in-app automation bridge that lets a
+Strizh's **Devel** builds ship a small in-app automation bridge that lets a
 developer (or an AI assistant) drive the running client headlessly and inspect
 what it renders — an *act → screenshot → inspect* loop, without a mouse or a
 visible display.
@@ -13,10 +13,10 @@ It is **compiled into every build but only activated on the `Devel` profile**
 - `src/automation.rs` registers a set of `GAction`s on the `GApplication`.
   Because GTK automatically exports an application's action group on the session
   bus (`org.gtk.Actions`), these actions are invokable over D-Bus at the object
-  path derived from the app id — `/app/drey/PaperPlane/Devel`.
+  path derived from the app id — `/io/github/toxblh/Strizh/Devel`.
 - Actions that produce output write it to the app cache dir under
   `automation/`, which on the host is
-  `~/.var/app/app.drey.PaperPlane.Devel/cache/automation/`:
+  `~/.var/app/io.github.toxblh.Strizh.Devel/cache/automation/`:
   - `screenshot.png` — the current window, rendered via `GskRenderer`
     (works headless — no compositor screenshot tool needed).
   - `chats.txt` — `<id>\t<title>` per loaded chat.
@@ -30,7 +30,7 @@ It is **compiled into every build but only activated on the `Devel` profile**
 ```sh
 # 1. Build & install the Devel flatpak.
 flatpak-builder --user --install --force-clean _build_flatpak \
-    build-aux/app.drey.PaperPlane.Devel.json
+    build-aux/io.github.toxblh.Strizh.Devel.json
 
 # 2. Launch it on a headless Broadway display.
 build-aux/dev-drive.sh run-headless

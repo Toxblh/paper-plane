@@ -52,7 +52,7 @@ mod imp {
 
     #[derive(Debug, Default, Properties, CompositeTemplate)]
     #[properties(wrapper_type = super::ChatList)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/chat_list.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/sidebar/chat_list.ui")]
     pub(crate) struct ChatList {
         pub(super) marked_as_unread_handler: RefCell<Option<(model::Chat, glib::SignalHandlerId)>>,
         /// Subscriptions to the bound model list that drive the loading

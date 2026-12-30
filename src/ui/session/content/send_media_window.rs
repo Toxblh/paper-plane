@@ -27,7 +27,7 @@ mod imp {
     use super::*;
 
     #[derive(Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/send_media_window.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/send_media_window.ui")]
     pub(crate) struct SendMediaDialog {
         /// The facade this dialog is driven through; destroyed with it.
         pub(super) facade: glib::WeakRef<super::SendMediaWindow>,

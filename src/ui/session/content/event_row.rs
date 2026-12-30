@@ -14,7 +14,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/event_row.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/event_row.ui")]
     pub(crate) struct EventRow {
         #[template_child]
         pub(super) label: TemplateChild<gtk::Label>,

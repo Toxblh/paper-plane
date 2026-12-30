@@ -195,9 +195,9 @@ impl World {
 
     fn sessions(&self) -> Value {
         let sessions: Vec<Value> = [
-            (1, true, "Mac", "Paper Plane", "0.1.0-devel", "MacBook Air", "macOS", "15.2", "Zurich, Switzerland", 0),
+            (1, true, "Mac", "Strizh", "0.1.0-devel", "MacBook Air", "macOS", "15.2", "Zurich, Switzerland", 0),
             (2, false, "Iphone", "Telegram iOS", "11.5", "iPhone 15", "iOS", "18.2", "Zurich, Switzerland", 40),
-            (3, false, "Linux", "Paper Plane", "0.1.0", "ThinkPad X1", "Linux", "GNOME 48", "Bern, Switzerland", 60 * 26),
+            (3, false, "Linux", "Strizh", "0.1.0", "ThinkPad X1", "Linux", "GNOME 48", "Bern, Switzerland", 60 * 26),
             (4, false, "Firefox", "Telegram Web", "2.1", "Firefox 131", "Web", "Windows 11", "Milan, Italy", 60 * 24 * 9),
             (5, false, "Android", "Telegram Android", "11.5.3", "Pixel 8", "Android", "15", "Innsbruck, Austria", 60 * 24 * 31),
         ]

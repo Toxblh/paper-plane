@@ -54,7 +54,7 @@ mod imp {
 
     #[derive(Debug, Default, Properties, CompositeTemplate)]
     #[properties(wrapper_type = super::Sidebar)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/mod.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/sidebar/mod.ui")]
     pub(crate) struct Sidebar {
         #[property(get, set)]
         pub(super) compact: Cell<bool>,

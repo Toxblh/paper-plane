@@ -60,7 +60,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/video.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/video.ui")]
     #[properties(wrapper_type = super::MessageVideo)]
     pub(crate) struct MessageVideo {
         pub(super) handler: MessageHandler,

@@ -37,15 +37,15 @@
 #                       rebuilds incremental)
 #
 # On the phone:
-#   $PREFIX/bin/paper-plane-run          wrapper: library path, schemas, data dirs
-#   $PREFIX/bin/paper-plane-run --demo   PAPER_PLANE_DEMO=1 with its own data and
+#   $PREFIX/bin/strizh-run          wrapper: library path, schemas, data dirs
+#   $PREFIX/bin/strizh-run --demo   PAPER_PLANE_DEMO=1 with its own data and
 #                                        cache under $PREFIX/demo-home
-#   ~/.local/share/applications/app.drey.PaperPlane.Devel{,.Demo}.desktop
+#   ~/.local/share/applications/io.github.toxblh.Strizh.Devel{,.Demo}.desktop
 #   ~/.local/share/icons/hicolor/...     the app icon
 #   The real and the demo launcher share one application id, so only one of
 #   them runs at a time: close one before starting the other.
 #
-# Pinned native dependencies (build-aux/app.drey.PaperPlane.Devel.json):
+# Pinned native dependencies (build-aux/io.github.toxblh.Strizh.Devel.json):
 #   TDLib  $TD_COMMIT (1.8.66; the Rust bindings are generated for exactly this
 #          schema, a distro tdlib of another version must not be used)
 #   rlottie fork $RLOTTIE_COMMIT
@@ -71,7 +71,7 @@
 #   Way back, any of:
 #     - deploy without PP_PATCHED_GTK=1 (removes $PREFIX/lib/patched on the phone)
 #     - on the phone: rm -rf $PREFIX/lib/patched
-#     - one run: PP_SYSTEM_GTK=1 $PREFIX/bin/paper-plane-run
+#     - one run: PP_SYSTEM_GTK=1 $PREFIX/bin/strizh-run
 #   PP_PATCHED_PANGO=1 (with PP_PATCHED_GTK=1) also builds libpango*-1.0 with
 #   build-aux/patches/pango. Off by default: it replaces a library that every
 #   text-drawing library in the process shares.
@@ -110,6 +110,8 @@ IMAGE="${IMAGE:-registry.altlinux.org/sisyphus/alt:latest}"
 if [ -f "$SRC/build-aux/dev/devices.env" ]; then . "$SRC/build-aux/dev/devices.env"; fi
 : "${PHONE_HOST:?set PHONE_HOST in build-aux/dev/devices.env}"
 PHONE_USER="${PHONE_USER:-${PHONE_HOST%%@*}}"
+# The directory keeps the pre-rename name: TDLib and rlottie in the build
+# container are configured for this prefix.
 PREFIX=/home/$PHONE_USER/.local/opt/paper-plane
 PHONE_SSH="${PHONE_SSH:-ssh -o BatchMode=yes -o ConnectTimeout=15 -o ConnectionAttempts=4 -o ServerAliveInterval=4 -o ServerAliveCountMax=8 ${PHONE_HOSTKEY_ALIAS:+-o HostKeyAlias=$PHONE_HOSTKEY_ALIAS} $PHONE_HOST}"
 PP_JOBS="${PP_JOBS:-6}"
@@ -119,7 +121,7 @@ PP_PATCHED_PANGO="${PP_PATCHED_PANGO:-0}"
 PP_GTK_PATCHES="${PP_GTK_PATCHES:-0001 0002 0004}"
 PP_GTK_JOBS="${PP_GTK_JOBS:-3}"
 ALT_SRPMS="${ALT_SRPMS:-https://ftp.altlinux.org/pub/distributions/ALTLinux/Sisyphus/files/SRPMS}"
-APP_ID=app.drey.PaperPlane.Devel
+APP_ID=io.github.toxblh.Strizh.Devel
 TD_COMMIT=022d60202e446ad1287b9fb68e687c8a0760788b
 RLOTTIE_COMMIT=1dd47cec7eb8e1f657f02dce9c497ae60f7cf8c5
 
@@ -242,7 +244,7 @@ else
 fi
 meson compile -C \$B
 meson install -C \$B --no-rebuild >/dev/null
-ls -la $PREFIX/bin/paper-plane
+ls -la $PREFIX/bin/strizh
 EOF
 }
 
@@ -399,7 +401,7 @@ if [ "$PP_PATCHED_GTK" = 1 ]; then
     [ -d lib/patched ] || { echo "no $PREFIX/lib/patched: run '$0 gtk' first" >&2; exit 1; }
     cp -a lib/patched \$S/lib/
 fi
-[ "$PP_STRIP" = 1 ] && strip --strip-debug \$S/bin/paper-plane
+[ "$PP_STRIP" = 1 ] && strip --strip-debug \$S/bin/strizh
 tar -czf - -C \$S .
 rm -rf \$S
 EOF
@@ -417,14 +419,14 @@ EOF
     # Unpack into a staging directory and swap the files in only when the whole
     # archive is out; flock keeps a retry (the link drops mid-command) from
     # running next to an unpack that is still going on the phone.
-    phone "flock /tmp/pp-deploy.lock sh -c 'set -e; [ -f /tmp/pp-prefix.tar.gz ] || exit 0; [ \"\$(sha256sum /tmp/pp-prefix.tar.gz | cut -d\" \" -f1)\" = $sum ]; S=$PREFIX.new; rm -rf \$S; mkdir -p \$S $PREFIX; tar -xzf /tmp/pp-prefix.tar.gz -C \$S; rm -f $PREFIX/bin/paper-plane $PREFIX/lib/*.so*; cp -a \$S/. $PREFIX/; rm -rf \$S /tmp/pp-prefix.tar.gz'"
+    phone "flock /tmp/pp-deploy.lock sh -c 'set -e; [ -f /tmp/pp-prefix.tar.gz ] || exit 0; [ \"\$(sha256sum /tmp/pp-prefix.tar.gz | cut -d\" \" -f1)\" = $sum ]; S=$PREFIX.new; rm -rf \$S; mkdir -p \$S $PREFIX; tar -xzf /tmp/pp-prefix.tar.gz -C \$S; rm -f $PREFIX/bin/strizh $PREFIX/lib/*.so*; cp -a \$S/. $PREFIX/; rm -rf \$S /tmp/pp-prefix.tar.gz'"
     cat > "$tmp/install.sh" <<EOF
 set -eu
 P=$PREFIX
 D=\$HOME/.local/share
-cat > \$P/bin/paper-plane-run <<'WRAP'
+cat > \$P/bin/strizh-run <<'WRAP'
 #!/bin/sh
-# Launcher for the bundled Paper Plane Devel build. "--demo" as the first
+# Launcher for the bundled Strizh Devel build. "--demo" as the first
 # argument starts the made-up demo account with its own data and cache.
 P=$PREFIX
 export LD_LIBRARY_PATH="\$P/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
@@ -448,7 +450,7 @@ if [ -d "\$P/lib/patched" ] && [ "\${PP_SYSTEM_GTK:-0}" != 1 ]; then
     if [ "\$ok" = 1 ]; then
         export LD_LIBRARY_PATH="\$P/lib/patched:\$LD_LIBRARY_PATH"
     else
-        echo "paper-plane-run: \$P/lib/patched does not match the system GTK, not used" >&2
+        echo "strizh-run: \$P/lib/patched does not match the system GTK, not used" >&2
     fi
 fi
 # Settings to try without a rebuild, one VAR=value per line (GSK_RENDERER=ngl,
@@ -461,21 +463,21 @@ if [ -r "\$P/run.env" ]; then
         esac
     done < "\$P/run.env"
 fi
-exec "\$P/bin/paper-plane" "\$@"
+exec "\$P/bin/strizh" "\$@"
 WRAP
-chmod +x \$P/bin/paper-plane-run
+chmod +x \$P/bin/strizh-run
 glib-compile-schemas \$P/share/glib-2.0/schemas
 mkdir -p \$D/applications \$D/icons/hicolor/scalable/apps \$D/icons/hicolor/symbolic/apps
 cp \$P/share/icons/hicolor/scalable/apps/$APP_ID.svg \$D/icons/hicolor/scalable/apps/
 cp \$P/share/icons/hicolor/symbolic/apps/$APP_ID-symbolic.svg \$D/icons/hicolor/symbolic/apps/
-sed -e "s|^Exec=.*|Exec=\$P/bin/paper-plane-run %u|" \
+sed -e "s|^Exec=.*|Exec=\$P/bin/strizh-run %u|" \
     \$P/share/applications/$APP_ID.desktop > \$D/applications/$APP_ID.desktop
 cat > \$D/applications/$APP_ID.Demo.desktop <<DESK
 [Desktop Entry]
-Name=Paper Plane (Demo)
-Comment=Paper Plane with a made-up account, no network and no login
+Name=Strizh (Demo)
+Comment=Strizh with a made-up account, no network and no login
 Type=Application
-Exec=\$P/bin/paper-plane-run --demo
+Exec=\$P/bin/strizh-run --demo
 Terminal=false
 Categories=GNOME;GTK;Chat;Network;InstantMessaging;
 Icon=$APP_ID
@@ -484,7 +486,7 @@ StartupWMClass=$APP_ID
 X-Purism-FormFactor=Workstation;Mobile;
 DESK
 update-desktop-database \$D/applications 2>/dev/null || true
-missing=\$(LD_LIBRARY_PATH=\$P/lib ldd \$P/bin/paper-plane | grep 'not found' || true)
+missing=\$(LD_LIBRARY_PATH=\$P/lib ldd \$P/bin/strizh | grep 'not found' || true)
 [ -z "\$missing" ] || { echo "MISSING LIBRARIES:"; echo "\$missing"; exit 1; }
 echo "deployed: \$(du -sh --exclude=demo-home \$P | cut -f1) in \$P, no missing libraries"
 EOF
@@ -510,13 +512,13 @@ rm -f "\$shot" \$P/demo-home/smoke.done
 exec > \$R 2>&1
 if gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \\
         --method org.freedesktop.DBus.NameHasOwner $APP_ID | grep -q true; then
-    echo "Paper Plane ($APP_ID) is already running on the phone; close it first"
+    echo "Strizh ($APP_ID) is already running on the phone; close it first"
     touch \$P/demo-home/smoke.done; exit 1
 fi
-\$P/bin/paper-plane-run --demo > \$L 2>&1 &
+\$P/bin/strizh-run --demo > \$L 2>&1 &
 pid=\$!
 sleep $((${SMOKE_WAIT:-15} - 3))
-act() { timeout 10 gdbus call --session --dest $APP_ID --object-path /app/drey/PaperPlane/Devel \\
+act() { timeout 10 gdbus call --session --dest $APP_ID --object-path /io/github/toxblh/Strizh/Devel \\
     --method org.gtk.Actions.Activate "\$1" "[]" "{}" >/dev/null; }
 act auto-screenshot || echo "automation bridge not reachable"
 sleep 3

@@ -159,14 +159,14 @@ pub(super) async fn download_sticker_path(
     match result {
         Ok(file) => {
             log::debug!(
-                target: "paper_plane::sticker",
+                target: "strizh::sticker",
                 "preview download finished; file_id={} queue={queue_elapsed:?} download={download_elapsed:?}",
                 file.id,
             );
             Some(file.local.path)
         }
         Err(error) => {
-            log::warn!(target: "paper_plane::sticker", "failed to download sticker preview {}: {error:?}", file.id);
+            log::warn!(target: "strizh::sticker", "failed to download sticker preview {}: {error:?}", file.id);
             None
         }
     }
@@ -319,12 +319,12 @@ fn log_preview_timing(
     total: Duration,
 ) {
     log::debug!(
-        target: "paper_plane::sticker",
+        target: "strizh::sticker",
         "preview loaded; file_id={file_id} download={download:?} decode_queue={decode_queue:?} decode={decode:?} total={total:?}",
     );
     if total.as_millis() > 250 {
         log::warn!(
-            target: "paper_plane::sticker",
+            target: "strizh::sticker",
             "slow sticker preview load; file_id={file_id} download={download:?} decode_queue={decode_queue:?} decode={decode:?} total={total:?}",
         );
     }

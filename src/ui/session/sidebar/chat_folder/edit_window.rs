@@ -33,7 +33,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/chat_folder/edit_window.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/sidebar/chat_folder/edit_window.ui")]
     pub(crate) struct EditWindow {
         pub(super) session: RefCell<Option<ui::Session>>,
         /// The window the dialog is presented over.

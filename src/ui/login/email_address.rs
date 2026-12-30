@@ -13,7 +13,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/login/email_address.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/login/email_address.ui")]
     #[properties(wrapper_type = super::EmailAddress)]
     pub(crate) struct EmailAddress {
         #[property(get, set)]

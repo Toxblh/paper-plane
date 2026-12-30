@@ -23,7 +23,7 @@ settings_page! {
     /// Chats with their own notification settings in one scope.
     NotificationExceptionsPage,
     "PaplSettingsNotificationExceptionsPage",
-    "/app/drey/paper-plane/ui/session/settings/notification_exceptions_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/notification_exceptions_page.ui",
     children {
         exceptions_group: adw::PreferencesGroup,
         placeholder_row: adw::ActionRow,

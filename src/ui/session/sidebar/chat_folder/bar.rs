@@ -24,7 +24,7 @@ mod imp {
 
     #[derive(Debug, Default, Properties, CompositeTemplate)]
     #[properties(wrapper_type = super::Bar)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/chat_folder/bar.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/sidebar/chat_folder/bar.ui")]
     pub(crate) struct Bar {
         pub(super) vertical: Cell<bool>,
         /// Whether the startup auto-selection of the first folder has been

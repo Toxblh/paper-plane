@@ -102,7 +102,7 @@ fn background_command_line(in_flatpak: bool, executable: Option<&str>) -> Vec<St
     let executable = match executable {
         // The portal wraps the command in `flatpak run` itself.
         Some(executable) if !in_flatpak => executable,
-        _ => "paper-plane",
+        _ => "strizh",
     };
     vec![executable.to_owned(), "--gapplication-service".to_owned()]
 }
@@ -289,7 +289,7 @@ mod imp {
         fn startup(&self) {
             log::debug!("GtkApplication<Application>::startup");
 
-            log::info!("Paper Plane ({})", config::APP_ID);
+            log::info!("Strizh ({})", config::APP_ID);
             log::info!("Version: {} ({})", config::VERSION, config::PROFILE);
             log::info!("Datadir: {}", config::PKGDATADIR);
 
@@ -405,7 +405,7 @@ impl Application {
     pub(crate) fn new() -> Self {
         glib::Object::builder()
             .property("application-id", config::APP_ID)
-            .property("resource-base-path", "/app/drey/paper-plane/")
+            .property("resource-base-path", "/io/github/toxblh/strizh/")
             .property("flags", gio::ApplicationFlags::HANDLES_OPEN)
             .build()
     }
@@ -912,14 +912,15 @@ impl Application {
 
     fn show_about_dialog(&self) {
         let about = adw::AboutDialog::builder()
-            .application_name("Paper Plane")
+            .application_name("Strizh")
             .application_icon(config::APP_ID)
             .version(config::VERSION)
-            .website("https://github.com/paper-plane-developers/paper-plane")
-            .issue_url("https://github.com/paper-plane-developers/paper-plane/issues")
-            .support_url("https://t.me/paperplanechat")
-            .developer_name(gettext("Paper Plane developers"))
-            .copyright("© 2021–2023 Marco Melorio")
+            .website("https://github.com/Toxblh/paper-plane")
+            .issue_url("https://github.com/Toxblh/paper-plane/issues")
+            .developer_name(gettext("Strizh developers"))
+            // Strizh is a fork: the upstream authors keep their copyright line.
+            .copyright("© 2021–2023 Marco Melorio and the Paper Plane authors\n© 2026 Strizh contributors")
+            .comments(gettext("Unofficial Telegram client. A fork of Paper Plane."))
             .license_type(gtk::License::Gpl30)
             .developers([
                 "Karol Lademan https://github.com/karl0d",
@@ -1174,7 +1175,7 @@ impl Application {
     }
 
     /// Shows the unread count of all accounts in the title of the main
-    /// windows ("(3) Paper Plane"), the place a desktop shows per window.
+    /// windows ("(3) Strizh"), the place a desktop shows per window.
     /// What is counted follows `badge-include-muted` and
     /// `badge-count-messages`.
     fn update_unread_badge(&self) {
@@ -1192,9 +1193,9 @@ impl Application {
             })
             .sum();
         let title = if count > 0 {
-            format!("({count}) Paper Plane")
+            format!("({count}) Strizh")
         } else {
-            String::from("Paper Plane")
+            String::from("Strizh")
         };
         for window in self.windows() {
             if window.is::<ui::Window>() && window.title().as_deref() != Some(title.as_str()) {
@@ -1253,17 +1254,17 @@ mod tests {
     #[test]
     fn autostart_runs_as_a_service() {
         assert_eq!(
-            background_command_line(false, Some("/usr/bin/paper-plane")),
-            ["/usr/bin/paper-plane", "--gapplication-service"]
+            background_command_line(false, Some("/usr/bin/strizh")),
+            ["/usr/bin/strizh", "--gapplication-service"]
         );
         // Inside Flatpak the path of the sandbox means nothing to the host.
         assert_eq!(
-            background_command_line(true, Some("/app/bin/paper-plane")),
-            ["paper-plane", "--gapplication-service"]
+            background_command_line(true, Some("/app/bin/strizh")),
+            ["strizh", "--gapplication-service"]
         );
         assert_eq!(
             background_command_line(false, None),
-            ["paper-plane", "--gapplication-service"]
+            ["strizh", "--gapplication-service"]
         );
     }
 

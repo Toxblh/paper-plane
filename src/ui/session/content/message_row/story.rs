@@ -20,7 +20,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/story.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/story.ui")]
     #[properties(wrapper_type = super::MessageStory)]
     pub(crate) struct MessageStory {
         #[property(get, set = Self::set_message, explicit_notify)]
@@ -261,7 +261,7 @@ impl MessageStory {
             StoryContent::Live(_) => (ThumbSource::default(), gettext("Live story")),
             StoryContent::Unsupported => (
                 ThumbSource::default(),
-                gettext("This story is not supported by your version of Paper Plane"),
+                gettext("This story is not supported by your version of Strizh"),
             ),
         };
         if source.is_empty() {

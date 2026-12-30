@@ -92,7 +92,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/base.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/base.ui")]
     pub(crate) struct MessageBase {}
 
     #[glib::object_subclass]

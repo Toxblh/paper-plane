@@ -17,7 +17,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/forward_window.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/forward_window.ui")]
     pub(crate) struct ForwardWindow {
         pub(super) session: RefCell<Option<ui::Session>>,
         /// The window the dialog is presented over.

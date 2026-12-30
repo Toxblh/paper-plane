@@ -7,8 +7,8 @@
 //! time by the `stall-stats` application action (Devel builds only):
 //!
 //! ```sh
-//! gdbus call --session --dest app.drey.PaperPlane.Devel \
-//!   --object-path /app/drey/PaperPlane/Devel \
+//! gdbus call --session --dest io.github.toxblh.Strizh.Devel \
+//!   --object-path /io/github/toxblh/Strizh/Devel \
 //!   --method org.gtk.Actions.Activate stall-stats '[<true>]' '{}'
 //! ```
 //!
@@ -580,7 +580,7 @@ fn attach_source() -> *mut glib::ffi::GSource {
             &SOURCE_FUNCS.0 as *const _ as *mut _,
             size_of::<glib::ffi::GSource>() as u32,
         );
-        glib::ffi::g_source_set_name(source, c"paper-plane stall-stats".as_ptr());
+        glib::ffi::g_source_set_name(source, c"strizh stall-stats".as_ptr());
         // Before every other source, in `prepare` and in `check`.
         glib::ffi::g_source_set_priority(source, c_int::MIN);
         glib::ffi::g_source_attach(source, std::ptr::null_mut());
@@ -644,7 +644,7 @@ fn finish_with_frame(since: u64, end: u64) {
 /// Follows the frame clock of `window`, to know the phase a sample falls in
 /// and that a frame was finished.
 fn watch_window(window: &gtk::Window) {
-    const WATCHED: &str = "paper-plane-stall-stats";
+    const WATCHED: &str = "strizh-stall-stats";
     // SAFETY: the key is only used here, always with a `()`.
     unsafe {
         if window.data::<()>(WATCHED).is_some() {
@@ -659,7 +659,7 @@ fn watch_window(window: &gtk::Window) {
 }
 
 fn watch_clock(window: &gtk::Window) {
-    const WATCHED: &str = "paper-plane-stall-stats";
+    const WATCHED: &str = "strizh-stall-stats";
     let Some(clock) = window.frame_clock() else {
         return;
     };
@@ -970,17 +970,17 @@ pub(crate) struct Meta {
 /// Whether a function belongs to this crate (generic code of a dependency
 /// instantiated with one of our types counts: it runs our code).
 fn is_ours(name: &str) -> bool {
-    name.contains("paper_plane::")
+    name.contains("strizh::")
         && !name.contains("utils::stall_stats::sampler")
         // Under every stack: says nothing.
         && !name.ends_with("ApplicationExtManual>::run")
-        && name != "paper_plane::main"
+        && name != "strizh::main"
 }
 
 /// [`cut`] for a function of ours: when the part that is ours is far into a
 /// long generic name, the name starts there.
 fn cut_ours(name: &str) -> Cow<'_, str> {
-    match name.find("paper_plane::") {
+    match name.find("strizh::") {
         Some(at) if at > 48 && name.chars().count() > NAME_LIMIT => {
             Cow::Owned(format!("…{}", cut(&name[at..])))
         }
@@ -1015,7 +1015,7 @@ fn top<K: Ord + Clone>(counts: HashMap<K, u32>, n: usize) -> Vec<(K, u32)> {
 /// stall-stats: stalls=3 total_ms=412.0 max_ms=250.1 cpu_ms=390.2 in_frame=2/350.3ms
 ///   other=1/61.7ms samples=71 lost=0 skipped=1 phases=other:11,events:0,update:2,
 ///   layout:50,paint:8,after-paint:0 sample_us=38/120 in_progress_ms=0 threshold_ms=24
-/// stall-stats: ours 50 70.4% paper_plane::ui::session::sidebar::row::Row::set_item
+/// stall-stats: ours 50 70.4% strizh::ui::session::sidebar::row::Row::set_item
 /// stall-stats: leaf 12 16.9% pango_layout_get_extents
 /// stall-stats: stack 9 12.7% phase=layout gtk_widget_measure;...;hb_shape_full
 /// stall-stats: timers span_s=10.2 tdlib.UpdateNewMessage=4/3.1/1.2 sidebar.row.bind=40/61.0/4.4
@@ -1798,7 +1798,7 @@ mod symbols {
                     };
                     // The program itself has no name in the list.
                     let (name, path) = if path.is_empty() && modules.is_empty() {
-                        ("paper-plane".to_owned(), PathBuf::from("/proc/self/exe"))
+                        ("strizh".to_owned(), PathBuf::from("/proc/self/exe"))
                     } else {
                         let name = path.rsplit('/').next().unwrap_or("?").to_owned();
                         (name, PathBuf::from(path))
@@ -1928,16 +1928,16 @@ mod tests {
     #[test]
     fn our_functions_are_told_from_the_rest() {
         assert!(is_ours(
-            "paper_plane::ui::session::sidebar::row::Row::set_item"
+            "strizh::ui::session::sidebar::row::Row::set_item"
         ));
         assert!(is_ours(
-            "<glib::subclass::basic::ClassStruct<paper_plane::ui::Row> as gtk4::WidgetClassExt>::x"
+            "<glib::subclass::basic::ClassStruct<strizh::ui::Row> as gtk4::WidgetClassExt>::x"
         ));
         assert!(!is_ours("gtk_widget_measure"));
         assert!(!is_ours(
-            "paper_plane::utils::stall_stats::sampler::handler"
+            "strizh::utils::stall_stats::sampler::handler"
         ));
-        assert!(is_ours("paper_plane::utils::stall_stats::test_block"));
+        assert!(is_ours("strizh::utils::stall_stats::test_block"));
     }
 
     #[test]
@@ -1970,10 +1970,10 @@ mod tests {
         let names: Vec<String> = [
             "pango_layout_get_extents",
             "gtk_widget_measure",
-            "paper_plane::ui::session::sidebar::row::Row::set_item",
+            "strizh::ui::session::sidebar::row::Row::set_item",
             "g_main_context_dispatch",
-            "paper_plane::utils::stall_stats::test_block",
-            "paper_plane::application::Application::run",
+            "strizh::utils::stall_stats::test_block",
+            "strizh::application::Application::run",
         ]
         .map(str::to_owned)
         .to_vec();
@@ -2020,21 +2020,21 @@ mod tests {
                  in_frame=1/250.0ms other=1/60.0ms samples=4 lost=1 skipped=2 \
                  phases=other:1,events:0,update:0,layout:2,paint:1,after-paint:0 \
                  sample_us=40/70 in_progress_ms=0 threshold_ms=24",
-                "stall-stats: ours 3 75.0% paper_plane::ui::session::sidebar::row::Row::set_item",
-                "stall-stats: ours 1 25.0% paper_plane::utils::stall_stats::test_block",
+                "stall-stats: ours 3 75.0% strizh::ui::session::sidebar::row::Row::set_item",
+                "stall-stats: ours 1 25.0% strizh::utils::stall_stats::test_block",
                 "stall-stats: leaf 2 50.0% pango_layout_get_extents",
                 "stall-stats: leaf 1 25.0% gtk_widget_measure",
-                "stall-stats: leaf 1 25.0% paper_plane::utils::stall_stats::test_block",
+                "stall-stats: leaf 1 25.0% strizh::utils::stall_stats::test_block",
                 "stall-stats: stack 2 50.0% phase=layout \
-                 paper_plane::application::Application::run;g_main_context_dispatch;\
-                 paper_plane::ui::session::sidebar::row::Row::set_item;gtk_widget_measure;\
+                 strizh::application::Application::run;g_main_context_dispatch;\
+                 strizh::ui::session::sidebar::row::Row::set_item;gtk_widget_measure;\
                  pango_layout_get_extents",
                 "stall-stats: stack 1 25.0% phase=paint \
-                 paper_plane::application::Application::run;g_main_context_dispatch;\
-                 paper_plane::ui::session::sidebar::row::Row::set_item;gtk_widget_measure",
+                 strizh::application::Application::run;g_main_context_dispatch;\
+                 strizh::ui::session::sidebar::row::Row::set_item;gtk_widget_measure",
                 "stall-stats: stack 1 25.0% phase=other \
-                 paper_plane::application::Application::run;g_main_context_dispatch;\
-                 paper_plane::utils::stall_stats::test_block",
+                 strizh::application::Application::run;g_main_context_dispatch;\
+                 strizh::utils::stall_stats::test_block",
                 "stall-stats: timers span_s=10.2 sidebar.row.bind=40/61.0/4.4",
             ]
         );

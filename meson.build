@@ -1,5 +1,5 @@
 project(
-  'paper-plane',
+  'strizh',
   'rust',
   version: '0.7.1',
   meson_version: '>= 1.4',
@@ -8,7 +8,7 @@ project(
 i18n = import('i18n')
 gnome = import('gnome')
 
-base_id = 'app.drey.PaperPlane'
+base_id = 'io.github.toxblh.Strizh'
 
 dependency('glib-2.0', version: '>= 2.82')
 dependency('gio-2.0', version: '>= 2.82')

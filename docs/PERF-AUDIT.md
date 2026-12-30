@@ -327,9 +327,9 @@ Scale 2 → размер «y» (1280 px); scale 3 (6T при 2.5) → самый
 автоматизации). Сеть не нужна: `PAPER_PLANE_DEMO=1`.
 
 ```sh
-APP=app.drey.PaperPlane.Devel
+APP=io.github.toxblh.Strizh.Devel
 run() { flatpak run --env=PAPER_PLANE_DEMO=1 "$@" $APP; }
-PID=$(pgrep -f paper-plane | head -1)
+PID=$(pgrep -f strizh | head -1)
 ```
 
 **B1. Простой, окно видно (60 с, открыт текстовый чат).**

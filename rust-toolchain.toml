@@ -1,6 +1,6 @@
 # Pin the Rust toolchain for reproducible builds. This matches the
 # `org.freedesktop.Sdk.Extension.rust-stable` version shipped with the
-# GNOME 50 flatpak runtime used in build-aux/app.drey.PaperPlane.Devel.json.
+# GNOME 50 flatpak runtime used in build-aux/io.github.toxblh.Strizh.Devel.json.
 [toolchain]
 channel = "1.97.1"
 components = ["rustfmt", "clippy"]

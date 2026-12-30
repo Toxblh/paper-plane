@@ -1,8 +1,8 @@
 [Desktop Entry]
-Name=Paper Plane
-Comment=Chat over Telegram on a modern and elegant client
+Name=Strizh
+Comment=Fast Telegram client for phones and desktops
 Type=Application
-Exec=@bindir@/paper-plane %u
+Exec=@bindir@/strizh %u
 Terminal=false
 MimeType=x-scheme-handler/tg;
 Categories=GNOME;GTK;Chat;Network;InstantMessaging;

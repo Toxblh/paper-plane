@@ -28,7 +28,7 @@ mod imp {
     use super::*;
 
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/settings/lock_screen.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/settings/lock_screen.ui")]
     pub(crate) struct LockScreen {
         pub(super) failures: Cell<u32>,
         pub(super) on_unlocked: RefCell<Option<Box<dyn Fn()>>>,

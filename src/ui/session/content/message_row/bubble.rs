@@ -125,7 +125,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/bubble.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/bubble.ui")]
     pub(crate) struct MessageBubble {
         pub(super) sender_color_class: RefCell<Option<String>>,
         /// Follows the sender's name while the sender label shows it.
@@ -1724,7 +1724,7 @@ impl MessageBubble {
                     if bot_username.is_empty() {
                         utils::show_toast(
                             button,
-                            gettext("This button is not supported by your version of Paper Plane."),
+                            gettext("This button is not supported by your version of Strizh."),
                         );
                         return;
                     }

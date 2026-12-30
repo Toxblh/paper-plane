@@ -32,7 +32,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/content_picker.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/content_picker.ui")]
     pub(crate) struct ContentPicker {
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         pub(super) chat: glib::WeakRef<model::Chat>,
@@ -541,7 +541,7 @@ impl ContentPicker {
                 let item = item.downcast_ref::<gtk::ListItem>().unwrap();
                 let row = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
                 log::debug!(
-                    target: "paper_plane::content_picker",
+                    target: "strizh::content_picker",
                     "bind sticker row; position={}",
                     item.position(),
                 );
@@ -1066,7 +1066,7 @@ impl ContentPicker {
             }
         }
         log::info!(
-            target: "paper_plane::content_picker",
+            target: "strizh::content_picker",
             "picker ready; sticker and GIF content remains lazy"
         );
     }
@@ -1094,7 +1094,7 @@ impl ContentPicker {
         }
         self.search(imp.search_entry.text().as_str());
         log::info!(
-            target: "paper_plane::content_picker",
+            target: "strizh::content_picker",
             "page switched to {:?} in {:?}",
             page,
             started.elapsed(),
@@ -1160,7 +1160,7 @@ impl ContentPicker {
             .emoji_built
             .set(self.imp().session.upgrade().is_some());
         log::info!(
-            target: "paper_plane::content_picker",
+            target: "strizh::content_picker",
             "emoji page built in {:?}; recent_count={}",
             started.elapsed(),
             recent.len(),
@@ -1239,7 +1239,7 @@ impl ContentPicker {
                             obj.imp().custom_emoji_infos.borrow_mut().push(info);
                         }
                         Err(e) => log::warn!(
-                            target: "paper_plane::content_picker",
+                            target: "strizh::content_picker",
                             "Failed to load custom emoji set {}: {e:?}",
                             info.id,
                         ),
@@ -1815,7 +1815,7 @@ impl ContentPicker {
         let client_id = session.client_().id();
         let generation = self.next_sticker_generation();
         self.sticker_model().remove_all();
-        log::info!(target: "paper_plane::content_picker", "TDLib sticker load started; client_id={client_id}");
+        log::info!(target: "strizh::content_picker", "TDLib sticker load started; client_id={client_id}");
 
         // The sticker tab shows only regular sticker packs; custom emoji now live in
         // the emoji page (see load_custom_emoji_sections).
@@ -1845,7 +1845,7 @@ impl ContentPicker {
                 obj.populate_stickers(generation, favorites.ok(), recent.ok(), sets.ok())
                     .await;
                 log::info!(
-                    target: "paper_plane::content_picker",
+                    target: "strizh::content_picker",
                     "TDLib sticker load and widget population finished in {:?}; total_stickers={}",
                     total_started.elapsed(),
                     obj.sticker_model().n_items(),
@@ -1859,7 +1859,7 @@ impl ContentPicker {
             return;
         };
         let client_id = session.client_().id();
-        log::info!(target: "paper_plane::content_picker", "TDLib GIF load started; client_id={client_id}");
+        log::info!(target: "strizh::content_picker", "TDLib GIF load started; client_id={client_id}");
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
@@ -1978,13 +1978,13 @@ impl ContentPicker {
                     next_cache.sets.insert(set_id, cached.clone());
                     pack_count += 1;
                     log::info!(
-                        target: "paper_plane::content_picker",
+                        target: "strizh::content_picker",
                         "pack populated; id={set_id} cached={cache_hit} stickers={sticker_count} elapsed={elapsed:?} title={:?}",
                         cached.set.title,
                     );
                     if let Some(error) = refresh_error {
                         log::warn!(
-                            target: "paper_plane::content_picker",
+                            target: "strizh::content_picker",
                             "using stale cached sticker pack; id={set_id} error={error:?}"
                         );
                     }
@@ -1996,7 +1996,7 @@ impl ContentPicker {
                             title,
                         }));
                     log::warn!(
-                        target: "paper_plane::content_picker",
+                        target: "strizh::content_picker",
                         "failed to load sticker pack; id={set_id} elapsed={elapsed:?} error={error:?}",
                     );
                 }
@@ -2004,7 +2004,7 @@ impl ContentPicker {
             let mutation_elapsed = mutation_started.elapsed();
             if mutation_elapsed.as_millis() > 16 {
                 log::warn!(
-                    target: "paper_plane::content_picker",
+                    target: "strizh::content_picker",
                     "slow sticker model mutation; elapsed={mutation_elapsed:?}"
                 );
             }
@@ -2012,7 +2012,7 @@ impl ContentPicker {
         }
         save_sticker_set_cache(cache_path, next_cache).await;
         log::info!(
-            target: "paper_plane::content_picker",
+            target: "strizh::content_picker",
             "sticker population finished in {:?}; packs={} widgets={}",
             started.elapsed(),
             pack_count,
@@ -2131,12 +2131,12 @@ impl ContentPicker {
         self.sticker_model().splice(position, 0, &rows);
         let elapsed = started.elapsed();
         log::info!(
-            target: "paper_plane::content_picker",
+            target: "strizh::content_picker",
             "sticker section widgets created; title={title:?} count={sticker_count} elapsed={elapsed:?}"
         );
         if elapsed.as_millis() > 100 {
             log::warn!(
-                target: "paper_plane::content_picker",
+                target: "strizh::content_picker",
                 "slow main-thread sticker section; title={title:?} count={sticker_count} elapsed={elapsed:?}"
             );
         }
@@ -2209,7 +2209,7 @@ impl ContentPicker {
         self.gif_model().splice(0, 0, &rows);
         self.imp().gif_empty.set_visible(animation_count == 0);
         log::info!(
-            target: "paper_plane::content_picker",
+            target: "strizh::content_picker",
             "GIF model populated; count={} elapsed={:?}",
             animation_count,
             started.elapsed(),
@@ -2263,7 +2263,7 @@ impl ContentPicker {
         let active_tab = self.active_tab();
         let active_tab = active_tab.as_deref();
         log::debug!(
-            target: "paper_plane::content_picker",
+            target: "strizh::content_picker",
             "search changed; query_len={} active_tab={:?}",
             query.chars().count(),
             active_tab,
@@ -2308,7 +2308,7 @@ impl ContentPicker {
         } else if active_tab == Some("stickers") && query.is_empty() {
             if self.imp().sticker_search_active.replace(false) {
                 log::info!(
-                    target: "paper_plane::content_picker",
+                    target: "strizh::content_picker",
                     "sticker search cleared; restoring installed content"
                 );
                 self.load_sticker_content();
@@ -2353,12 +2353,12 @@ impl ContentPicker {
 fn log_tdlib_result<T>(label: &str, started: Instant, result: &Result<T, tdlib::types::Error>) {
     match result {
         Ok(_) => log::info!(
-            target: "paper_plane::content_picker",
+            target: "strizh::content_picker",
             "TDLib request finished; request={label:?} elapsed={:?}",
             started.elapsed(),
         ),
         Err(error) => log::warn!(
-            target: "paper_plane::content_picker",
+            target: "strizh::content_picker",
             "TDLib request failed; request={label:?} elapsed={:?} error={error:?}",
             started.elapsed(),
         ),

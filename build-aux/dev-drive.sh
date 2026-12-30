@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Development automation driver for Paper Plane (Devel builds only).
+# Development automation driver for Strizh (Devel builds only).
 #
 # Drives the running Devel flatpak over its D-Bus action group and reads back
 # artifacts (screenshots, message dumps, the chat list) from the app cache dir.
@@ -53,12 +53,12 @@
 #   build-aux/dev-drive.sh react CHAT MSG EMOJI# add a reaction
 #
 # Environment:
-#   APP_ID   application id (default app.drey.PaperPlane.Devel)
+#   APP_ID   application id (default io.github.toxblh.Strizh.Devel)
 #   CACHE_DIR  automation output directory (default: the Devel flatpak cache)
 
 set -euo pipefail
 
-APP_ID="${APP_ID:-app.drey.PaperPlane.Devel}"
+APP_ID="${APP_ID:-io.github.toxblh.Strizh.Devel}"
 OBJ_PATH="/$(echo "$APP_ID" | tr '.' '/')"
 CACHE_DIR="${CACHE_DIR:-$HOME/.var/app/$APP_ID/cache/automation}"
 GDBUS="${GDBUS:-gdbus}"

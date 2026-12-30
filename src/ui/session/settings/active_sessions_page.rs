@@ -60,7 +60,7 @@ settings_page! {
     /// The devices logged in to the account, and the connected websites.
     ActiveSessionsPage,
     "PaplSettingsActiveSessionsPage",
-    "/app/drey/paper-plane/ui/session/settings/active_sessions_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/active_sessions_page.ui",
     children {
         current_group: adw::PreferencesGroup,
         terminate_others_row: adw::ButtonRow,

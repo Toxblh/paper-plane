@@ -18,7 +18,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/checklist.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/checklist.ui")]
     #[properties(wrapper_type = super::MessageChecklist)]
     pub(crate) struct MessageChecklist {
         #[property(get, set = Self::set_message, explicit_notify)]

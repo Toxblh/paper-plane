@@ -29,7 +29,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/voice_note.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/voice_note.ui")]
     #[properties(wrapper_type = super::MessageVoiceNote)]
     pub(crate) struct MessageVoiceNote {
         #[property(get, set = Self::set_message, explicit_notify)]

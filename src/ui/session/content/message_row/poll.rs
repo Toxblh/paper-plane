@@ -19,7 +19,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/poll.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/poll.ui")]
     #[properties(wrapper_type = super::MessagePoll)]
     pub(crate) struct MessagePoll {
         #[property(get, set = Self::set_message, explicit_notify)]

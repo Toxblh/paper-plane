@@ -55,7 +55,7 @@ settings_page! {
     /// The Telegram language packs; the choice is stored and given to TDLib.
     LanguagePage,
     "PaplSettingsLanguagePage",
-    "/app/drey/paper-plane/ui/session/settings/language_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/language_page.ui",
     children {
         current_row: adw::ActionRow,
         languages_group: adw::PreferencesGroup,

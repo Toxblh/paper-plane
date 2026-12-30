@@ -23,7 +23,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/row.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/sidebar/row.ui")]
     pub(crate) struct Row {
         pub(super) item: glib::WeakRef<model::ChatListItem>,
         /// This row's context menu. Built lazily and parented to this row only:
@@ -166,7 +166,7 @@ mod imp {
             self.menu
                 .get_or_init(|| {
                     let builder = gtk::Builder::from_resource(
-                        "/app/drey/paper-plane/ui/session/sidebar/row_menu.ui",
+                        "/io/github/toxblh/strizh/ui/session/sidebar/row_menu.ui",
                     );
                     let menu = builder.object::<gtk::PopoverMenu>("menu").unwrap();
                     if let Some(section) = builder.object::<gtk::gio::Menu>("folder_section") {

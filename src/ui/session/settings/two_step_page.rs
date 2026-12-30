@@ -71,7 +71,7 @@ settings_page! {
     /// email.
     TwoStepPage,
     "PaplSettingsTwoStepPage",
-    "/app/drey/paper-plane/ui/session/settings/two_step_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/two_step_page.ui",
     children {
         status_row: adw::ActionRow,
         password_group: adw::PreferencesGroup,

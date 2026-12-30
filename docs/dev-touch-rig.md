@@ -1,6 +1,6 @@
 # Touch test rig
 
-`build-aux/dev/touch-rig.sh` runs the phone build of Paper Plane where a real
+`build-aux/dev/touch-rig.sh` runs the phone build of Strizh where a real
 finger can be simulated: in the Lima VM, under a headless wlroots compositor
 (sway), with a multitouch touchscreen created through `uinput`. The events go
 kernel → libinput → sway → `wl_touch` → GTK, the same path as on the phone, so

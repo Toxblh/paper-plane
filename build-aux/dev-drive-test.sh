@@ -7,7 +7,7 @@ DRIVER="$SCRIPT_DIR/dev-drive.sh"
 TEST_HOME=$(mktemp -d)
 trap 'rm -rf -- "$TEST_HOME"' EXIT
 
-APP_ID=app.drey.PaperPlane.Devel
+APP_ID=io.github.toxblh.Strizh.Devel
 MOCK_CACHE_DIR="$TEST_HOME/.var/app/$APP_ID/cache/automation"
 mkdir -p -- "$MOCK_CACHE_DIR"
 

@@ -19,7 +19,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/audio.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/audio.ui")]
     #[properties(wrapper_type = super::MessageAudio)]
     pub(crate) struct MessageAudio {
         #[property(get, set = Self::set_message, explicit_notify)]

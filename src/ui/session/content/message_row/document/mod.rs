@@ -20,7 +20,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/document/mod.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/document/mod.ui")]
     #[properties(wrapper_type = super::MessageDocument)]
     pub(crate) struct MessageDocument {
         pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,

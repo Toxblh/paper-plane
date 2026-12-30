@@ -16,7 +16,7 @@ mod imp {
 
     #[derive(Debug, Default, Properties, CompositeTemplate)]
     #[properties(wrapper_type = super::TopicList)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/topic_list.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/sidebar/topic_list.ui")]
     pub(crate) struct TopicList {
         /// The forum whose topic list is shown; binding it starts the lazy
         /// fetch of the chat's `ForumTopicList`.

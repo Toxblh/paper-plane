@@ -47,7 +47,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/proxy_editor.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/proxy_editor.ui")]
     pub(crate) struct ProxyEditor {
         pub(super) client: OnceCell<model::Client>,
         /// The transient parent, used as toast host (dialogs are not under

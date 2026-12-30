@@ -7,8 +7,8 @@
 //! over D-Bus like the automation bridge:
 //!
 //! ```sh
-//! gdbus call --session --dest app.drey.PaperPlane.Devel \
-//!   --object-path /app/drey/PaperPlane/Devel \
+//! gdbus call --session --dest io.github.toxblh.Strizh.Devel \
+//!   --object-path /io/github/toxblh/Strizh/Devel \
 //!   --method org.gtk.Actions.Activate frame-stats '[<true>]' '{}'
 //! ```
 //!

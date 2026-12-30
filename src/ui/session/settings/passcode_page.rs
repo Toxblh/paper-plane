@@ -25,7 +25,7 @@ settings_page! {
     /// The local passcode: set, change, remove, auto-lock.
     PasscodePage,
     "PaplSettingsPasscodePage",
-    "/app/drey/paper-plane/ui/session/settings/passcode_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/passcode_page.ui",
     children {
         passcode_group: adw::PreferencesGroup,
         current_row: adw::PasswordEntryRow,

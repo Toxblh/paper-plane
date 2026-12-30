@@ -13,7 +13,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/components/avatar_map_marker.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/components/avatar_map_marker.ui")]
     pub(crate) struct AvatarMapMarker {
         #[template_child]
         pub(super) avatar: TemplateChild<ui::Avatar>,

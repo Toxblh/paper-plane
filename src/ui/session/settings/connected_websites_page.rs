@@ -17,7 +17,7 @@ settings_page! {
     /// Websites the account is logged in to through Telegram.
     ConnectedWebsitesPage,
     "PaplSettingsConnectedWebsitesPage",
-    "/app/drey/paper-plane/ui/session/settings/connected_websites_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/connected_websites_page.ui",
     children {
         websites_group: adw::PreferencesGroup,
         placeholder_row: adw::ActionRow,

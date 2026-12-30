@@ -18,7 +18,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/document/row.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/document/row.ui")]
     pub(crate) struct DocumentRow {
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,

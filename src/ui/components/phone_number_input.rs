@@ -28,7 +28,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/components/phone_number_input.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/components/phone_number_input.ui")]
     pub(crate) struct PhoneNumberInput {
         /// The system's country code
         pub(super) system_country_code: OnceCell<Option<String>>,

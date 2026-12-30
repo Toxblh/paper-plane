@@ -40,7 +40,7 @@ mod imp {
     use super::*;
 
     #[derive(Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/chat_action_bar.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/chat_action_bar.ui")]
     pub(crate) struct ChatActionBar {
         pub(super) chat: glib::WeakRef<model::Chat>,
         pub(super) chat_action_in_cooldown: Cell<bool>,

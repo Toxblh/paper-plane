@@ -14,7 +14,7 @@ mod imp {
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
     #[properties(wrapper_type = super::StatusIndicator)]
     #[template(
-        resource = "/app/drey/paper-plane/ui/session/content/message_row/document/status_indicator.ui"
+        resource = "/io/github/toxblh/strizh/ui/session/content/message_row/document/status_indicator.ui"
     )]
     pub(crate) struct StatusIndicator {
         #[property(get, set = Self::set_masked, explicit_notify)]

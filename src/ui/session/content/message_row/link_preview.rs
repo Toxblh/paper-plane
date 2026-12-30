@@ -318,7 +318,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/link_preview.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/link_preview.ui")]
     pub(crate) struct LinkPreview {
         pub(super) url: RefCell<String>,
         pub(super) thumb: ThumbLoader,

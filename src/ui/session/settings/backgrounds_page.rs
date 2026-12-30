@@ -79,7 +79,7 @@ settings_page! {
     /// The installed chat backgrounds; choosing one makes it the default.
     BackgroundsPage,
     "PaplSettingsBackgroundsPage",
-    "/app/drey/paper-plane/ui/session/settings/backgrounds_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/backgrounds_page.ui",
     children {
         theme_row: adw::ComboRow,
         reset_row: adw::ButtonRow,

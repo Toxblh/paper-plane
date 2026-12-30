@@ -22,7 +22,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/proxy_window.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/proxy_window.ui")]
     pub(crate) struct ProxyWindow {
         pub(super) client: OnceCell<model::Client>,
         pub(super) manager: OnceCell<model::ProxyManager>,

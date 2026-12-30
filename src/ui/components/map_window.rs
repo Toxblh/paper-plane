@@ -18,7 +18,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/components/map_window.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/components/map_window.ui")]
     pub(crate) struct MapWindow {
         pub(super) center_marker_animations: [RefCell<Option<adw::TimedAnimation>>; 3],
         pub(super) zoom_animation: RefCell<Option<adw::TimedAnimation>>,

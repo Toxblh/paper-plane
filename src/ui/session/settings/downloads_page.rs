@@ -84,7 +84,7 @@ settings_page! {
     /// started elsewhere appear without reloading.
     DownloadsPage,
     "PaplSettingsDownloadsPage",
-    "/app/drey/paper-plane/ui/session/settings/downloads_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/downloads_page.ui",
     children {
         search_row: adw::EntryRow,
         downloads_group: adw::PreferencesGroup,

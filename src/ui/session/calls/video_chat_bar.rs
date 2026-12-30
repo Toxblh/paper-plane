@@ -23,7 +23,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/calls/video_chat_bar.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/calls/video_chat_bar.ui")]
     pub(crate) struct VideoChatBar {
         pub(super) chat: OnceCell<model::Chat>,
         pub(super) manager: OnceCell<CallManager>,

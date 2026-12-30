@@ -98,7 +98,7 @@ settings_page! {
     /// Traffic used by the client since the statistics were last reset.
     NetworkUsagePage,
     "PaplSettingsNetworkUsagePage",
-    "/app/drey/paper-plane/ui/session/settings/network_usage_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/network_usage_page.ui",
     children {
         usage_group: adw::PreferencesGroup,
         total_row: adw::ActionRow,

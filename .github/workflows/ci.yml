@@ -51,8 +51,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6.7
         with:
-          bundle: paper-plane.flatpak
-          manifest-path: build-aux/app.drey.PaperPlane.Devel.json
+          bundle: strizh.flatpak
+          manifest-path: build-aux/io.github.toxblh.Strizh.Devel.json
           arch: ${{ matrix.arch }}
 
   release:
@@ -67,19 +67,19 @@ jobs:
         run: build-aux/dist-vendor.sh ../ src
         shell: bash
       - name: Archive repository
-        run: git archive --format tar HEAD > paper-plane-${{ github.ref_name }}.tar
+        run: git archive --format tar HEAD > strizh-${{ github.ref_name }}.tar
       - name: Add vendored sources and cargo config to tarball
-        run: tar -rf paper-plane-${{ github.ref_name }}.tar .cargo vendor
+        run: tar -rf strizh-${{ github.ref_name }}.tar .cargo vendor
       - name: Compress tarball
-        run: xz -z paper-plane-${{ github.ref_name }}.tar
+        run: xz -z strizh-${{ github.ref_name }}.tar
       - name: Generate checksum
-        run: sha256sum paper-plane-${{ github.ref_name }}.tar.xz > paper-plane-${{ github.ref_name }}.tar.xz.sha256sum
+        run: sha256sum strizh-${{ github.ref_name }}.tar.xz > strizh-${{ github.ref_name }}.tar.xz.sha256sum
       - name: Install xmllint
         run: sudo apt-get install -y libxml2-utils
       - name: Extract release notes
         run: |
           echo 'RELEASE_NOTES<<EOF' >> $GITHUB_ENV
-          xmllint --xpath '//release[1]/description' data/app.drey.PaperPlane.metainfo.xml.in.in | xmllint --format - >> $GITHUB_ENV
+          xmllint --xpath '//release[1]/description' data/io.github.toxblh.Strizh.metainfo.xml.in.in | xmllint --format - >> $GITHUB_ENV
           echo 'EOF' >> $GITHUB_ENV
       - name: Release
         uses: softprops/action-gh-release@v2
@@ -88,5 +88,5 @@ jobs:
           body: ${{ env.RELEASE_NOTES }}
           prerelease: ${{ contains(github.ref, 'beta') }}
           files: |
-            paper-plane-${{ github.ref_name }}.tar.xz
-            paper-plane-${{ github.ref_name }}.tar.xz.sha256sum
+            strizh-${{ github.ref_name }}.tar.xz
+            strizh-${{ github.ref_name }}.tar.xz.sha256sum

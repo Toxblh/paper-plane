@@ -23,7 +23,7 @@ mod imp {
 
     #[derive(Debug, Default, CompositeTemplate, Properties)]
     #[properties(wrapper_type = super::Row)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/row.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/row.ui")]
     pub(crate) struct Row {
         #[property(get, set)]
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
@@ -151,7 +151,7 @@ mod imp {
     impl Row {
         fn menu(&self) -> &gtk::PopoverMenu {
             self.menu.get_or_init(|| {
-                gtk::Builder::from_resource("/app/drey/paper-plane/ui/session/row_menu.ui")
+                gtk::Builder::from_resource("/io/github/toxblh/strizh/ui/session/row_menu.ui")
                     .object::<gtk::PopoverMenu>("menu")
                     .unwrap()
             })

@@ -45,7 +45,7 @@ fn main() -> glib::ExitCode {
     app.connect_handle_local_options(|_, dict| {
         if dict.contains("version") {
             // Print version ...
-            println!("paper-plane {}", config::VERSION);
+            println!("strizh {}", config::VERSION);
             // ... and exit application.
             std::ops::ControlFlow::Break(glib::ExitCode::SUCCESS)
         } else {
@@ -59,7 +59,7 @@ fn main() -> glib::ExitCode {
             gettextrs::textdomain(config::GETTEXT_PACKAGE)
                 .expect("Unable to switch to the text domain");
 
-            glib::set_application_name("Paper Plane");
+            glib::set_application_name("Strizh");
 
             gio::resources_register(
                 &gio::Resource::load(config::RESOURCES_FILE)
@@ -131,7 +131,7 @@ fn main() -> glib::ExitCode {
 
     // Create temp directory.
     // This value must live during the entire execution of the app.
-    let temp_dir = TempDir::with_prefix("paper-plane");
+    let temp_dir = TempDir::with_prefix("strizh");
     match &temp_dir {
         Ok(temp_dir) => {
             TEMP_DIR.set(temp_dir.path().to_path_buf()).unwrap();
@@ -160,9 +160,9 @@ impl Default for ApplicationOptions {
             // cannot even show the login form) and a newer TDLib would migrate
             // the other client's database.
             data_dir: glib::user_data_dir().join(if config::PROFILE == "Devel" {
-                "paper-plane-devel"
+                "strizh-devel"
             } else {
-                "paper-plane"
+                "strizh"
             }),
             test_dc: Default::default(),
             client_id: config::TG_API_ID,

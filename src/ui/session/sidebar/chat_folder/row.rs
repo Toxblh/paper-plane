@@ -20,7 +20,7 @@ mod imp {
 
     #[derive(Debug, Default, Properties, CompositeTemplate)]
     #[properties(wrapper_type = super::Row)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/chat_folder/row.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/sidebar/chat_folder/row.ui")]
     pub(crate) struct Row {
         /// This row's context menu; see the sidebar row's comment on why the
         /// popover must not be shared between rows.
@@ -151,7 +151,7 @@ mod imp {
             if obj.is_folder() {
                 let popover_menu = self.menu.get_or_init(|| {
                     gtk::Builder::from_resource(
-                        "/app/drey/paper-plane/ui/session/sidebar/chat_folder/row_menu.ui",
+                        "/io/github/toxblh/strizh/ui/session/sidebar/chat_folder/row_menu.ui",
                     )
                     .object::<gtk::PopoverMenu>("popover_menu")
                     .unwrap()

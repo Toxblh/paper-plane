@@ -113,7 +113,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/mod.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/mod.ui")]
     pub(crate) struct Session {
         pub(super) model: glib::WeakRef<model::ClientStateSession>,
         #[template_child]

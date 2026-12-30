@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# A touch test rig: the phone build of Paper Plane running in the Lima VM under
+# A touch test rig: the phone build of Strizh running in the Lima VM under
 # a headless wlroots compositor (sway), with a multitouch touchscreen made with
 # uinput. Real wl_touch events reach GTK, so finger drags, flicks, long presses
 # and swipes behave as on the phone. See docs/dev-touch-rig.md.
@@ -47,7 +47,7 @@ RIG_GSK="${RIG_GSK:-cairo}"
 RIG_SCALE="${RIG_SCALE:-2}"
 IMAGE=localhost/pp-rig:latest
 CTR="pp-rig-$RIG_NAME"
-APP_ID=app.drey.PaperPlane.Devel
+APP_ID=io.github.toxblh.Strizh.Devel
 LOCK=/tmp/pp-dev/rig.lock
 
 case "$RIG_NAME" in *[!a-z0-9]*|"") echo "RIG_NAME: lower-case letters and digits only" >&2; exit 2 ;; esac
@@ -276,7 +276,7 @@ python3 $D/touchd.py send $D/touch.sock size $W $H
 echo "$W $H" > $D/size
 
 podman image exists $IMAGE || { echo "no runtime image: run '$0 image' first" >&2; exit 1; }
-PREFIX=$(podman inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' $CTR_BUILD | grep '/paper-plane$' | head -1)
+PREFIX=$(podman inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' $CTR_BUILD | grep '/strizh$' | head -1)
 echo "$PREFIX" > $D/prefix-path
 if ! podman container exists $CTR; then
     podman run -d --name $CTR --security-opt label=disable --network none \
@@ -307,9 +307,9 @@ ctr_sh() { { app_env; cat; } | vm podman exec -i "$CTR" sh -s -- "$@"; }
 
 do_stop() {
     ctr_sh <<'EOF'
-pkill -x paper-plane 2>/dev/null || true
-for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -x paper-plane >/dev/null || break; sleep 0.2; done
-pkill -9 -x paper-plane 2>/dev/null || true
+pkill -x strizh 2>/dev/null || true
+for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -x strizh >/dev/null || break; sleep 0.2; done
+pkill -9 -x strizh 2>/dev/null || true
 EOF
 }
 
@@ -330,13 +330,13 @@ printf '[Settings]\ngtk-decoration-layout=:\n' > \$XDG_CONFIG_HOME/gtk-4.0/setti
 rm -f /rig/scroll.log
 export PAPER_PLANE_DEMO=1
 $extra
-nohup \$P/bin/paper-plane >/rig/app.log 2>&1 &
+nohup \$P/bin/strizh >/rig/app.log 2>&1 &
 for i in \$(seq 1 150); do
     gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
         --method org.freedesktop.DBus.NameHasOwner $APP_ID 2>/dev/null | grep -q true && break
     sleep 0.2
 done
-pgrep -x paper-plane >/dev/null || { echo "the app exited:"; tail -30 /rig/app.log; exit 1; }
+pgrep -x strizh >/dev/null || { echo "the app exited:"; tail -30 /rig/app.log; exit 1; }
 sleep 2
 echo "app running (demo mode)"
 EOF
@@ -382,7 +382,7 @@ EOF
 echo "rig: $NAME   size: $(cat $D/size 2>/dev/null || echo ?)"
 pgrep -f "sway -c $D/sway.conf" >/dev/null && echo "sway: running" || echo "sway: not running"
 pgrep -f "touchd.py serve $D/touch.sock" >/dev/null && echo "touchscreen: running" || echo "touchscreen: not running"
-podman exec $CTR pgrep -x paper-plane >/dev/null 2>&1 && echo "app: running" || echo "app: not running"
+podman exec $CTR pgrep -x strizh >/dev/null 2>&1 && echo "app: running" || echo "app: not running"
 EOF
                ;;
     down-rig)  vm_sh <<'EOF'

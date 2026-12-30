@@ -17,7 +17,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/paid_media.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/paid_media.ui")]
     #[properties(wrapper_type = super::MessagePaidMedia)]
     pub(crate) struct MessagePaidMedia {
         #[property(get, set = Self::set_message, explicit_notify)]

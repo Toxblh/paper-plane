@@ -24,7 +24,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/photo.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/photo.ui")]
     #[properties(wrapper_type = super::MessagePhoto)]
     pub(crate) struct MessagePhoto {
         pub(super) binding: RefCell<Option<gtk::ExpressionWatch>>,

@@ -14,7 +14,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/search/section_row.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/sidebar/search/section_row.ui")]
     pub(crate) struct SectionRow {
         pub(super) section_type: Cell<ui::SidebarSearchSectionType>,
         pub(super) suffix: RefCell<Option<gtk::Widget>>,

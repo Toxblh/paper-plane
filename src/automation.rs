@@ -9,12 +9,12 @@
 //! Because `GApplication` automatically exports its action group on the session
 //! bus via the `org.gtk.Actions` interface, these actions are invokable with
 //! `gdbus` at the object path derived from the application id
-//! (`/app/drey/PaperPlane/Devel`). For example:
+//! (`/io/github/toxblh/Strizh/Devel`). For example:
 //!
 //! ```sh
 //! # Take a screenshot of the current window.
-//! gdbus call --session --dest app.drey.PaperPlane.Devel \
-//!   --object-path /app/drey/PaperPlane/Devel \
+//! gdbus call --session --dest io.github.toxblh.Strizh.Devel \
+//!   --object-path /io/github/toxblh/Strizh/Devel \
 //!   --method org.gtk.Actions.Activate auto-screenshot '[]' '{}'
 //!
 //! # Log in on the test data center, then submit the code.
@@ -31,7 +31,7 @@
 //! Results that must be read back (screenshots, message dumps, the chat list)
 //! are written under [`output_dir`], which lives in the user cache dir. Inside
 //! the flatpak sandbox that maps, on the host, to
-//! `~/.var/app/app.drey.PaperPlane.Devel/cache/automation/`.
+//! `~/.var/app/io.github.toxblh.Strizh.Devel/cache/automation/`.
 
 use adw::prelude::*;
 use glib::clone;
@@ -50,7 +50,7 @@ use crate::utils;
 /// Directory where automation artifacts (screenshots, dumps) are written.
 ///
 /// Created on demand; on the host this resolves to
-/// `~/.var/app/app.drey.PaperPlane.Devel/cache/automation/`.
+/// `~/.var/app/io.github.toxblh.Strizh.Devel/cache/automation/`.
 pub(crate) fn output_dir() -> std::path::PathBuf {
     let dir = glib::user_cache_dir().join("automation");
     if let Err(e) = std::fs::create_dir_all(&dir) {

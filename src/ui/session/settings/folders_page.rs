@@ -19,7 +19,7 @@ settings_page! {
     /// The chat folders: create, edit, add a recommended one.
     FoldersPage,
     "PaplSettingsFoldersPage",
-    "/app/drey/paper-plane/ui/session/settings/folders_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/folders_page.ui",
     children {
         create_row: adw::ButtonRow,
         folders_group: adw::PreferencesGroup,

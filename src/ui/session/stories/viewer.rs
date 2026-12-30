@@ -1028,7 +1028,7 @@ impl StoryViewer {
             StoryContent::Unsupported => {
                 self.show_unavailable(
                     "dialog-information-symbolic",
-                    &gettext("This story is not supported by this version of Paper Plane"),
+                    &gettext("This story is not supported by this version of Strizh"),
                     None,
                 );
             }

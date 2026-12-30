@@ -25,7 +25,7 @@ settings_page! {
     /// The main block list: who is blocked, unblock, block somebody.
     BlockedUsersPage,
     "PaplSettingsBlockedUsersPage",
-    "/app/drey/paper-plane/ui/session/settings/blocked_users_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/blocked_users_page.ui",
     children {
         block_row: adw::ButtonRow,
         blocked_group: adw::PreferencesGroup,

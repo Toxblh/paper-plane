@@ -297,11 +297,11 @@ impl Sticker {
                             texture
                         }
                         Ok(Err(error)) => {
-                            log::warn!(target: "paper_plane::sticker", "failed to decode sticker {file_id}: {error}");
+                            log::warn!(target: "strizh::sticker", "failed to decode sticker {file_id}: {error}");
                             return;
                         }
                         Err(_) => {
-                            log::warn!(target: "paper_plane::sticker", "sticker decode task failed for {file_id}");
+                            log::warn!(target: "strizh::sticker", "sticker decode task failed for {file_id}");
                             return;
                         }
                     }

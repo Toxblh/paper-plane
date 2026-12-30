@@ -17,7 +17,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/login/email_code.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/login/email_code.ui")]
     #[properties(wrapper_type = super::EmailCode)]
     pub(crate) struct EmailCode {
         #[property(get, set = Self::set_model, explicit_notify)]

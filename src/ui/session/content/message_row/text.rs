@@ -14,7 +14,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/text.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/text.ui")]
     #[properties(wrapper_type = super::MessageText)]
     pub(crate) struct MessageText {
         /// The `notify::content` connection to the bound message.
@@ -164,6 +164,6 @@ fn format_message_content_text(content: tdlib::enums::MessageContent) -> String 
 fn unsupported_notice() -> String {
     format!(
         "<i>{}</i>",
-        gettext("This message is not supported by your version of Paper Plane. Please update.")
+        gettext("This message is not supported by your version of Strizh. Please update.")
     )
 }

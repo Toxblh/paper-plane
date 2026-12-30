@@ -19,7 +19,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/location.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/message_row/location.ui")]
     #[properties(wrapper_type = super::MessageLocation)]
     pub(crate) struct MessageLocation {
         #[property(get, set = Self::set_message, explicit_notify)]

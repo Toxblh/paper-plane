@@ -1,8 +1,8 @@
-# Paper Plane contributor guide
+# Strizh contributor guide
 
 ## Project overview
 
-Paper Plane is a Telegram desktop client written in Rust with GTK 4,
+Strizh is a Telegram desktop client written in Rust with GTK 4,
 libadwaita, Blueprint, and TDLib. The application uses GObject subclasses and
 properties throughout its model and UI layers.
 
@@ -12,7 +12,7 @@ properties throughout its model and UI layers.
 - `src/automation.rs` and `docs/dev-automation.md` provide the Devel-only D-Bus
   bridge for driving and observing the running application.
 - `data/resources/` contains styles, icons, and other packaged resources.
-- `build-aux/app.drey.PaperPlane.Devel.json` is the Flatpak development
+- `build-aux/io.github.toxblh.Strizh.Devel.json` is the Flatpak development
   manifest used by CI and GNOME Builder.
 
 ## Building and validation

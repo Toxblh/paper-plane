@@ -518,7 +518,7 @@ fn report_database_error(message: &str) {
     };
 
     let body = if message.contains("already in use") {
-        gettext("Another running Telegram client is using this profile. Close it and start Paper Plane again.")
+        gettext("Another running Telegram client is using this profile. Close it and start Strizh again.")
     } else {
         message.to_owned()
     };

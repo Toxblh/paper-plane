@@ -163,7 +163,7 @@ settings_page! {
     /// Cached media by type and chat, clearing it and the keep-media period.
     StorageUsagePage,
     "PaplSettingsStorageUsagePage",
-    "/app/drey/paper-plane/ui/session/settings/storage_usage_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/storage_usage_page.ui",
     children {
         total_label: gtk::Label,
         keep_media_row: adw::ComboRow,

@@ -18,7 +18,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/calls/call_bar.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/calls/call_bar.ui")]
     pub(crate) struct CallBar {
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         pub(super) manager: RefCell<Option<CallManager>>,

@@ -13,7 +13,7 @@ pub(crate) use self::row::Row;
 pub(crate) use self::selection::Selection;
 
 /// The TDLib chat-folder icon names offered in the editor's icon picker, each paired with
-/// the symbolic icon Paper Plane renders for it (in both the picker and the sidebar). The
+/// the symbolic icon Strizh renders for it (in both the picker and the sidebar). The
 /// stored folder icon is the TDLib name; unknown names fall back to a plain folder.
 pub(crate) const FOLDER_ICONS: &[(&str, &str)] = &[
     ("All", "all-chats-symbolic"),

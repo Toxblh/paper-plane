@@ -24,7 +24,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, glib::Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/components/audio_player_bar.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/components/audio_player_bar.ui")]
     #[properties(wrapper_type = super::AudioPlayerBar)]
     pub(crate) struct AudioPlayerBar {
         /// The session whose audio player the bar controls.

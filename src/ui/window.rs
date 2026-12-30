@@ -23,7 +23,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/window.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/window.ui")]
     pub(crate) struct Window {
         pub(super) settings: utils::PaperPlaneSettings,
         #[template_child]
@@ -170,7 +170,7 @@ glib::wrapper! {
 
 impl Window {
     fn show_shortcuts(&self) {
-        let builder = gtk::Builder::from_resource("/app/drey/paper-plane/ui/shortcuts.ui");
+        let builder = gtk::Builder::from_resource("/io/github/toxblh/strizh/ui/shortcuts.ui");
         let dialog = builder
             .object::<adw::Dialog>("shortcuts_dialog")
             .expect("shortcuts resource must contain an AdwShortcutsDialog");

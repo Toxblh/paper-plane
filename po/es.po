@@ -1,11 +1,11 @@
 # SOME DESCRIPTIVE TITLE.
 # Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
-# This file is distributed under the same license as the paper-plane package.
+# This file is distributed under the same license as the strizh package.
 # FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
 #
 msgid ""
 msgstr ""
-"Project-Id-Version: paper-plane\n"
+"Project-Id-Version: strizh\n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2023-09-25 16:58+0200\n"
 "PO-Revision-Date: 2023-09-27 07:02+0000\n"
@@ -19,105 +19,105 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=n != 1;\n"
 "X-Generator: Weblate 5.1-dev\n"
 
-#: data/app.drey.PaperPlane.desktop.in.in:3
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:7
-msgid "Paper Plane"
-msgstr "Paper Plane"
+#: data/io.github.toxblh.Strizh.desktop.in.in:3
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:7
+msgid "Strizh"
+msgstr "Strizh"
 
-#: data/app.drey.PaperPlane.desktop.in.in:4
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:8
+#: data/io.github.toxblh.Strizh.desktop.in.in:4
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:8
 msgid "Chat over Telegram on a modern and elegant client"
 msgstr "Chatea a través de Telegram en un cliente moderno y elegante"
 
-#: data/app.drey.PaperPlane.desktop.in.in:9
+#: data/io.github.toxblh.Strizh.desktop.in.in:9
 msgid "Gnome;GTK;telegram;tg;chat;im;messaging;messenger;"
 msgstr "Gnome;GTK;telegram;tg;chat;im;mensajería;messenger;"
 
-#: data/app.drey.PaperPlane.gschema.xml.in:6
-#: data/app.drey.PaperPlane.gschema.xml.in:7
+#: data/io.github.toxblh.Strizh.gschema.xml.in:6
+#: data/io.github.toxblh.Strizh.gschema.xml.in:7
 msgid "Default window width"
 msgstr "Anchura de ventana predeterminada"
 
-#: data/app.drey.PaperPlane.gschema.xml.in:11
-#: data/app.drey.PaperPlane.gschema.xml.in:12
+#: data/io.github.toxblh.Strizh.gschema.xml.in:11
+#: data/io.github.toxblh.Strizh.gschema.xml.in:12
 msgid "Default window height"
 msgstr "Altura de ventana predeterminada"
 
-#: data/app.drey.PaperPlane.gschema.xml.in:16
-#: data/app.drey.PaperPlane.gschema.xml.in:17
+#: data/io.github.toxblh.Strizh.gschema.xml.in:16
+#: data/io.github.toxblh.Strizh.gschema.xml.in:17
 msgid "Default window maximized behaviour"
 msgstr "Comportamiento predeterminado de maximización de ventana"
 
-#: data/app.drey.PaperPlane.gschema.xml.in:21
+#: data/io.github.toxblh.Strizh.gschema.xml.in:21
 msgid "Last used session"
 msgstr "Última sesión utilizada"
 
-#: data/app.drey.PaperPlane.gschema.xml.in:22
+#: data/io.github.toxblh.Strizh.gschema.xml.in:22
 msgid "The directory name of the last used session"
 msgstr "El nombre del directorio de la última sesión utilizada"
 
-#: data/app.drey.PaperPlane.gschema.xml.in:31
+#: data/io.github.toxblh.Strizh.gschema.xml.in:31
 #: src/ui/session/preferences_window.blp:7
 msgid "Color Scheme"
 msgstr "Esquema de colores"
 
-#: data/app.drey.PaperPlane.gschema.xml.in:32
+#: data/io.github.toxblh.Strizh.gschema.xml.in:32
 msgid "The color scheme to be used in the app"
 msgstr "El esquema de colores que se usará en la aplicación"
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:10
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:10
 msgid ""
-"Paper Plane is an alternative Telegram client. It uses libadwaita for its "
+"Strizh is an alternative Telegram client. It uses libadwaita for its "
 "user interface and strives to meet the design principles of the GNOME "
 "desktop."
 msgstr ""
-"Paper Plane es un cliente alternativo de Telegram. Utiliza libadwaita para "
+"Strizh es un cliente alternativo de Telegram. Utiliza libadwaita para "
 "su interfaz de usuario y se esfuerza por cumplir los principios de diseño "
 "del escritorio GNOME."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:14
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:14
 msgid ""
-"Paper Plane is still under development and not yet feature-complete. "
+"Strizh is still under development and not yet feature-complete. "
 "However, the following things are already working:"
 msgstr ""
-"Paper Plane aún está en fase de desarrollo y todavía no está completo. Sin "
+"Strizh aún está en fase de desarrollo y todavía no está completo. Sin "
 "embargo, las siguientes cosas ya están funcionando:"
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:19
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:19
 msgid "The use of multiple accounts at the same time."
 msgstr "El uso de varias cuentas al mismo tiempo."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:20
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:20
 msgid "Viewing text messages, images, stickers and files."
 msgstr ""
 "Visualización de los mensajes de texto, las imágenes, las pegatinas y los "
 "archivos."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:21
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:21
 msgid "Sending text messages and images."
 msgstr "Envío de mensajes de texto e imágenes."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:22
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:22
 msgid "Replying to messages."
 msgstr "Responder a los mensajes."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:23
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:23
 msgid "Searching for groups and persons."
 msgstr "Buscar grupos y personas."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:29
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:29
 msgid "Main window"
 msgstr "Ventana principal"
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:47
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:47
 msgid ""
-"The third beta release of Paper Plane 0.1.0 should in the first place fix a "
+"The third beta release of Strizh 0.1.0 should in the first place fix a "
 "build error on Flathub:"
 msgstr ""
-"La tercera versión beta de Paper Plane 0.1.0 debería, en primer lugar, "
+"La tercera versión beta de Strizh 0.1.0 debería, en primer lugar, "
 "corregir un error de compilación en Flathub:"
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:49
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:49
 msgid ""
 "Added registered categories to te desktop file to fix a build error on "
 "Flathub."
@@ -125,24 +125,24 @@ msgstr ""
 "Se han añadido categorías registradas al archivo de escritorio para corregir "
 "un error en la compilación en Flathub."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:50
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:64
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:50
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:64
 msgid "Dependencies have been updated."
 msgstr "Se han actualizado las dependencias."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:51
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:51
 msgid "Turkish translations have been updated, thanks to @sabriunal."
 msgstr "Se han actualizado las traducciones al turco, gracias a @sabriunal."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:57
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:57
 msgid ""
-"The second beta release of Paper Plane 0.1.0 contains the following "
+"The second beta release of Strizh 0.1.0 contains the following "
 "features, fixes and chores:"
 msgstr ""
-"La segunda versión beta de Paper Plane 0.1.0 contiene las siguientes "
+"La segunda versión beta de Strizh 0.1.0 contiene las siguientes "
 "características, correcciones y tareas:"
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:59
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:59
 msgid ""
 "Blueprint compiler has been updated to version 0.8.1, thanks to "
 "@alissonlauffer."
@@ -150,7 +150,7 @@ msgstr ""
 "El compilador Blueprint se ha actualizado a la versión 0.8.1, gracias a "
 "@alissonlauffer."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:60
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:60
 msgid ""
 "The chat history now has a background image, which is animated when new "
 "messages arrive, thanks to @yuraiz."
@@ -158,7 +158,7 @@ msgstr ""
 "El historial del chat ahora tiene una imagen de fondo, que se mueve cuando "
 "llegan nuevos mensajes, gracias a @yuraiz."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:61
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:61
 msgid ""
 "A bug was fixed that lead to an application crash if selecting non-existing "
 "chats from the contacts window, thank to @alissonlauffer."
@@ -167,14 +167,14 @@ msgstr ""
 "seleccionar chats inexistentes en la ventana de contactos, gracias a "
 "@alissonlauffer."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:62
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:62
 msgid ""
 "Avatars of deleted accounts now have a ghost icon set, thanks to @karl0d."
 msgstr ""
 "Los avatares de las cuentas eliminadas ahora tienen un icono fantasma, "
 "gracias a @karl0d."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:63
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:63
 msgid ""
 "The application will now be built with more aggressive compiler options, "
 "which should result in a smaller and maybe faster binary."
@@ -183,7 +183,7 @@ msgstr ""
 "agresivas, lo que debería resultar en un archivo más pequeño y quizás más "
 "rápido."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:65
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:65
 msgid ""
 "Portuguese and Polish translation have been updated, thanks to "
 "@jvlianodorneles and @karl0d."
@@ -191,21 +191,21 @@ msgstr ""
 "Se han actualizado las traducciones al portugués y al polaco, gracias a @"
 "jvlianodorneles y @karl0d."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:71
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:71
 msgid ""
-"Paper Plane 0.1.0-beta.1 is the first release for enthusiasts to try out and "
+"Strizh 0.1.0-beta.1 is the first release for enthusiasts to try out and "
 "play around with."
 msgstr ""
-"Paper Plane 0.1.0-beta.1 es la primera versión para que los entusiastas la "
+"Strizh 0.1.0-beta.1 es la primera versión para que los entusiastas la "
 "prueben y jueguen con ella."
 
-#: data/app.drey.PaperPlane.metainfo.xml.in.in:83
+#: data/io.github.toxblh.Strizh.metainfo.xml.in.in:83
 msgid "Marco Melorio"
 msgstr "Marco Melorio"
 
 #: src/application.rs:165
-msgid "Paper Plane developers"
-msgstr "Desarrolladores de Paper Plane"
+msgid "Strizh developers"
+msgstr "Desarrolladores de Strizh"
 
 #: src/application.rs:185
 msgid "Sponsors"
@@ -1337,8 +1337,8 @@ msgid "_Keyboard Shortcuts"
 msgstr "_Atajos del teclado"
 
 #: src/ui/session/sidebar/mod.ui:21
-msgid "_About Paper Plane"
-msgstr "_Acerca de Paper Plane"
+msgid "_About Strizh"
+msgstr "_Acerca de Strizh"
 
 #: src/ui/session/sidebar/mod.ui:148 src/ui/session/sidebar/search/mod.ui:16
 msgid "Search"
@@ -1486,8 +1486,8 @@ msgstr "Nueva sesión"
 #~ msgid "_Ok"
 #~ msgstr "_Vale"
 
-#~ msgid "Welcome to Paper Plane"
-#~ msgstr "Le damos la bienvenida a Paper Plane"
+#~ msgid "Welcome to Strizh"
+#~ msgstr "Le damos la bienvenida a Strizh"
 
 #~ msgid "Appearance"
 #~ msgstr "Apariencia"

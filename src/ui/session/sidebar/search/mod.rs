@@ -124,7 +124,7 @@ mod imp {
     use super::*;
 
     #[derive(Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/search/mod.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/sidebar/search/mod.ui")]
     pub(crate) struct Search {
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         /// Bumped by every new search; responses of older ones are dropped.

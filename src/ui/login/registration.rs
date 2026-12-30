@@ -15,7 +15,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/login/registration.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/login/registration.ui")]
     #[properties(wrapper_type = super::Registration)]
     pub(crate) struct Registration {
         #[property(get, set)]

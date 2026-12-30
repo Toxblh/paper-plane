@@ -39,7 +39,7 @@ settings_page! {
     /// Notification defaults per chat kind, stories, reactions and the badge.
     NotificationsPage,
     "PaplSettingsNotificationsPage",
-    "/app/drey/paper-plane/ui/session/settings/notifications_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/notifications_page.ui",
     children {
         enabled_row: adw::SwitchRow,
         background_row: adw::SwitchRow,

@@ -137,7 +137,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/mod.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/content/mod.ui")]
     pub(crate) struct Content {
         pub(super) chat: glib::WeakRef<model::Chat>,
         pub(super) compact: Cell<bool>,

@@ -26,7 +26,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/contacts_window/mod.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/contacts_window/mod.ui")]
     pub(crate) struct ContactsWindow {
         pub(super) session: OnceCell<ui::Session>,
         /// The window the dialog is presented over.

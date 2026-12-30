@@ -41,7 +41,7 @@ ENV
         # shellcheck disable=SC1091
         source "$ROOT/env"
         # No nohup: /usr/bin/nohup is SIP-protected and would strip DYLD_*.
-        "$INST/bin/paper-plane" >"$ROOT/app.log" 2>&1 &
+        "$INST/bin/strizh" >"$ROOT/app.log" 2>&1 &
         echo $! >"$ROOT/app.pid"
         disown
         echo "$ROOT/env"

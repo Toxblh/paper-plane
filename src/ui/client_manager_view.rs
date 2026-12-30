@@ -34,7 +34,7 @@ mod imp {
 
     #[derive(Debug, Default, Properties, CompositeTemplate)]
     #[properties(wrapper_type = super::ClientManagerView)]
-    #[template(resource = "/app/drey/paper-plane/ui/client_manager_view.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/client_manager_view.ui")]
     pub(crate) struct ClientManagerView {
         pub(super) settings: utils::PaperPlaneSettings,
         /// The shared client manager, injected by the window via `init`.

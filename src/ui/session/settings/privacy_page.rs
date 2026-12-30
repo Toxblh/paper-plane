@@ -149,7 +149,7 @@ settings_page! {
     /// Privacy rules, blocked users, security entries and account deletion.
     PrivacyPage,
     "PaplSettingsPrivacyPage",
-    "/app/drey/paper-plane/ui/session/settings/privacy_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/privacy_page.ui",
     children {
         blocked_row: adw::ActionRow,
         two_step_row: adw::ActionRow,

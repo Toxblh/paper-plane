@@ -334,7 +334,7 @@ impl GifCell {
                 }
                 *obj.imp().media.borrow_mut() = Some(media);
                 let live = LIVE_GIFS.fetch_add(1, Ordering::Relaxed) + 1;
-                log::debug!(target: "paper_plane::content_picker", "gif playing; live_gifs={live}");
+                log::debug!(target: "strizh::content_picker", "gif playing; live_gifs={live}");
                 // Hold the slot until playback is torn down (stop_media).
                 *obj.imp().permit.borrow_mut() = Some(permit);
             }
@@ -386,7 +386,7 @@ async fn gif_path(file: tdlib::types::File, session: &model::ClientStateSession)
     match session.download_file(file.id).await {
         Ok(file) => Some(file.local.path),
         Err(error) => {
-            log::warn!(target: "paper_plane::content_picker", "failed to download GIF {}: {error:?}", file.id);
+            log::warn!(target: "strizh::content_picker", "failed to download GIF {}: {error:?}", file.id);
             None
         }
     }

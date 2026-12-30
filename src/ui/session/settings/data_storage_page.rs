@@ -33,7 +33,7 @@ settings_page! {
     /// Auto-download policy and the entries to storage, network and downloads.
     DataStoragePage,
     "PaplSettingsDataStoragePage",
-    "/app/drey/paper-plane/ui/session/settings/data_storage_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/data_storage_page.ui",
     children {
         storage_row: adw::ActionRow,
         network_usage_row: adw::ActionRow,

@@ -29,7 +29,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/components/map.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/components/map.ui")]
     pub(crate) struct Map {
         pub(super) marker: shumate::Marker,
         #[template_child]

@@ -39,7 +39,7 @@ settings_page! {
     /// One privacy setting: the base choice and its exception lists.
     PrivacyRulePage,
     "PaplSettingsPrivacyRulePage",
-    "/app/drey/paper-plane/ui/session/settings/privacy_rule_page.ui",
+    "/io/github/toxblh/strizh/ui/session/settings/privacy_rule_page.ui",
     children {
         base_group: adw::PreferencesGroup,
         everybody_check: gtk::CheckButton,

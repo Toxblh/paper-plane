@@ -24,7 +24,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/calls/call_window.ui")]
+    #[template(resource = "/io/github/toxblh/strizh/ui/session/calls/call_window.ui")]
     pub(crate) struct CallWindow {
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         pub(super) call: OnceCell<Call>,
