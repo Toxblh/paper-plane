@@ -128,7 +128,17 @@ impl super::ChatActionBar {
             Some(tdlib::enums::InputMessageReplyTo::Message(m)) => (m.message_id, m.quote.clone()),
             _ => (0, None),
         };
-        if reply_to_message_id != 0 {
+        if let Some(tdlib::enums::InputMessageReplyTo::ExternalMessage(external)) =
+            &message.0.reply_to
+        {
+            // A reply to a post of another chat, started from that chat's
+            // message menu.
+            self.set_state(ChatActionBarState::ReplyingExternal(
+                external.chat_id,
+                external.message_id,
+            ));
+            self.update_top_bar();
+        } else if reply_to_message_id != 0 {
             self.reply_with_quote_silently(reply_to_message_id, reply_quote);
         } else {
             self.set_state(ChatActionBarState::Composing);

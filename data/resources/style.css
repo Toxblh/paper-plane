@@ -2465,3 +2465,14 @@ textview.inline-text-view {
   min-height: 3em;
 }
 /* ===== Mobile fixes — end ===== */
+
+/* The "Also delete for …" choice of the delete dialog: a finger-sized row. */
+.delete-for-all-check {
+  min-height: 44px;
+}
+
+/* The multi-select bar is used with a finger: full-size targets. */
+.selection-bar > button {
+  min-width: 44px;
+  min-height: 44px;
+}

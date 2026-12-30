@@ -88,6 +88,153 @@ const MEDIA: [(Field, &str); 10] = [
     (Field::Reactions, "Reactions"),
 ];
 
+/// Asks before deleting `messages` (one message, an album or a selection)
+/// and deletes them. One dialog for every case, as in the mobile clients:
+/// where a message may stay on the other side, a check box offers to take
+/// it away there too ("Also delete for …"); an admin removing a member's
+/// messages gets the options dialog instead. `on_deleted` runs once the
+/// request was sent.
+pub(crate) fn confirm(
+    parent: &impl IsA<gtk::Widget>,
+    messages: Vec<model::Message>,
+    on_deleted: impl FnOnce() + 'static,
+) {
+    use super::message_menu_items::Deletable;
+    use super::message_menu_items::DeleteChoice;
+    use super::message_menu_items::delete_choice;
+    use super::message_menu_items::delete_revokes;
+
+    let Some(first) = messages.first().cloned() else {
+        return;
+    };
+    let chat = first.chat_();
+    let kind = super::message_menu::chat_kind(&chat);
+
+    // Admins deleting someone else's messages in a supergroup or forum get
+    // the option dialog (report spam, delete all, restrict/block).
+    let one_foreign_sender = !first.is_outgoing()
+        && first.sender().as_user().is_some()
+        && messages
+            .iter()
+            .all(|message| message.sender().id() == first.sender().id());
+    if one_foreign_sender
+        && first.sending_state().is_none()
+        && messages
+            .iter()
+            .all(|message| message.can_be_deleted_for_all_users())
+        // Supergroups only: a basic group gets the "Delete for all members"
+        // check box like everybody else there.
+        && matches!(kind, super::message_menu_items::ChatKind::Supergroup)
+    {
+        let ids = messages.iter().map(|message| message.id()).collect();
+        show(parent, &first, ids);
+        on_deleted();
+        return;
+    }
+
+    let deletable: Vec<Deletable> = messages
+        .iter()
+        .map(|message| Deletable {
+            is_outgoing: message.is_outgoing(),
+            only_for_self: message.can_be_deleted_only_for_self(),
+            for_all_users: message.can_be_deleted_for_all_users(),
+        })
+        .collect();
+    let partner = match chat.chat_type() {
+        model::ChatType::Private(user) => Some(user),
+        _ => None,
+    };
+    // Nobody else to delete for in Saved Messages and in a chat with a bot.
+    let partner_is_person = partner.as_ref().is_some_and(|user| {
+        !chat.is_own_chat() && matches!(user.user_type().0, tdlib::enums::UserType::Regular)
+    });
+    let choice = delete_choice(kind, partner_is_person, &deletable);
+
+    let count = messages.len() as u32;
+    let heading = if count == 1 {
+        gettext("Delete Message")
+    } else {
+        crate::i18n::ngettext_f(
+            "Delete {n} Message",
+            "Delete {n} Messages",
+            count,
+            &[("n", &count.to_string())],
+        )
+    };
+    let for_everyone = matches!(kind, super::message_menu_items::ChatKind::Supergroup);
+    let body = match (count == 1, for_everyone) {
+        (true, true) => gettext("Are you sure you want to delete this message for everyone?"),
+        (false, true) => gettext("Are you sure you want to delete these messages for everyone?"),
+        (true, false) => gettext("Are you sure you want to delete this message?"),
+        (false, false) => gettext("Are you sure you want to delete these messages?"),
+    };
+
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(body)
+        .build();
+    dialog.add_response("cancel", &gettext("_Cancel"));
+    dialog.add_response("delete", &gettext("_Delete"));
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+
+    let check_label = match choice {
+        DeleteChoice::None => None,
+        DeleteChoice::AlsoForPartner => Some(gettext_f(
+            "Also delete for {name}",
+            &[(
+                "name",
+                &partner.map(|user| user.first_name()).unwrap_or_default(),
+            )],
+        )),
+        DeleteChoice::ForAllMembers => Some(gettext("Delete for all members")),
+        DeleteChoice::UnsendMine => Some(gettext("Unsend My Messages")),
+    };
+    // Unchecked at first, as in the mobile clients.
+    let check = check_label.map(|label| {
+        let check = gtk::CheckButton::builder()
+            .label(label)
+            .halign(gtk::Align::Center)
+            .build();
+        check.add_css_class("delete-for-all-check");
+        dialog.set_extra_child(Some(&check));
+        check
+    });
+
+    let chat_id = chat.id();
+    let client_id = chat.session_().client_().id();
+    dialog.choose(Some(parent), gio::Cancellable::NONE, move |response| {
+        if response != "delete" {
+            return;
+        }
+        let checked = check.is_some_and(|check| check.is_active());
+        // `deleteMessages` takes one `revoke` for all its messages.
+        let (mut revoked, mut kept) = (Vec::new(), Vec::new());
+        for (message, deletable) in messages.iter().zip(&deletable) {
+            // A message still in the outbox is simply dropped.
+            if delete_revokes(deletable, checked) || message.sending_state().is_some() {
+                revoked.push(message.id());
+            } else {
+                kept.push(message.id());
+            }
+        }
+        utils::spawn(async move {
+            for (ids, revoke) in [(revoked, true), (kept, false)] {
+                if ids.is_empty() {
+                    continue;
+                }
+                if let Err(e) =
+                    tdlib::functions::delete_messages(chat_id, ids, revoke, client_id).await
+                {
+                    log::warn!("Error deleting messages (revoke = {revoke}): {e:?}");
+                }
+            }
+        });
+        on_deleted();
+    });
+}
+
 /// The tdesktop admin delete dialog: report spam, delete everything of the
 /// sender, and the full restrictions panel (per-media-type checkboxes, own
 /// tag, ban) — applied together with the delete.

@@ -119,6 +119,15 @@ impl ChatActionBar {
     /// reply was started from a text selection.
     pub(super) fn reply_to(&self) -> Option<tdlib::enums::InputMessageReplyTo> {
         let imp = self.imp();
+        if let ChatActionBarState::ReplyingExternal(chat_id, message_id) = imp.state.get() {
+            return Some(tdlib::enums::InputMessageReplyTo::ExternalMessage(
+                tdlib::types::InputMessageReplyToExternalMessage {
+                    chat_id,
+                    message_id,
+                    ..Default::default()
+                },
+            ));
+        }
         let message_id = imp.state.get().replying();
         (message_id != 0).then(|| {
             tdlib::enums::InputMessageReplyTo::Message(tdlib::types::InputMessageReplyToMessage {
@@ -178,7 +187,9 @@ impl ChatActionBar {
         .await;
         match result {
             Ok(tdlib::enums::Message::Message(message)) => {
-                if let ChatActionBarState::Replying(_) = self.imp().state.get() {
+                if let ChatActionBarState::Replying(_) | ChatActionBarState::ReplyingExternal(..) =
+                    self.imp().state.get()
+                {
                     self.set_state(ChatActionBarState::Composing);
                 }
                 Some(message)

@@ -450,3 +450,96 @@ fn the_group_has_one_pinned_message_for_the_bar() {
     assert_eq!(reply.response["@type"], "foundChatMessages", "{:?}", reply.response);
     assert_eq!(reply.response["messages"].as_array().map(Vec::len), Some(1));
 }
+
+/// `getMessageProperties` follows the account's standing in the chat, so
+/// the menus can be looked at for every role.
+#[test]
+fn message_properties_follow_the_role() {
+    let world = world();
+    let flag = |chat_id: i64, outgoing: bool, name: &str| -> bool {
+        let message = world.messages[&chat_id]
+            .iter()
+            .rev()
+            .find(|m| {
+                m.is_outgoing == outgoing
+                    && m.sending_state.is_none()
+                    && matches!(m.content, enums::MessageContent::MessageText(_))
+            })
+            .unwrap_or_else(|| panic!("no such message in {chat_id}"));
+        world.message_properties(chat_id, message)[name].as_bool().unwrap()
+    };
+
+    // Private chat: both sides pin, either message goes for both.
+    assert!(flag(ALICE, false, "can_be_pinned"));
+    assert!(flag(ALICE, false, "can_be_deleted_for_all_users"));
+    assert!(flag(ALICE, false, "can_be_deleted_only_for_self"));
+    assert!(!flag(ALICE, false, "can_be_edited"));
+    assert!(flag(ALICE, true, "can_be_edited"));
+    assert!(!flag(ALICE, false, "can_report_chat"));
+    // Saved Messages: nobody else to delete for.
+    assert!(!flag(ME, true, "can_be_deleted_for_all_users"));
+
+    // Group, plain member: no pin, own messages only, others can be reported.
+    assert_eq!(world.standing(roles::MEMBER_GROUP_CHAT), Some(roles::Standing::Member));
+    assert!(!flag(roles::MEMBER_GROUP_CHAT, false, "can_be_pinned"));
+    assert!(!flag(roles::MEMBER_GROUP_CHAT, false, "can_be_deleted_for_all_users"));
+    assert!(!flag(roles::MEMBER_GROUP_CHAT, false, "can_be_deleted_only_for_self"));
+    assert!(flag(roles::MEMBER_GROUP_CHAT, true, "can_be_deleted_for_all_users"));
+    assert!(flag(roles::MEMBER_GROUP_CHAT, false, "can_report_chat"));
+    assert!(flag(roles::MEMBER_GROUP_CHAT, false, "can_be_replied"));
+
+    // Group, admin: pins and deletes anything, reports nothing.
+    assert_eq!(world.standing(GROUP_CHAT), Some(roles::Standing::Admin));
+    assert!(flag(GROUP_CHAT, false, "can_be_pinned"));
+    assert!(flag(GROUP_CHAT, false, "can_be_deleted_for_all_users"));
+    assert!(!flag(GROUP_CHAT, false, "can_be_edited"));
+    assert!(!flag(GROUP_CHAT, false, "can_report_chat"));
+
+    // Basic group, member: pins by the default permissions, deletes for self.
+    assert!(flag(BASIC_GROUP_CHAT, false, "can_be_pinned"));
+    assert!(flag(BASIC_GROUP_CHAT, false, "can_be_deleted_only_for_self"));
+    assert!(!flag(BASIC_GROUP_CHAT, false, "can_be_deleted_for_all_users"));
+
+    // Channel, subscriber: reads, forwards, answers elsewhere.
+    assert_eq!(world.standing(CHANNEL_CHAT), Some(roles::Standing::Member));
+    for name in ["can_be_replied", "can_be_pinned", "can_be_edited", "can_be_deleted_for_all_users"] {
+        assert!(!flag(CHANNEL_CHAT, false, name), "{name}");
+    }
+    assert!(flag(CHANNEL_CHAT, false, "can_be_replied_in_another_chat"));
+    assert!(flag(CHANNEL_CHAT, false, "can_be_forwarded"));
+    assert!(flag(CHANNEL_CHAT, false, "can_get_link"));
+
+    // Channel, admin and owner: the posts are theirs to edit, pin and delete.
+    for (chat_id, standing, outgoing) in [
+        (roles::ADMIN_CHANNEL_CHAT, roles::Standing::Admin, false),
+        (roles::OWNED_CHANNEL_CHAT, roles::Standing::Owner, true),
+    ] {
+        assert_eq!(world.standing(chat_id), Some(standing));
+        for name in ["can_be_replied", "can_be_pinned", "can_be_edited", "can_be_deleted_for_all_users"] {
+            assert!(flag(chat_id, outgoing, name), "{chat_id} {name}");
+        }
+        assert!(!flag(chat_id, outgoing, "can_be_deleted_only_for_self"));
+        assert!(!flag(chat_id, outgoing, "can_report_chat"));
+    }
+
+    // Secret chat: nothing leaves it.
+    for name in ["can_be_forwarded", "can_be_pinned", "can_be_edited", "can_get_link"] {
+        assert!(!flag(extras::SECRET_CHAT, true, name), "{name}");
+    }
+}
+
+/// The outbox fixtures: nothing but deleting is allowed for them.
+#[test]
+fn messages_in_the_outbox_allow_nothing_but_deleting() {
+    let world = world();
+    let outbox: Vec<&types::Message> =
+        world.messages[&CHEN].iter().filter(|m| m.sending_state.is_some()).collect();
+    assert_eq!(outbox.len(), 2);
+    for message in outbox {
+        let properties = world.message_properties(CHEN, message);
+        assert_eq!(properties["can_be_forwarded"], false);
+        assert_eq!(properties["can_be_pinned"], false);
+        assert_eq!(properties["can_be_replied"], false);
+        assert_eq!(properties["can_be_deleted_for_all_users"], true);
+    }
+}

@@ -108,7 +108,11 @@ impl World {
                         },
                         "member_count": supergroup.member_count,
                         "administrator_count": 2,
-                        "linked_chat_id": if supergroup.is_channel { GROUP_CHAT } else { CHANNEL_CHAT },
+                        "linked_chat_id": match id {
+                            CHANNEL_SUPERGROUP => GROUP_CHAT,
+                            GROUP_SUPERGROUP => CHANNEL_CHAT,
+                            _ => 0,
+                        },
                         "can_get_members": !supergroup.is_channel,
                         "can_hide_members": !supergroup.is_channel,
                         "is_all_history_available": true,

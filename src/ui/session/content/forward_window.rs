@@ -29,6 +29,9 @@ mod imp {
         pub(super) forum_chat: RefCell<Option<model::Chat>>,
         /// A story to share instead of messages: (poster chat id, story id).
         pub(super) story: Cell<Option<(ChatId, i32)>>,
+        /// Pick the chat to answer the one message in instead of forwarding
+        /// it there.
+        pub(super) reply: Cell<bool>,
         #[template_child]
         pub(super) forward_options: TemplateChild<gtk::Box>,
         #[template_child]
@@ -212,6 +215,23 @@ impl ForwardWindow {
         obj
     }
 
+    /// A picker of the chat in which to answer the message `message_id` of
+    /// `from_chat_id`: the reply waits there as a draft
+    /// (`inputMessageReplyToExternalMessage`) and that chat is opened.
+    pub(crate) fn new_for_reply(
+        parent: Option<&gtk::Window>,
+        session: &ui::Session,
+        from_chat_id: ChatId,
+        message_id: MessageId,
+    ) -> Self {
+        let obj = Self::new(parent, session, from_chat_id, vec![message_id]);
+        let imp = obj.imp();
+        imp.reply.set(true);
+        imp.forward_options.set_visible(false);
+        obj.set_title(&gettextrs::gettext("Reply In…"));
+        obj
+    }
+
     /// Shows the dialog over the window given at construction: a bottom
     /// sheet on a phone, a floating dialog on a wide window.
     pub(crate) fn present(&self) {
@@ -252,6 +272,48 @@ impl ForwardWindow {
         let from_chat_id = imp.from_chat_id.get();
         let message_ids = imp.message_ids.borrow().clone();
         let story = imp.story.get();
+        if imp.reply.get() {
+            let Some(message_id) = message_ids.first().copied() else {
+                return;
+            };
+            utils::spawn(async move {
+                let draft = tdlib::types::DraftMessage {
+                    reply_to: Some(tdlib::enums::InputMessageReplyTo::ExternalMessage(
+                        tdlib::types::InputMessageReplyToExternalMessage {
+                            chat_id: from_chat_id,
+                            message_id,
+                            ..Default::default()
+                        },
+                    )),
+                    date: glib::DateTime::now_local().map_or(0, |now| now.to_unix() as i32),
+                    content: tdlib::enums::DraftMessageContent::Text(
+                        tdlib::types::DraftMessageContentText {
+                            text: tdlib::types::FormattedText::default(),
+                            link_preview_options: None,
+                        },
+                    ),
+                    effect_id: 0,
+                    suggested_post_info: None,
+                };
+                // The composer of the chosen chat takes the reply from its
+                // draft as the chat opens.
+                match tdlib::functions::set_chat_draft_message(
+                    to_chat_id,
+                    topic,
+                    Some(draft),
+                    client_id,
+                )
+                .await
+                {
+                    Ok(()) => session.select_chat(to_chat_id),
+                    Err(e) => {
+                        log::warn!("Failed to start a reply in another chat: {e:?}");
+                        utils::show_toast(&session, e.message);
+                    }
+                }
+            });
+            return;
+        }
         let options = ForwardOptions {
             hide_sender: imp.hide_sender_check.is_active(),
             remove_caption: imp.remove_caption_check.is_active(),

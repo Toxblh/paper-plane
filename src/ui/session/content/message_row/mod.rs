@@ -321,11 +321,8 @@ mod imp {
                 None,
                 move |widget, _, _| widget.show_sticker_pack(),
             );
-            klass.install_action("message-row.revoke-delete", None, move |widget, _, _| {
-                widget.show_delete_dialog(true)
-            });
             klass.install_action("message-row.delete", None, move |widget, _, _| {
-                widget.show_delete_dialog(false)
+                widget.show_delete_dialog()
             });
             klass.install_action("message-row.resend", None, move |widget, _, _| {
                 widget.resend_message()
@@ -958,7 +955,7 @@ impl Row {
 
     /// Whether "Select Text" applies: copyable text (not protected content)
     /// shown in a label of this row, outside multi-select mode.
-    fn can_select_text(&self) -> bool {
+    pub(crate) fn can_select_text(&self) -> bool {
         let imp = self.imp();
         !imp.in_selection_mode.get()
             && self.can_copy_text()
@@ -1231,6 +1228,19 @@ impl Row {
         }
     }
 
+    /// Whether the message has text or a caption at all (what "Copy" takes
+    /// when the content is not protected).
+    pub(crate) fn has_copyable_text(&self) -> bool {
+        self.primary_message()
+            .and_then(|message| copyable_text(&message.content().0))
+            .is_some()
+    }
+
+    /// Whether the development-only "Copy Debug Entry" row is due.
+    pub(crate) fn debug_entry_enabled(&self) -> bool {
+        debug_options_enabled()
+    }
+
     fn can_copy_text(&self) -> bool {
         self.primary_message()
             // Protected content cannot be copied.
@@ -1321,57 +1331,6 @@ impl Row {
         window.present();
     }
 
-    /// Whether the given `message-row.*` context-menu action applies to this row's
-    /// message. The redesigned [`ui::MessageMenu`] renders custom icon rows instead
-    /// of a `GMenuModel`, so it recomputes each row's visibility from this at popup
-    /// time (replacing the model's `hidden-when: "action-disabled"`). Mirrors the
-    /// enable logic in [`Self::update_actions`].
-    pub(crate) fn menu_action_enabled(&self, action: &str) -> bool {
-        match action {
-            "message-row.reply" => self.can_reply_to_message(),
-            "message-row.edit" => self.can_edit_message(),
-            "message-row.copy" => self.can_copy_text(),
-            "message-row.select-text" => self.can_select_text(),
-            "message-row.copy-link" => self.can_copy_link(),
-            "message-row.copy-debug" => debug_options_enabled(),
-            "message-row.show-sticker-pack" => self
-                .primary_message()
-                .is_some_and(|message| sticker_message_set_id(&message) != 0),
-            "message-row.delete" => self
-                .primary_message()
-                .is_some_and(|m| m.can_be_deleted_only_for_self()),
-            "message-row.revoke-delete" => self
-                .primary_message()
-                .is_some_and(|m| m.can_be_deleted_for_all_users()),
-            // Only a message that failed to send can be sent again.
-            "message-row.resend" => self
-                .primary_message()
-                .is_some_and(|m| failed_sending_state(&m).is_some()),
-            // Per-item delete only when the menu was opened on a specific album cell.
-            "message-row.delete-album-member" => self.menu_member().is_some(),
-            // Only location/venue message rows install `message-row.open`.
-            "message-row.open" => matches!(
-                self.primary_message().map(|m| m.content().0),
-                Some(
-                    tdlib::enums::MessageContent::MessageLocation(_)
-                        | tdlib::enums::MessageContent::MessageLiveLocation(_)
-                        | tdlib::enums::MessageContent::MessageVenue(_)
-                )
-            ),
-            // Forward and select are always offered for real messages.
-            "message-row.forward" | "message-row.select" => self.primary_message().is_some(),
-            // Pin and Unpin are mutually exclusive, following the message's
-            // live state — and only where the chat rights allow pinning.
-            "message-row.pin" => self
-                .primary_message()
-                .is_some_and(|message| !message.is_pinned() && can_pin_in_chat(&message.chat_())),
-            "message-row.unpin" => self
-                .primary_message()
-                .is_some_and(|message| message.is_pinned() && can_pin_in_chat(&message.chat_())),
-            _ => true,
-        }
-    }
-
     fn edit(&self) {
         if let Some(message) = self.primary_message() {
             self.activate_action("chat-history.edit", Some(&message.id().to_variant()))
@@ -1379,76 +1338,15 @@ impl Row {
         }
     }
 
-    fn show_delete_dialog(&self, revoke: bool) {
-        // Admins deleting someone else's message in a group or forum get the
-        // tdesktop option dialog (report spam, delete all, restrict/block).
-        if revoke
-            && let Some(primary) = self.primary_message()
-            && !primary.is_outgoing()
-            && primary.can_be_deleted_for_all_users()
-            && primary.sender().as_user().is_some()
-            && matches!(
-                primary.chat_().chat_type(),
-                model::ChatType::BasicGroup(_) | model::ChatType::Supergroup(_)
-            )
-        {
-            let ids: Vec<i64> = match self.message().downcast_ref::<model::ChatHistoryItem>() {
-                Some(item) => item.messages().iter().map(|m| m.id()).collect(),
-                None => vec![primary.id()],
+    /// Asks how to delete this message (an album goes as a whole: every
+    /// member with it) and deletes it.
+    fn show_delete_dialog(&self) {
+        let messages: Vec<model::Message> =
+            match self.message().downcast_ref::<model::ChatHistoryItem>() {
+                Some(item) => item.messages().to_vec(),
+                None => self.primary_message().into_iter().collect(),
             };
-            super::message_delete_dialog::show(self, &primary, ids);
-            return;
-        }
-
-        let message = if revoke {
-            gettext("Do you want to delete this message for <b>everyone</b>?")
-        } else {
-            gettext("Do you want to delete this message?")
-        };
-
-        let dialog = ui::destructive_confirmation_dialog(
-            &gettext("Confirm Message Deletion"),
-            &message,
-            ("no", &gettext("_No")),
-            ("yes", &gettext("_Yes")),
-        );
-        dialog.set_body_use_markup(true);
-
-        dialog.choose(
-            Some(self),
-            gio::Cancellable::NONE,
-            clone!(
-                #[weak(rename_to = obj)]
-                self,
-                move |response| {
-                    if response != "yes" {
-                        return;
-                    }
-                    // An album is deleted as a whole: every member goes with it.
-                    let ids: Vec<i64> = match obj.message().downcast_ref::<model::ChatHistoryItem>()
-                    {
-                        Some(item) => item.messages().iter().map(|m| m.id()).collect(),
-                        None => match obj.primary_message() {
-                            Some(message) => vec![message.id()],
-                            None => return,
-                        },
-                    };
-                    let Some(primary) = obj.primary_message() else {
-                        return;
-                    };
-                    let chat = primary.chat_();
-                    let chat_id = chat.id();
-                    let client_id = chat.session_().client_().id();
-                    utils::spawn(async move {
-                        if let Err(e) =
-                            tdlib::functions::delete_messages(chat_id, ids, revoke, client_id).await
-                        {
-                            log::warn!("Error deleting a message (revoke = {revoke}): {e:?}");
-                        }
-                    });
-                }
-            ),
-        );
+        super::message_delete_dialog::confirm(self, messages, || {});
     }
 
     pub(crate) fn message(&self) -> glib::Object {
@@ -1680,19 +1578,20 @@ impl Row {
     /// Pops a menu with the selection actions at the click point — a right-click while in
     /// multi-select mode offers what the selection bar does, right at hand.
     pub(crate) fn show_selection_menu(&self, x: f64, y: f64) {
+        // The rows the selection bar shows: an action the selection does
+        // not allow is disabled, and `hidden-when` drops its row.
         let menu = gio::Menu::new();
-        menu.append(
-            Some(&gettext("Forward")),
-            Some("chat-history.selection-forward"),
-        );
-        menu.append(
-            Some(&gettext("Copy Text")),
-            Some("chat-history.selection-copy"),
-        );
-        menu.append(
-            Some(&gettext("Delete")),
-            Some("chat-history.selection-delete"),
-        );
+        for (label, action) in [
+            (gettext("Reply"), "chat-history.selection-reply"),
+            (gettext("Edit"), "chat-history.selection-edit"),
+            (gettext("Copy"), "chat-history.selection-copy"),
+            (gettext("Forward"), "chat-history.selection-forward"),
+            (gettext("Delete"), "chat-history.selection-delete"),
+        ] {
+            let item = gio::MenuItem::new(Some(&label), Some(action));
+            item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+            menu.append_item(&item);
+        }
         menu.append(
             Some(&gettext("Clear Selection")),
             Some("chat-history.selection-clear"),
@@ -1987,7 +1886,8 @@ impl Row {
             let is_editable = matches!(content.0, MessageText(_))
                 || super::captioned_media_caption(&content.0).is_some();
 
-            is_editable && message.can_be_edited() && can_send_messages_in_chat(&message.chat_())
+            // TDLib's answer already covers the chat rights.
+            is_editable && message.can_be_edited()
         } else {
             false
         }
@@ -2020,22 +1920,17 @@ impl Row {
                 .is_some_and(|message| failed_sending_state(&message).is_some()),
         );
 
-        if let Some(message) = self.primary_message() {
-            self.action_set_enabled("message-row.delete", message.can_be_deleted_only_for_self());
-            self.action_set_enabled(
-                "message-row.revoke-delete",
-                message.can_be_deleted_for_all_users(),
-            );
-            // Pin and Unpin are mutually exclusive, following the message's
-            // live state — and only offered where the rights allow it.
-            let can_pin = can_pin_in_chat(&message.chat_());
-            self.action_set_enabled("message-row.pin", can_pin && !message.is_pinned());
-            self.action_set_enabled("message-row.unpin", can_pin && message.is_pinned());
-        } else {
-            self.action_set_enabled("message-row.delete", false);
-            self.action_set_enabled("message-row.revoke-delete", false);
-            self.action_set_enabled("message-row.pin", false);
-            self.action_set_enabled("message-row.unpin", false);
+        // Which of these the menu offers is decided from TDLib's answer for
+        // the message (`message_menu_items::entries`); the actions only
+        // need a message to act on.
+        let has_message = self.primary_message().is_some();
+        for action in [
+            "message-row.delete",
+            "message-row.pin",
+            "message-row.unpin",
+            "message-row.forward",
+        ] {
+            self.action_set_enabled(action, has_message);
         }
     }
 
@@ -2436,24 +2331,6 @@ fn sticker_message_set_id(message: &model::Message) -> i64 {
         data.sticker.set_id
     } else {
         0
-    }
-}
-
-/// Whether the current user may pin messages here (tdesktop): Saved Messages
-/// and legacy basic groups allow every member; supergroups and channels need
-/// the creator or the pin right.
-fn can_pin_in_chat(chat: &model::Chat) -> bool {
-    if chat.is_own_chat() {
-        return true;
-    }
-    match chat.chat_type() {
-        model::ChatType::BasicGroup(_) => true,
-        model::ChatType::Supergroup(supergroup) => match supergroup.status().0 {
-            tdlib::enums::ChatMemberStatus::Creator(_) => true,
-            tdlib::enums::ChatMemberStatus::Administrator(admin) => admin.rights.can_pin_messages,
-            _ => false,
-        },
-        _ => false,
     }
 }
 

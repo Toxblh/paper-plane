@@ -247,6 +247,14 @@ mod imp {
         #[template_child]
         pub(super) selection_count_label: TemplateChild<gtk::Label>,
         #[template_child]
+        pub(super) selection_reply_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) selection_edit_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) selection_copy_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) selection_delete_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub(super) header_chat_title: TemplateChild<ui::ChatTitle>,
         #[template_child]
         pub(super) back_button: TemplateChild<gtk::Button>,
@@ -495,6 +503,12 @@ mod imp {
             });
             klass.install_action("chat-history.selection-copy", None, |widget, _, _| {
                 widget.copy_selection();
+            });
+            klass.install_action("chat-history.selection-reply", None, |widget, _, _| {
+                widget.reply_to_selection();
+            });
+            klass.install_action("chat-history.selection-edit", None, |widget, _, _| {
+                widget.edit_selection();
             });
             klass.install_action_async(
                 "chat-history.selection-delete",
@@ -2918,14 +2932,87 @@ impl ChatHistory {
         ids
     }
 
+    /// The selected messages with every member of a selected album, oldest
+    /// first; only those in the loaded window.
+    fn selected_members(&self) -> Vec<model::Message> {
+        let Some(model) = self.list_model() else {
+            return Vec::new();
+        };
+        let selected = self.imp().selected_message_ids.borrow();
+        let mut messages: Vec<_> = (0..model.n_items())
+            .filter_map(|pos| model.item(pos).and_downcast::<model::ChatHistoryItem>())
+            .filter(|item| {
+                item.message()
+                    .is_some_and(|primary| selected.contains(&primary.id()))
+            })
+            .flat_map(|item| item.messages().to_vec())
+            .collect();
+        messages.sort_by_key(|message| message.id());
+        messages
+    }
+
+    /// What the selection bar may do with the selected messages, from what
+    /// TDLib allows for each of them.
+    fn selection_actions(&self) -> super::message_menu_items::SelectionActions {
+        use super::message_menu_items::Selected;
+
+        let messages = self.selected_members();
+        let in_thread = self.is_thread_mode();
+        let selected: Vec<Selected> = messages
+            .iter()
+            .map(|message| {
+                let properties = message.properties();
+                let content = message.content().0;
+                Selected {
+                    has_text: super::message_menu_actions::has_translatable_text(&content),
+                    can_be_saved: message.can_be_saved(),
+                    can_be_forwarded: properties
+                        .as_ref()
+                        .is_some_and(|properties| properties.can_be_forwarded),
+                    can_be_deleted: message.can_be_deleted_only_for_self()
+                        || message.can_be_deleted_for_all_users(),
+                    can_be_edited: message.can_be_edited()
+                        && (matches!(content, tdlib::enums::MessageContent::MessageText(_))
+                            || super::captioned_media_caption(&content).is_some()),
+                    can_be_replied: in_thread
+                        || properties.is_some_and(|properties| properties.can_be_replied),
+                }
+            })
+            .collect();
+        // One message, or the members of one album.
+        let single_item = match messages.as_slice() {
+            [] => false,
+            [_] => true,
+            [first, rest @ ..] => {
+                first.media_album_id() != 0
+                    && rest
+                        .iter()
+                        .all(|message| message.media_album_id() == first.media_album_id())
+            }
+        };
+        // A selected message that is no longer at hand cannot be vouched for.
+        if messages.len() != self.selected_ids().len() {
+            return super::message_menu_items::SelectionActions::default();
+        }
+        super::message_menu_items::selection_actions(&selected, single_item)
+    }
+
     fn update_selection_ui(&self) {
-        let count = self.imp().selected_message_ids.borrow().len();
-        self.imp()
-            .selection_count_label
-            .set_label(&gettext("{n} selected").replace("{n}", &count.to_string()));
-        self.action_set_enabled("chat-history.selection-forward", count > 0);
-        self.action_set_enabled("chat-history.selection-copy", count > 0);
-        self.action_set_enabled("chat-history.selection-delete", count > 0);
+        let imp = self.imp();
+        let count = imp.selected_message_ids.borrow().len();
+        imp.selection_count_label.set_label(&count.to_string());
+        let actions = self.selection_actions();
+        // As on Android: what cannot be done with this selection is not
+        // offered, except Forward, which stays in place and is disabled.
+        imp.selection_reply_button.set_visible(actions.reply);
+        imp.selection_edit_button.set_visible(actions.edit);
+        imp.selection_copy_button.set_visible(actions.copy);
+        imp.selection_delete_button.set_visible(actions.delete);
+        self.action_set_enabled("chat-history.selection-reply", actions.reply);
+        self.action_set_enabled("chat-history.selection-edit", actions.edit);
+        self.action_set_enabled("chat-history.selection-forward", actions.forward);
+        self.action_set_enabled("chat-history.selection-copy", actions.copy);
+        self.action_set_enabled("chat-history.selection-delete", actions.delete);
     }
 
     /// Returns the first realised `ChatHistoryRow` under the list view for which `pred`
@@ -3224,38 +3311,48 @@ impl ChatHistory {
         self.clear_selection();
     }
 
-    async fn delete_selection(&self) {
-        let ids = self.selected_ids();
-        if ids.is_empty() {
-            return;
-        }
-        let Some(chat) = self.chat() else {
+    /// The selection bar's Reply: a reply to the one selected message (the
+    /// first member of a selected album).
+    fn reply_to_selection(&self) {
+        let Some(message) = self.selected_members().into_iter().next() else {
             return;
         };
-        let generation = self.imp().generation.get();
-        let chat_id = chat.id();
-        let dialog = ui::destructive_confirmation_dialog(
-            &gettext("Delete Messages"),
-            &gettext("Delete the selected messages?"),
-            ("no", &gettext("_Cancel")),
-            ("yes", &gettext("_Delete")),
-        );
-        let response = dialog.choose_future(Some(self)).await;
-        if !self.is_current_chat(generation, chat_id) {
+        self.clear_selection();
+        self.imp().chat_action_bar.reply_to_message_id(message.id());
+    }
+
+    /// The selection bar's Edit: the selected message, or the member of the
+    /// selected album that carries the caption.
+    fn edit_selection(&self) {
+        let messages = self.selected_members();
+        let Some(message) = messages
+            .iter()
+            .find(|message| {
+                super::message_menu_actions::has_translatable_text(&message.content().0)
+            })
+            .or(messages.first())
+        else {
+            return;
+        };
+        let message_id = message.id();
+        self.clear_selection();
+        self.imp().chat_action_bar.edit_message_id(message_id);
+    }
+
+    async fn delete_selection(&self) {
+        let messages = self.selected_members();
+        if messages.is_empty() {
             return;
         }
-        if response == "yes" {
-            let client_id = chat.session_().client_().id();
-            if let Err(e) =
-                tdlib::functions::delete_messages(chat.id(), ids, false, client_id).await
-            {
-                log::warn!("Failed to delete selected messages: {e:?}");
-            }
-            if !self.is_current_chat(generation, chat_id) {
-                return;
-            }
-            self.clear_selection();
-        }
+        super::message_delete_dialog::confirm(
+            self,
+            messages,
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move || obj.clear_selection()
+            ),
+        );
     }
 
     /// Returns the list position of the "Unread messages" divider, if present.

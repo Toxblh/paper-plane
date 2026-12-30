@@ -263,6 +263,15 @@ More of the world, added for the visual tour (`src/demo/extras.rs`):
 | Emma Emoji 🌸 | `16` | 300 messages of standard emoji in text (skin tones, joiner sequences, flags, keycaps, one sequence without a Telegram picture), in reply headers, the pinned bar, the chat title and as reactions (`src/demo/emoji.rs`; for the cost and look of Telegram's emoji pictures) |
 | Emma Larsen (secret) | `-1999999992999` | ready secret chat, auto-delete 1 day, a self-destructing photo and an expired one |
 | Trail Builders | `-1000000000103` | forum supergroup: General, a pinned topic with unread, one more, a closed one |
+| Climbing Club | `-1000000000104` | supergroup as a plain member (no pin right, others' messages cannot be deleted) |
+| Trail Diary | `-1000000000105` | channel as its owner |
+| Hut Wardens | `-1000000000106` | channel as an admin who posts, edits and deletes |
+| Chen Wei | `4` | ends with a message that failed to send and one still being sent |
+
+`getMessageProperties` is answered from the account's standing in the chat
+(`src/demo/roles.rs`), so the menus differ by role as they do on a real
+account: Weekend Hikers is a group as an admin, Demo News a channel as a
+subscriber, Book Club a basic group as a member.
 
 Also answered: the payment form of the invoice, `createCall` (a call that
 keeps ringing), poll voters, close friends, the default auto-delete time, the

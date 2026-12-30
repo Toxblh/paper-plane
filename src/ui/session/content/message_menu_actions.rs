@@ -10,6 +10,7 @@ use gtk::glib;
 
 use crate::model;
 use crate::strings;
+use crate::ui;
 use crate::utils;
 
 /// Languages accepted by `translateText.to_language_code` (TDLib 1.8.66),
@@ -445,4 +446,87 @@ mod tests {
         assert!(read_date_label(&tdlib::enums::MessageReadDate::TooOld).is_none());
         assert!(read_date_label(&tdlib::enums::MessageReadDate::UserPrivacyRestricted).is_none());
     }
+}
+
+/// "Cancel Sending": drops a message that is still in the outbox.
+pub(crate) fn cancel_sending(_anchor: &gtk::Widget, message: &model::Message) {
+    let chat = message.chat_();
+    let (chat_id, message_id) = (chat.id(), message.id());
+    let client_id = chat.session_().client_().id();
+    utils::spawn(async move {
+        if let Err(e) =
+            tdlib::functions::delete_messages(chat_id, vec![message_id], true, client_id).await
+        {
+            log::warn!("Failed to cancel sending a message: {e:?}");
+        }
+    });
+}
+
+/// "Reply" where the user cannot write (a channel post for a subscriber):
+/// asks for the chat to answer in.
+pub(crate) fn reply_in_another_chat(anchor: &gtk::Widget, message: &model::Message) {
+    let Some(session) = utils::ancestor::<_, ui::Session>(anchor) else {
+        return;
+    };
+    let parent = anchor.root().and_downcast::<gtk::Window>();
+    ui::ForwardWindow::new_for_reply(
+        parent.as_ref(),
+        &session,
+        message.chat_().id(),
+        message.id(),
+    )
+    .present();
+}
+
+/// "View N Replies" / "View Thread": opens the thread the message starts or
+/// belongs to.
+pub(crate) fn view_thread(anchor: &gtk::Widget, message: &model::Message) {
+    let Some(history) = utils::ancestor::<_, ui::ChatHistory>(anchor) else {
+        return;
+    };
+    // The message that has the replies is the head of its thread.
+    if message.interaction_info().reply_count() > 0 {
+        history.open_thread(message);
+        return;
+    }
+    let chat = message.chat_();
+    let (chat_id, message_id) = (chat.id(), message.id());
+    let client_id = chat.session_().client_().id();
+    utils::spawn(async move {
+        match tdlib::functions::get_message_thread(chat_id, message_id, client_id).await {
+            Ok(tdlib::enums::MessageThreadInfo::MessageThreadInfo(info)) => {
+                // The thread's head is the oldest of the returned messages.
+                match info.messages.last() {
+                    Some(head) if info.chat_id == chat_id => {
+                        history.jump_to_thread(head.id, Some(message_id));
+                    }
+                    _ => log::warn!("The thread of message {message_id} has no head here"),
+                }
+            }
+            Err(e) => {
+                log::warn!("Failed to get a message thread: {e:?}");
+                utils::show_toast(&history, e.message);
+            }
+        }
+    });
+}
+
+/// "View in Topic": opens the forum topic of a message seen in the forum's
+/// one-chat view, at that message.
+pub(crate) fn view_in_topic(anchor: &gtk::Widget, message: &model::Message) {
+    let Some(history) = utils::ancestor::<_, ui::ChatHistory>(anchor) else {
+        return;
+    };
+    if let Some(forum_topic_id) = message.topic_forum_id() {
+        history.open_topic(&message.chat_(), forum_topic_id, Some(message.id()));
+    }
+}
+
+/// How many reactions `message` has in all (the "N Reactions" row).
+pub(crate) fn reactions_total(message: &model::Message) -> u32 {
+    let reactions = message.interaction_info().reactions();
+    (0..reactions.n_items())
+        .filter_map(|position| reactions.item(position).and_downcast::<model::MessageReaction>())
+        .map(|reaction| reaction.total_count().max(0) as u32)
+        .sum()
 }
