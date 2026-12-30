@@ -22,14 +22,16 @@ template $PaplMessageDice : $PaplMessageBase {
       // As large as the dice sticker it stands in for. Colour emoji fonts
       // can draw wider than the width Pango reports for them, which used to
       // push the glyph over the edge of the message lane.
-      Label emoji_label {
-        styles ["dice-emoji"]
+      $PaplEmojiText {
+        child: Label emoji_label {
+          styles ["dice-emoji"]
 
-        visible: false;
-        width-request: 128;
-        height-request: 128;
-        xalign: 0.5;
-        yalign: 0.5;
+          visible: false;
+          width-request: 128;
+          height-request: 128;
+          xalign: 0.5;
+          yalign: 0.5;
+        };
       }
 
       Label info_label {

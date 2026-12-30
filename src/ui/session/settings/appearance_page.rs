@@ -74,6 +74,7 @@ settings_page! {
         ctrl_enter_row: adw::SwitchRow,
         animated_emoji_row: adw::SwitchRow,
         loop_stickers_row: adw::SwitchRow,
+        telegram_emoji_row: adw::SwitchRow,
         default_reaction_row: adw::EntryRow,
         power_saving_row: adw::ComboRow,
         battery_threshold_row: adw::SpinRow,
@@ -166,6 +167,9 @@ impl AppearancePage {
             .build();
         settings
             .bind("loop-animated-stickers", &*imp.loop_stickers_row, "active")
+            .build();
+        settings
+            .bind("telegram-emoji", &*imp.telegram_emoji_row, "active")
             .build();
         settings
             .bind("vertical-folders", &*imp.vertical_folders_row, "active")

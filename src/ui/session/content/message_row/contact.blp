@@ -25,11 +25,13 @@ template $PaplMessageContact : $PaplMessageBase {
           valign: center;
           spacing: 2;
 
-          Label name_label {
-            styles ["heading"]
+          $PaplEmojiText {
+            child: Label name_label {
+              styles ["heading"]
 
-            xalign: 0;
-            ellipsize: end;
+              xalign: 0;
+              ellipsize: end;
+            };
           }
 
           Label phone_label {

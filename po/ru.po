@@ -2424,6 +2424,14 @@ msgstr "{minutes} мин"
 msgid "{seconds} s"
 msgstr "{seconds} с"
 
+#: src/ui/session/settings/appearance_page.blp
+msgid "Telegram Emoji"
+msgstr "Эмодзи Telegram"
+
+#: src/ui/session/settings/appearance_page.blp
+msgid "Draw emoji as the official apps do instead of with the system font"
+msgstr "Рисовать эмодзи как в официальных приложениях, а не системным шрифтом"
+
 #~ msgid ""
 #~ "Added registered categories to te desktop file to fix a build error on "
 #~ "Flathub."

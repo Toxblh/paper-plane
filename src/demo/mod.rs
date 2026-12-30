@@ -21,6 +21,7 @@
 //! (see [`schema::validate`]), because the generated bindings abort on a
 //! response they cannot deserialise.
 
+mod emoji;
 mod extras;
 mod fixtures;
 mod late;
@@ -345,6 +346,7 @@ impl World {
         world.populate_walls();
         world.populate_touch_lab();
         world.populate_late_lab();
+        world.populate_emoji_lab();
         world.finish_fixtures();
         world
     }

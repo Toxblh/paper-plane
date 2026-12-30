@@ -12,12 +12,14 @@ template $PaplMessageChecklist : $PaplMessageBase {
       orientation: vertical;
       spacing: 6;
 
-      Label title_label {
-        styles ["heading"]
+      $PaplEmojiText {
+        child: Label title_label {
+          styles ["heading"]
 
-        xalign: 0;
-        wrap: true;
-        wrap-mode: word_char;
+          xalign: 0;
+          wrap: true;
+          wrap-mode: word_char;
+        };
       }
 
       Label kind_label {

@@ -10,22 +10,26 @@ template $PaplMessageReply : Widget {
   Box labels_box {
     orientation: vertical;
 
-    Label sender_label {
-      ellipsize: end;
-      xalign: 0;
+    $PaplEmojiText {
+      child: Label sender_label {
+        ellipsize: end;
+        xalign: 0;
 
-      styles ["caption-heading"]
+        styles ["caption-heading"]
+      };
     }
 
-    Label message_label {
-      ellipsize: end;
-      xalign: 0;
-      single-line-mode: true;
+    $PaplEmojiText {
+      child: Label message_label {
+        ellipsize: end;
+        xalign: 0;
+        single-line-mode: true;
 
-      styles [
-          "message",
-          "small-body",
-      ]
+        styles [
+            "message",
+            "small-body",
+        ]
+      };
     }
   }
 }

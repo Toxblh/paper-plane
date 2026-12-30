@@ -29,12 +29,14 @@ template $PaplMessageVenue : $PaplMessageBase {
       orientation: vertical;
       spacing: 3;
 
-      Label title_label {
-        xalign: 0.0;
+      $PaplEmojiText {
+        child: Label title_label {
+          xalign: 0.0;
 
-        styles [
-          "heading",
-        ]
+          styles [
+            "heading",
+          ]
+        };
       }
     };
   }

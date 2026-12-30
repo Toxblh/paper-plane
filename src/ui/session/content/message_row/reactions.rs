@@ -476,7 +476,7 @@ pub(crate) enum ReactionPresentation {
     /// A just-added message chip: plays the emoji animation once, then settles to
     /// the still icon.
     AnimatedOnce,
-    /// A crisp font glyph — for a small control (the hover quick-react button) that
+    /// The emoji itself (Telegram's picture, or the font glyph) — for a small control (the hover quick-react button) that
     /// starts hidden, where a lazily-loaded sticker would render blank then soft. Only
     /// takes effect for standard Unicode-emoji reactions; a custom-emoji default still
     /// lazy-loads a sticker on the hover button (there is no font glyph for it).
@@ -496,12 +496,12 @@ pub(crate) fn reaction_icon_widget(
     let custom_emoji_id = match reaction_type {
         tdlib::enums::ReactionType::Emoji(data) => {
             return match presentation {
-                ReactionPresentation::Glyph => gtk::Label::new(Some(&data.emoji)).upcast(),
+                ReactionPresentation::Glyph => utils::telegram_emoji::widget(&data.emoji, size),
                 _ => emoji_reaction_widget(data.emoji, session, size, presentation),
             };
         }
         tdlib::enums::ReactionType::Paid => {
-            return gtk::Label::new(Some("⭐")).upcast();
+            return utils::telegram_emoji::widget("⭐", size);
         }
         tdlib::enums::ReactionType::CustomEmoji(data) => data.custom_emoji_id,
     };
@@ -540,7 +540,7 @@ fn emoji_reaction_widget(
     presentation: ReactionPresentation,
 ) -> gtk::Widget {
     let bin = adw::Bin::builder()
-        .child(&gtk::Label::new(Some(&emoji)))
+        .child(&utils::telegram_emoji::widget(&emoji, size))
         .build();
 
     utils::spawn(clone!(

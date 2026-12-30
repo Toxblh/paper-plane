@@ -13,12 +13,14 @@ template $PaplMessageGame : $PaplMessageBase {
       orientation: vertical;
       spacing: 6;
 
-      Label title_label {
-        styles ["heading"]
+      $PaplEmojiText {
+        child: Label title_label {
+          styles ["heading"]
 
-        xalign: 0;
-        wrap: true;
-        wrap-mode: word_char;
+          xalign: 0;
+          wrap: true;
+          wrap-mode: word_char;
+        };
       }
 
       // The sizer fixes the size; the picture is an overlay child, so a

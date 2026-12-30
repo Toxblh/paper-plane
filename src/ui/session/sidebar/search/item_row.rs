@@ -71,7 +71,10 @@ mod imp {
 
         fn dispose(&self) {
             self.avatar.unparent();
-            self.label.unparent();
+            // The row's child is the label's emoji wrapper.
+            if let Some(wrapper) = self.label.parent() {
+                wrapper.unparent();
+            }
         }
     }
 

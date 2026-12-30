@@ -24,6 +24,8 @@
     <file preprocess="xml-stripblanks">icons/scalable/status/message-unread-right-symbolic.svg</file>
 
     <file compressed="true">images/pattern.svg</file>
+    <!-- Not compressed: it is read in place, one small picture at a time. -->
+    <file>emoji/telegram-emoji.pack</file>
 
     <file compressed="true" preprocess="xml-stripblanks">ui/shortcuts.ui</file>
 

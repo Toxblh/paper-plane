@@ -260,6 +260,7 @@ More of the world, added for the visual tour (`src/demo/extras.rs`):
 | Grace Okafor | `9` | six GIFs, two TGS stickers, a video |
 | Hugo Archive | `12` | 2000 text messages |
 | Lena Latecomer | `15` | 700 messages, some of which change height shortly after they were loaded: late link previews, photos and albums that change, reactions, edits (`src/demo/late.rs`; for the history list's position keeping) |
+| Emma Emoji 🌸 | `16` | 300 messages of standard emoji in text (skin tones, joiner sequences, flags, keycaps, one sequence without a Telegram picture), in reply headers, the pinned bar, the chat title and as reactions (`src/demo/emoji.rs`; for the cost and look of Telegram's emoji pictures) |
 | Emma Larsen (secret) | `-1999999992999` | ready secret chat, auto-delete 1 day, a self-destructing photo and an expired one |
 | Trail Builders | `-1000000000103` | forum supergroup: General, a pinned topic with unread, one more, a closed one |
 

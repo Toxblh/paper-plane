@@ -49,6 +49,11 @@
       <summary>Recently used emoji</summary>
       <description>Emoji recently inserted through the content picker</description>
     </key>
+    <key name="telegram-emoji" type="b">
+      <default>true</default>
+      <summary>Telegram emoji</summary>
+      <description>Whether emoji are drawn with Telegram's own pictures instead of the system emoji font</description>
+    </key>
     <key name="debug-options-enabled" type="b">
       <default>false</default>
       <summary>Enable debug options</summary>

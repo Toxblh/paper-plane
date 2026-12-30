@@ -33,18 +33,22 @@ template $PaplChatActionBar  {
         hexpand: true;
         valign: center;
 
-        Inscription top_bar_title_label {
-          styles [
-            "heading",
-            "small-body",
-            "accent"
-          ]
+        $PaplEmojiText {
+          child: Inscription top_bar_title_label {
+            styles [
+              "heading",
+              "small-body",
+              "accent"
+            ]
 
-          text-overflow: ellipsize_end;
+            text-overflow: ellipsize_end;
+          };
         }
 
-        Inscription top_bar_message_label {
-          text-overflow: ellipsize_end;
+        $PaplEmojiText {
+          child: Inscription top_bar_message_label {
+            text-overflow: ellipsize_end;
+          };
         }
       }
 
@@ -82,18 +86,22 @@ template $PaplChatActionBar  {
         hexpand: true;
         valign: center;
 
-        Inscription link_preview_title_label {
-          styles [
-            "heading",
-            "small-body",
-            "accent"
-          ]
+        $PaplEmojiText {
+          child: Inscription link_preview_title_label {
+            styles [
+              "heading",
+              "small-body",
+              "accent"
+            ]
 
-          text-overflow: ellipsize_end;
+            text-overflow: ellipsize_end;
+          };
         }
 
-        Inscription link_preview_description_label {
-          text-overflow: ellipsize_end;
+        $PaplEmojiText {
+          child: Inscription link_preview_description_label {
+            text-overflow: ellipsize_end;
+          };
         }
       }
 

@@ -12,13 +12,15 @@ template $PaplMessagePoll: $PaplMessageBase {
         "poll",
       ]
 
-      Label question_label {
-        xalign: 0;
-        wrap: true;
+      $PaplEmojiText {
+        child: Label question_label {
+          xalign: 0;
+          wrap: true;
 
-        styles [
-          "heading",
-        ]
+          styles [
+            "heading",
+          ]
+        };
       }
 
       Box options_box {

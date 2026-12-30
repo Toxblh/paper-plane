@@ -126,6 +126,7 @@ pub(crate) use self::window::Window;
 
 pub(crate) fn init() {
     AnimatedBin::static_type();
+    crate::utils::telegram_emoji::EmojiText::static_type();
     AudioPlayerBar::static_type();
     Avatar::static_type();
     AvatarMapMarker::static_type();

@@ -49,10 +49,12 @@ template $PaplSidebarTopicRow: Widget {
       spacing: 6;
       hexpand: true;
 
-      Label name_label {
-        hexpand: true;
-        ellipsize: end;
-        xalign: 0;
+      $PaplEmojiText {
+        child: Label name_label {
+          hexpand: true;
+          ellipsize: end;
+          xalign: 0;
+        };
       }
 
       Box {
@@ -93,13 +95,15 @@ template $PaplSidebarTopicRow: Widget {
 
       // Plain label, not an Inscription: tdesktop left-aligns the preview and
       // keeps it on one line; Adw.Inscription centers it.
-      Label preview_label {
-        hexpand: true;
-        ellipsize: end;
-        xalign: 0;
-        valign: center;
+      $PaplEmojiText {
+        child: Label preview_label {
+          hexpand: true;
+          ellipsize: end;
+          xalign: 0;
+          valign: center;
 
-        styles ["small-body"]
+          styles ["small-body"]
+        };
       }
 
       Label unread_label {

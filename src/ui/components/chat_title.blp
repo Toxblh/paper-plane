@@ -16,10 +16,12 @@ template $PaplChatTitle : Box {
     valign: center;
   }
 
-  Label title_label {
-    ellipsize: end;
-    xalign: 0;
-    valign: center;
+  $PaplEmojiText {
+    child: Label title_label {
+      ellipsize: end;
+      xalign: 0;
+      valign: center;
+    };
   }
 
   Image verified_icon {

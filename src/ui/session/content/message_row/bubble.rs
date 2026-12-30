@@ -579,13 +579,14 @@ impl MessageBubble {
             cell.borrow().as_ref().map(|widget| widget.clone().upcast())
         }
         match slot {
-            HeaderSlot::Sender => up(&imp.sender_label),
+            // The labels sit in the box inside their emoji wrappers.
+            HeaderSlot::Sender => up(&imp.sender_label).and_then(|label| label.parent()),
             HeaderSlot::TopicChip => imp
                 .topic_chip
                 .borrow()
                 .as_ref()
                 .map(|chip| chip.chip.clone().upcast()),
-            HeaderSlot::Forward => up(&imp.forward_label),
+            HeaderSlot::Forward => up(&imp.forward_label).and_then(|label| label.parent()),
             HeaderSlot::Reply => up(&imp.reply),
             HeaderSlot::Prefix => up(&imp.prefix_bin),
         }
@@ -613,7 +614,10 @@ impl MessageBubble {
             .xalign(0.0)
             .css_classes(["caption-heading"])
             .build();
-        self.place_in_header(&label, HeaderSlot::Sender);
+        self.place_in_header(
+            &utils::telegram_emoji::EmojiText::new(&label),
+            HeaderSlot::Sender,
+        );
         imp.sender_label.replace(Some(label.clone()));
         label
     }
@@ -631,7 +635,10 @@ impl MessageBubble {
             .css_classes(["caption-heading", "forward-header"])
             .build();
         label.set_cursor_from_name(Some("pointer"));
-        self.place_in_header(&label, HeaderSlot::Forward);
+        self.place_in_header(
+            &utils::telegram_emoji::EmojiText::new(&label),
+            HeaderSlot::Forward,
+        );
         imp.forward_label.replace(Some(label.clone()));
         label
     }
@@ -1512,7 +1519,12 @@ impl MessageBubble {
         formatted: &tdlib::types::FormattedText,
         message: &model::Message,
     ) {
-        self.render_blocks(utils::parse_rich_text(formatted), message);
+        let blocks = utils::parse_rich_text(formatted);
+        // A text message that is one paragraph of emoji shows them large.
+        if blocks.len() == 1 {
+            self.imp().message_label.allow_big_emoji();
+        }
+        self.render_blocks(blocks, message);
     }
 
     /// Renders a rich message (`MessageRichMessage`): the block list comes from

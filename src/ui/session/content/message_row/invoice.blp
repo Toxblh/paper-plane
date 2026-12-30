@@ -13,22 +13,26 @@ template $PaplMessageInvoice : $PaplMessageBase {
       orientation: vertical;
       spacing: 6;
 
-      Label title_label {
-        styles ["heading"]
+      $PaplEmojiText {
+        child: Label title_label {
+          styles ["heading"]
 
-        xalign: 0;
-        wrap: true;
-        wrap-mode: word_char;
+          xalign: 0;
+          wrap: true;
+          wrap-mode: word_char;
+        };
       }
 
       // The description sits in the card, above the price and the single
       // pay button (the row's own, or the keyboard's Buy button below).
-      Label description_label {
-        xalign: 0;
-        wrap: true;
-        wrap-mode: word_char;
-        use-markup: true;
-        visible: false;
+      $PaplEmojiText {
+        child: Label description_label {
+          xalign: 0;
+          wrap: true;
+          wrap-mode: word_char;
+          use-markup: true;
+          visible: false;
+        };
       }
 
       // The sizer fixes the size; the picture is an overlay child, so a

@@ -74,6 +74,15 @@ mod imp {
         /// out again only after either changes.
         pub(super) spoiler_rects: RefCell<Option<Vec<graphene::Rect>>>,
         pub(super) emoji_textures: RefCell<HashMap<i64, gdk::Texture>>,
+        /// The standard emoji of the laid-out text that are drawn with
+        /// Telegram's pictures: byte ranges of the label's text.
+        pub(super) standard_emoji: RefCell<Vec<(usize, usize, utils::telegram_emoji::Cell16)>>,
+        /// Whether the next text may be drawn large when it is only emoji
+        /// (see [`super::MessageLabel::allow_big_emoji`]), whether the
+        /// current one may, and the scale it got.
+        pub(super) big_emoji_next: Cell<bool>,
+        pub(super) big_emoji: Cell<bool>,
+        pub(super) emoji_scale: Cell<f64>,
         pub(super) emoji_generation: Cell<u64>,
         /// The click gesture of spoilers and inline code, attached only while
         /// the text has either (see `update_click_gesture`).
@@ -227,6 +236,7 @@ mod imp {
             if let Some(node) = own.to_node().and_then(utils::render_node::without_empty_cairo_nodes) {
                 snapshot.append_node(node);
             }
+            self.obj().snapshot_standard_emoji(snapshot);
             self.obj().snapshot_rich(snapshot);
         }
 
@@ -568,7 +578,86 @@ impl MessageLabel {
             }
         }
 
+        // The same for standard emoji, drawn in `snapshot_standard_emoji`.
+        utils::telegram_emoji::reserve(
+            &attrs,
+            &imp.label.pango_context(),
+            imp.label.text().as_str(),
+            &imp.standard_emoji.borrow(),
+            imp.emoji_scale.get(),
+        );
+
         imp.label.set_attributes(Some(&attrs));
+    }
+
+    /// Finds the standard emoji of the text the label has just been given.
+    fn update_standard_emoji(&self) {
+        let imp = self.imp();
+        let mut emoji = if utils::telegram_emoji::enabled() {
+            utils::telegram_emoji::find_in_text(imp.label.text().as_str())
+        } else {
+            Vec::new()
+        };
+        // A custom emoji stands on a standard one, and has its own picture.
+        if !emoji.is_empty()
+            && let Some(rich) = imp.rich.borrow().as_ref()
+        {
+            emoji.retain(|&(start, end, _)| {
+                !rich
+                    .custom_emoji
+                    .iter()
+                    .any(|&(custom_start, custom_end, _)| start < custom_end && custom_start < end)
+            });
+        }
+        // A message of one to three emoji and nothing else shows them large.
+        let text = imp.label.text();
+        let only_emoji = imp.big_emoji.get()
+            && imp
+                .rich
+                .borrow()
+                .as_ref()
+                .is_none_or(|rich| rich.custom_emoji.is_empty())
+            && emoji
+                .iter()
+                .map(|&(start, end, _)| end - start)
+                .sum::<usize>()
+                == text.trim_end().len();
+        imp.emoji_scale.set(
+            only_emoji
+                .then(|| utils::telegram_emoji::lone_emoji_scale(emoji.len()))
+                .flatten()
+                .unwrap_or(1.0),
+        );
+        imp.standard_emoji.replace(emoji);
+    }
+
+    /// Lets the text set next (and only that one) show its emoji large when
+    /// it consists of nothing else: for the text of a text message, not for a
+    /// caption or a paragraph among others.
+    pub(crate) fn allow_big_emoji(&self) {
+        self.imp().big_emoji_next.set(true);
+    }
+
+    /// Draws Telegram's pictures into the squares reserved for standard emoji.
+    fn snapshot_standard_emoji(&self, snapshot: &gtk::Snapshot) {
+        let imp = self.imp();
+        let emoji = imp.standard_emoji.borrow();
+        if emoji.is_empty() {
+            return;
+        }
+        let label = &imp.label;
+        let (off_x, off_y) = label.layout_offsets();
+        let origin = label
+            .compute_bounds(self)
+            .map(|b| (b.x(), b.y()))
+            .unwrap_or_default();
+        utils::telegram_emoji::snapshot_layout(
+            snapshot,
+            &label.layout(),
+            (origin.0 + off_x as f32, origin.1 + off_y as f32),
+            &emoji,
+            self,
+        );
     }
 
     fn is_opposite_text_direction(&self) -> bool {
@@ -605,11 +694,13 @@ impl MessageLabel {
                 imp.label.set_label(&text);
             }
 
+            self.update_standard_emoji();
             let (_, indicators_size) = indicators.preferred_size();
             self.update_label_attributes(&indicators_size);
         } else {
             imp.gutter_index.set(None);
             imp.label.set_label(&text);
+            self.update_standard_emoji();
             self.update_label_attributes(&gtk::Requisition::default());
         }
 
@@ -639,6 +730,7 @@ impl MessageLabel {
     /// state a recycled label carries.
     pub(crate) fn set_label(&self, label: String) {
         let imp = self.imp();
+        imp.big_emoji.set(imp.big_emoji_next.take());
         imp.rich.replace(None);
         imp.reveal_anim.set(None);
         imp.emoji_generation.set(imp.emoji_generation.get() + 1);
@@ -667,6 +759,7 @@ impl MessageLabel {
     ) {
         let imp = self.imp();
 
+        imp.big_emoji.set(imp.big_emoji_next.take());
         imp.session.replace(session);
         imp.spoiler_key.set(spoiler_key);
         imp.spoilers_revealed.set(

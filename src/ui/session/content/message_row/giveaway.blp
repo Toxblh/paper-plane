@@ -13,10 +13,12 @@ template $PaplMessageGiveaway : $PaplMessageBase {
       spacing: 4;
       margin-bottom: 18;
 
-      Label emoji_label {
-        styles ["giveaway-emoji"]
+      $PaplEmojiText {
+        child: Label emoji_label {
+          styles ["giveaway-emoji"]
 
-        label: "🎁";
+          label: "🎁";
+        };
       }
 
       Label title_label {

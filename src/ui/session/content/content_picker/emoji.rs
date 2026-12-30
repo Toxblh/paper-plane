@@ -56,6 +56,9 @@ pub(super) const EMOJI_SECTIONS: &[(&str, &str, &str)] = &[
 pub(super) const CUSTOM_EMOJI_COLUMNS: i32 = 8;
 pub(super) const CUSTOM_EMOJI_CELL_SIZE: i32 = 44;
 pub(super) const CUSTOM_EMOJI_SIZE: i32 = 30;
+/// Side of a standard emoji's picture in a cell, about what the 26 px emoji
+/// font of `.emoji-picker-item` draws.
+const EMOJI_PICTURE_SIZE: i32 = 30;
 
 #[derive(Debug, Clone)]
 pub(super) enum EmojiRow {
@@ -95,8 +98,22 @@ pub(super) fn emoji_grid<'a>(
         .min_children_per_line(4)
         .max_children_per_line(64)
         .build();
+    let pictures = utils::telegram_emoji::enabled();
     for emoji in emojis {
-        let button = gtk::Button::with_label(emoji);
+        // Telegram's picture when it has one; the font otherwise. The picture
+        // is decoded when the cell is first drawn, not here.
+        let button = match utils::telegram_emoji::lookup(emoji).filter(|_| pictures) {
+            Some(cell) => {
+                let picture = utils::telegram_emoji::TelegramEmoji::new(cell, EMOJI_PICTURE_SIZE);
+                picture.set_halign(gtk::Align::Center);
+                picture.set_valign(gtk::Align::Center);
+                let button = gtk::Button::builder().child(&picture).build();
+                // The picture says nothing to a screen reader.
+                button.update_property(&[gtk::accessible::Property::Label(emoji)]);
+                button
+            }
+            None => gtk::Button::with_label(emoji),
+        };
         button.add_css_class("flat");
         button.add_css_class("emoji-picker-item");
         let value = emoji.to_string();

@@ -76,6 +76,11 @@ template $PaplSettingsAppearancePage : Adw.NavigationPage {
           title: _("Loop Animated Stickers");
         }
 
+        Adw.SwitchRow telegram_emoji_row {
+          title: _("Telegram Emoji");
+          subtitle: _("Draw emoji as the official apps do instead of with the system font");
+        }
+
         Adw.EntryRow default_reaction_row {
           title: _("Quick Reaction (one emoji)");
           show-apply-button: true;

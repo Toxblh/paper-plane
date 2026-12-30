@@ -27,29 +27,35 @@ template $PaplMessageLinkPreview : Adw.Bin {
         spacing: 2;
         hexpand: true;
 
-        Label site_label {
-          styles ["caption-heading", "link-preview-site"]
+        $PaplEmojiText {
+          child: Label site_label {
+            styles ["caption-heading", "link-preview-site"]
 
-          xalign: 0;
-          ellipsize: end;
+            xalign: 0;
+            ellipsize: end;
+          };
         }
 
-        Label title_label {
-          styles ["heading"]
+        $PaplEmojiText {
+          child: Label title_label {
+            styles ["heading"]
 
-          xalign: 0;
-          wrap: true;
-          wrap-mode: word_char;
-          lines: 2;
-          ellipsize: end;
+            xalign: 0;
+            wrap: true;
+            wrap-mode: word_char;
+            lines: 2;
+            ellipsize: end;
+          };
         }
 
-        Label description_label {
-          xalign: 0;
-          wrap: true;
-          wrap-mode: word_char;
-          lines: 5;
-          ellipsize: end;
+        $PaplEmojiText {
+          child: Label description_label {
+            xalign: 0;
+            wrap: true;
+            wrap-mode: word_char;
+            lines: 5;
+            ellipsize: end;
+          };
         }
       }
 

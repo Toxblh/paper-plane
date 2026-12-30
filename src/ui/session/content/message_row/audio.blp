@@ -46,19 +46,23 @@ template $PaplMessageAudio: $PaplMessageBase {
         orientation: vertical;
         width-request: 180;
 
-        Label title_label {
-          xalign: 0;
-          ellipsize: end;
+        $PaplEmojiText {
+          child: Label title_label {
+            xalign: 0;
+            ellipsize: end;
+          };
         }
 
-        Label subtitle_label {
-          xalign: 0;
-          ellipsize: end;
+        $PaplEmojiText {
+          child: Label subtitle_label {
+            xalign: 0;
+            ellipsize: end;
 
-          styles [
-            "caption",
-            "dim-label",
-          ]
+            styles [
+              "caption",
+              "dim-label",
+            ]
+          };
         }
 
         Scale seek_scale {

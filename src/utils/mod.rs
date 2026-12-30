@@ -17,6 +17,7 @@ mod settings;
 pub(crate) mod stall_stats;
 pub(crate) mod swipe_reply;
 pub(crate) mod syntax_highlight;
+pub(crate) mod telegram_emoji;
 pub(crate) mod texture_cache;
 pub(crate) mod tg_link;
 pub(crate) mod viewer_math;

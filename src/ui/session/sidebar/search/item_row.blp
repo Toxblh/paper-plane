@@ -8,8 +8,10 @@ template $PaplSidebarSearchItemRow {
     item: bind template.item;
   }
 
-  Inscription label {
-    hexpand: true;
-    text-overflow: ellipsize_end;
+  $PaplEmojiText {
+    child: Inscription label {
+      hexpand: true;
+      text-overflow: ellipsize_end;
+    };
   }
 }

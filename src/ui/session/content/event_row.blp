@@ -20,10 +20,12 @@ template $PaplEventRow : Adw.Bin {
       styles ["event-photo"]
     }
 
-    Label label {
-      justify: center;
-      wrap: true;
-      wrap-mode: word_char;
+    $PaplEmojiText {
+      child: Label label {
+        justify: center;
+        wrap: true;
+        wrap-mode: word_char;
+      };
     }
   };
 }
