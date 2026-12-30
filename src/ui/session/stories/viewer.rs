@@ -311,6 +311,7 @@ impl StoryViewer {
             .build();
         bottom.add_css_class("story-bottom");
 
+        crate::ui::session::content::passive_links::install(&imp.caption);
         imp.caption.set_wrap(true);
         imp.caption.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         imp.caption.set_xalign(0.0);

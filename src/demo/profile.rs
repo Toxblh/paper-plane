@@ -451,7 +451,13 @@ impl World {
             DARIA => "Organising hikes since 2019. Ask me about huts.".into(),
             GRACE => "Reads on trains.".into(),
             BOT => "Forecasts for mountain regions. A demo bot.".into(),
+            walls::TOUCHLAB => walls::TOUCHLAB_BIO.into(),
             _ => String::new(),
+        };
+        let bio_text = if user_id == walls::TOUCHLAB {
+            json(rich(&bio, &[(walls::TOUCHLAB_BIO_LINK, enums::TextEntityType::Url)]))
+        } else {
+            ftext(&bio)
         };
         let birthdate = match user_id {
             ALICE => Some((14, 3, 1994)),
@@ -483,7 +489,7 @@ impl World {
                 "can_be_called": is_person,
                 "supports_video_calls": is_person,
                 "has_posted_to_profile_stories": self.stories.keys().any(|(chat, _)| *chat == user_id),
-                "bio": (!bio.is_empty()).then(|| ftext(&bio)),
+                "bio": (!bio.is_empty()).then_some(bio_text),
                 "birthdate": birthdate,
                 "personal_chat_id": if user_id == DARIA { CHANNEL_CHAT } else { 0 },
                 "gift_count": if user_id == ME || user_id == ALICE { 2 } else { 0 },

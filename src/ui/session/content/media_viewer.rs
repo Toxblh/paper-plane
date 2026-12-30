@@ -450,6 +450,7 @@ impl MediaViewer {
             gettext("Photo")
         });
         imp.date_label.set_label("");
+        super::passive_links::install(&imp.caption_label);
         imp.caption_label.set_visible(false);
 
         self.action_set_enabled("media-viewer.save-as", true);

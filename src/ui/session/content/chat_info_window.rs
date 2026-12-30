@@ -23,6 +23,7 @@ use crate::expressions;
 use crate::model;
 use crate::strings;
 use crate::ui;
+use crate::ui::session::content::passive_links;
 use crate::ui::session::profile;
 use crate::ui::session::profile::Nav;
 use crate::utils;
@@ -743,6 +744,9 @@ fn markup_row(title: &str, markup: &str) -> adw::PreferencesRow {
         .xalign(0.0)
         .selectable(true)
         .build();
+    // Selectable for the pointer only: under a finger the text scrolls the
+    // page, and a tap on a link in it opens the link.
+    passive_links::install(&value);
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(3)

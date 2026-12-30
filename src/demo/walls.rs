@@ -7,6 +7,12 @@
 use super::*;
 
 pub(super) const LONGREAD: i64 = 13;
+/// A chat of everything that carries a link outside plain message text: see
+/// `populate_touch_lab`.
+pub(super) const TOUCHLAB: i64 = 14;
+/// The bio of [`TOUCHLAB`], long enough to wrap, with a link in it.
+pub(super) const TOUCHLAB_BIO: &str = "Tests touch screens for a living. The notes are at https://example.org/touch-lab and nowhere else, so do not ask for a copy by mail.";
+pub(super) const TOUCHLAB_BIO_LINK: &str = "https://example.org/touch-lab";
 
 const SENTENCES: &[&str] = &[
     "The path leaves the hut by the north door and keeps to the left bank for the first hour.",
@@ -112,5 +118,128 @@ impl World {
         );
         // The newest: plain again, outgoing, so the chat opens on a wall.
         post(self, ME, 250, plain(&prose(5, 650)));
+    }
+
+    /// What a finger must be able to drag the history by, and tap: service
+    /// lines with the sender's name as a link, a poll and a checklist with
+    /// links in their text, and the two messages a tap used to get wrong — a
+    /// hidden spoiler, and inline code, below a link in the same text.
+    pub(super) fn populate_touch_lab(&mut self) {
+        use enums::MessageContent as C;
+        use enums::TextEntityType as E;
+        let private = |user_id| enums::ChatType::Private(types::ChatTypePrivate { user_id });
+
+        self.add_user(TOUCHLAB, "Tess", "Touchlab", "tess_touchlab", false);
+        self.add_chat(TOUCHLAB, "Tess Touchlab", private(TOUCHLAB), 880, false);
+
+        for i in 0..12 {
+            let sender = if i % 2 == 0 { TOUCHLAB } else { ME };
+            self.text(TOUCHLAB, sender, 200 - i, &format!("Touch note {}", i + 1));
+        }
+        let service = |world: &mut World, ago: i32, count: usize| {
+            for i in 0..count {
+                let sender = if i % 2 == 0 { TOUCHLAB } else { ME };
+                world.post(TOUCHLAB, user_sender(sender), ago, C::MessageScreenshotTaken);
+            }
+        };
+        let text_url = |url: &str| E::TextUrl(types::TextEntityTypeTextUrl { url: url.to_owned() });
+
+        service(self, 150, 3);
+        let options = ["Left bank", "Upper route", "Wait for the bus"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| types::PollOption {
+                id: i.to_string(),
+                text: plain(name),
+                voter_count: [1, 1, 0][i],
+                vote_percentage: [50, 50, 0][i],
+                ..zero()
+            })
+            .collect();
+        self.post(
+            TOUCHLAB,
+            user_sender(TOUCHLAB),
+            140,
+            C::MessagePoll(types::MessagePoll {
+                poll: types::Poll {
+                    id: 14_001,
+                    question: rich(
+                        "Which way down, after reading the route notes and the warden's warning about the scree?",
+                        &[("route notes", text_url("https://example.org/route-notes"))],
+                    ),
+                    options,
+                    total_voter_count: 2,
+                    can_see_results: true,
+                    ..zero()
+                },
+                ..zero()
+            }),
+        );
+        let task = |id: i32, text: types::FormattedText| types::ChecklistTask { id, text, ..zero() };
+        self.post(
+            TOUCHLAB,
+            user_sender(TOUCHLAB),
+            130,
+            C::MessageChecklist(types::MessageChecklist {
+                list: types::Checklist {
+                    title: rich(
+                        "Before the trip, from the packing list",
+                        &[("packing list", text_url("https://example.org/packing"))],
+                    ),
+                    tasks: vec![
+                        task(1, rich("Print the map from https://example.org/map", &[("https://example.org/map", E::Url)])),
+                        task(2, plain("Charge the head torch")),
+                        task(3, rich("Book the hut at https://example.org/hut", &[("https://example.org/hut", E::Url)])),
+                    ],
+                    can_mark_tasks_as_done: true,
+                    ..zero()
+                },
+            }),
+        );
+        service(self, 120, 3);
+        let message = |world: &mut World, ago: i32, text: types::FormattedText| {
+            world.post(
+                TOUCHLAB,
+                user_sender(TOUCHLAB),
+                ago,
+                C::MessageText(types::MessageText { text, ..zero() }),
+            );
+        };
+        // A link above a hidden spoiler, with characters that are longer in
+        // markup than on screen in between.
+        message(
+            self,
+            110,
+            rich(
+                "Gate & fence <map>: https://example.org/gate\nRock & roll, \"quoted\" it's <fine>.\nSpoiler below the link: the code is 4711.",
+                &[("https://example.org/gate", E::Url), ("the code is 4711.", E::Spoiler)],
+            ),
+        );
+        // The same with inline code below the link.
+        message(
+            self,
+            100,
+            rich(
+                "Docs & notes <draft>: https://example.org/docs\nRock & roll, \"quoted\" it's <fine>.\nCode below the link: route.plan(day = 2)",
+                &[("https://example.org/docs", E::Url), ("route.plan(day = 2)", E::Code)],
+            ),
+        );
+        // Both below a link with a title, a mention and a hashtag, after
+        // text that is longer in UTF-8 than in UTF-16 and the other way round.
+        message(
+            self,
+            95,
+            rich(
+                "Ёлка 🗺 и карта: the route notes, @tess_touchlab, #gate\nSpoiler: ключ под камнем. Code: ascent_m",
+                &[
+                    ("the route notes", text_url("https://example.org/route-notes?day=2&night=1")),
+                    ("@tess_touchlab", E::Mention),
+                    ("#gate", E::Hashtag),
+                    ("ключ под камнем.", E::Spoiler),
+                    ("ascent_m", E::Code),
+                ],
+            ),
+        );
+        service(self, 90, 2);
     }
 }

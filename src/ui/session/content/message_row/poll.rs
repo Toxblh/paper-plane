@@ -12,6 +12,7 @@ use super::base::MessageHandler;
 use crate::i18n::ngettext_f;
 use crate::model;
 use crate::ui;
+use crate::ui::session::content::passive_links;
 use crate::utils;
 
 mod imp {
@@ -52,6 +53,12 @@ mod imp {
     }
 
     impl ObjectImpl for MessagePoll {
+        fn constructed(&self) {
+            self.parent_constructed();
+            // Its text can have links: a finger must still scroll from it.
+            passive_links::install(&self.question_label);
+        }
+
         fn properties() -> &'static [glib::ParamSpec] {
             Self::derived_properties()
         }
@@ -274,6 +281,7 @@ impl MessagePoll {
             .wrap(true)
             .hexpand(true)
             .build();
+        passive_links::install(&text);
         top.append(&text);
 
         if show_results {

@@ -372,6 +372,8 @@ impl Page {
             .selectable(true)
             .build();
         label.add_css_class("iv-text");
+        // A finger drag starting on text with a link must scroll the page.
+        crate::ui::session::content::passive_links::install(&label);
         for class in css_classes {
             label.add_css_class(class);
         }

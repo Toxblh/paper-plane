@@ -18,6 +18,7 @@ use gtk::subclass::prelude::*;
 
 use crate::model;
 use crate::ui;
+use crate::ui::session::content::passive_links;
 use crate::utils;
 
 /// A trailing space appended to the display label whose glyph is replaced by a shaped
@@ -77,6 +78,9 @@ mod imp {
         /// The click gesture of spoilers and inline code, attached only while
         /// the text has either (see `update_click_gesture`).
         pub(super) click: RefCell<Option<gtk::GestureClick>>,
+        /// Shows the hand cursor over what a click acts on; attached and
+        /// removed together with `click`.
+        pub(super) motion: RefCell<Option<gtk::EventControllerMotion>>,
         #[template_child]
         pub(super) label: TemplateChild<gtk::Label>,
     }
@@ -145,6 +149,9 @@ mod imp {
                 glib::Propagation::Proceed,
                 move |_, uri| obj.handle_link(uri)
             ));
+            // While the text is selectable ("Select Text") a finger still
+            // scrolls from it, and selects after a hold.
+            passive_links::install_touch_selection(&self.label, show_menu_for_selection);
         }
 
         fn dispose(&self) {
@@ -267,6 +274,10 @@ fn set_label_selectable(label: &gtk::Label, selectable: bool) {
     // selectable.
     if label.parent().is_some_and(|parent| parent.is::<MessageLabel>()) {
         label.set_can_target(selectable);
+    } else if selectable {
+        // The plain labels (a code block, a transcription): a finger scrolls
+        // from them and selects after a hold, as on a `MessageLabel`.
+        passive_links::install_touch_selection(label, show_menu_for_selection);
     }
 }
 
@@ -314,6 +325,27 @@ pub(crate) fn set_tree_text_selectable(
     !labels.is_empty()
 }
 
+/// The text selected in the message labels under `root`, labels joined by a
+/// line break, if any is selected.
+pub(crate) fn tree_selected_text(root: &gtk::Widget) -> Option<String> {
+    let parts: Vec<String> = text_labels(root)
+        .iter()
+        .filter(|label| label.is_selectable())
+        .filter_map(|label| {
+            let (start, end) = label.selection_bounds().filter(|(start, end)| start < end)?;
+            let text: String = label
+                .text()
+                .chars()
+                .skip(start as usize)
+                .take((end - start) as usize)
+                .collect();
+            let text = text.trim_end_matches(INDICATOR_GUTTER_CHAR).to_owned();
+            (!text.is_empty()).then_some(text)
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 /// Whether there is message text under `root` that "Select Text" could make
 /// selectable.
 pub(crate) fn tree_has_text(root: &gtk::Widget) -> bool {
@@ -322,101 +354,54 @@ pub(crate) fn tree_has_text(root: &gtk::Widget) -> bool {
         .any(|label| !label.text().trim().is_empty())
 }
 
-/// Whether label markup has a link in it.
-fn markup_has_links(markup: &str) -> bool {
-    markup.contains("<a ")
+/// What a tap or click on message text does.
+#[derive(Debug, PartialEq, Eq)]
+enum Tap {
+    RevealSpoilers,
+    CopyCode(String),
+    OpenLink(String),
 }
 
-/// The target of the `<a href>` that covers byte `index` of the text which
-/// `markup` renders to (the index space of the label's Pango layout). Only
-/// what `utils::convert_to_markup` and GtkLabel's markup can contain is
-/// understood: tags, the five named entities and numeric ones.
-fn markup_link_at(markup: &str, index: usize) -> Option<String> {
-    fn entity(body: &str) -> Option<char> {
-        match body {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            _ => {
-                let number = body.strip_prefix('#')?;
-                let code = match number.strip_prefix(['x', 'X']) {
-                    Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                    None => number.parse().ok()?,
-                };
-                char::from_u32(code)
-            }
+/// What a tap at byte `index` of the laid-out text does. Everything is looked
+/// up with that one index in the one text the label lays out: the spoiler
+/// and code ranges of `rich` are byte ranges of `rich.plain`, which is that
+/// text, and the link is found by counting the same bytes through `markup`
+/// (`passive_links::markup_link_at`). A spoiler that is still hidden takes
+/// the tap whatever is under it; a selectable label opens its links itself.
+fn tap_at(
+    markup: &str,
+    rich: Option<&utils::RichInline>,
+    spoilers_hidden: bool,
+    selectable: bool,
+    index: usize,
+) -> Option<Tap> {
+    if let Some(rich) = rich {
+        let inside = |ranges: &[(usize, usize)]| {
+            ranges.iter().copied().find(|&(start, end)| (start..end).contains(&index))
+        };
+        if spoilers_hidden && inside(&rich.spoilers).is_some() {
+            return Some(Tap::RevealSpoilers);
+        }
+        if let Some(code) = inside(&rich.codes).and_then(|(start, end)| rich.plain.get(start..end)) {
+            return Some(Tap::CopyCode(code.to_owned()));
         }
     }
-    fn unescape(text: &str) -> String {
-        let mut out = String::with_capacity(text.len());
-        let mut rest = text;
-        while let Some(start) = rest.find('&') {
-            out.push_str(&rest[..start]);
-            rest = &rest[start..];
-            match rest.find(';').and_then(|end| Some((end, entity(&rest[1..end])?))) {
-                Some((end, c)) => {
-                    out.push(c);
-                    rest = &rest[end + 1..];
-                }
-                None => {
-                    out.push('&');
-                    rest = &rest[1..];
-                }
-            }
-        }
-        out.push_str(rest);
-        out
+    if selectable {
+        return None;
     }
-    fn href(tag: &str) -> Option<String> {
-        let rest = &tag[tag.find("href=")? + 5..];
-        let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
-        let rest = &rest[1..];
-        Some(unescape(&rest[..rest.find(quote)?]))
-    }
+    passive_links::markup_link_at(markup, index).map(Tap::OpenLink)
+}
 
-    let mut rendered = 0usize;
-    let mut open: Option<String> = None;
-    let mut rest = markup;
-    while let Some(c) = rest.chars().next() {
-        match c {
-            '<' => {
-                let end = rest.find('>')?;
-                let tag = &rest[1..end];
-                if tag == "/a" {
-                    open = None;
-                } else if tag == "a" || tag.starts_with("a ") {
-                    open = href(tag);
-                }
-                rest = &rest[end + 1..];
-            }
-            '&' => {
-                let decoded = rest.find(';').and_then(|end| Some((end, entity(&rest[1..end])?)));
-                let (advance, len) = match decoded {
-                    Some((end, c)) => (end + 1, c.len_utf8()),
-                    None => (1, 1),
-                };
-                if (rendered..rendered + len).contains(&index) {
-                    return open;
-                }
-                rendered += len;
-                rest = &rest[advance..];
-            }
-            c => {
-                let len = c.len_utf8();
-                if (rendered..rendered + len).contains(&index) {
-                    return open;
-                }
-                rendered += len;
-                rest = &rest[len..];
-            }
-        }
-        if rendered > index {
-            return None;
-        }
+/// A finger lifted from a selection it made in `label` (message text in
+/// "Select Text" mode): the message menu opens, which offers "Quote" and
+/// copies the selected part with "Copy Text".
+fn show_menu_for_selection(label: &gtk::Label, x: f64, y: f64) {
+    let Some(content) = utils::ancestor::<_, ui::MessageBase>(label) else {
+        return;
+    };
+    if let Some(point) = label.compute_point(&content, &graphene::Point::new(x as f32, y as f32)) {
+        content.show_message_menu(point.x() as i32, point.y() as i32);
     }
-    None
 }
 
 impl MessageLabel {
@@ -424,8 +409,9 @@ impl MessageLabel {
         glib::Object::new()
     }
 
-    /// Spoiler reveal, inline-code copy and links need a click gesture; plain
-    /// text — nearly every message — does not, and carries none.
+    /// Spoiler reveal, inline-code copy and links need a click gesture (and
+    /// a motion controller for the pointer's cursor over them); plain text —
+    /// nearly every message — does not, and carries neither.
     ///
     /// Everything happens on release and nothing is claimed before it: a
     /// touch that goes down on a link or a spoiler and then moves is a scroll
@@ -440,13 +426,17 @@ impl MessageLabel {
             .borrow()
             .as_ref()
             .is_some_and(|rich| !rich.spoilers.is_empty() || !rich.codes.is_empty())
-            || markup_has_links(&imp.text.borrow());
+            || passive_links::markup_has_links(&imp.text.borrow());
         if needed == imp.click.borrow().is_some() {
             return;
         }
         if !needed {
             if let Some(click) = imp.click.take() {
                 self.remove_controller(&click);
+            }
+            if let Some(motion) = imp.motion.take() {
+                self.remove_controller(&motion);
+                self.set_cursor(None);
             }
             return;
         }
@@ -460,10 +450,18 @@ impl MessageLabel {
             #[weak(rename_to = obj)]
             self,
             move |gesture, _, x, y| {
-                // Only in that mode: the label claims the press there, so a
-                // release would never arrive, and nothing scrolls from a
-                // selectable text anyway.
-                if obj.imp().label.is_selectable() && obj.reveal_spoiler_at(x, y) {
+                // Only in that mode and only for the pointer: the label
+                // claims its press there, so a release would never arrive.
+                // A touch is not claimed by the label in any mode (it must
+                // be able to scroll), and reveals on release like always.
+                let touch = gesture
+                    .current_event()
+                    .is_some_and(|event| passive_links::is_touch_event(&event));
+                if !touch
+                    && obj.imp().label.is_selectable()
+                    && obj.tap_at(x, y) == Some(Tap::RevealSpoilers)
+                {
+                    obj.reveal_spoilers(x, y);
                     gesture.set_state(gtk::EventSequenceState::Claimed);
                 }
             }
@@ -472,36 +470,66 @@ impl MessageLabel {
             #[weak(rename_to = obj)]
             self,
             move |gesture, n_press, x, y| {
-                if n_press == 1
-                    && (obj.reveal_spoiler_at(x, y)
-                        || obj.copy_code_at(x, y)
-                        || obj.activate_link_at(x, y))
-                {
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                if n_press != 1 {
+                    return;
+                }
+                let Some(tap) = obj.tap_at(x, y) else {
+                    return;
+                };
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                match tap {
+                    Tap::RevealSpoilers => obj.reveal_spoilers(x, y),
+                    Tap::CopyCode(code) => {
+                        obj.clipboard().set_text(&code);
+                        utils::show_toast(&obj, gettext("Code copied to clipboard"));
+                    }
+                    // The way the label would: through its `activate-link`
+                    // signal, so the in-app schemes and the default handler
+                    // both apply.
+                    Tap::OpenLink(uri) => {
+                        obj.imp().label.emit_by_name::<bool>("activate-link", &[&uri]);
+                    }
                 }
             }
         ));
         self.add_controller(click.clone());
         imp.click.replace(Some(click));
+
+        // The label is no pointer target, so it shows no hand over its links
+        // by itself. Only a pointer sends motion; a finger changes nothing.
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |motion, x, y| {
+                let touch = motion
+                    .current_event()
+                    .is_some_and(|event| passive_links::is_touch_event(&event));
+                // A selectable label is a target and sets its own cursor.
+                let over = !touch && !obj.imp().label.is_selectable() && obj.tap_at(x, y).is_some();
+                obj.set_cursor_from_name(over.then_some("pointer"));
+            }
+        ));
+        motion.connect_leave(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| obj.set_cursor(None)
+        ));
+        self.add_controller(motion.clone());
+        imp.motion.replace(Some(motion));
     }
 
-    /// Activates the link under `(x, y)` the way the label would: through
-    /// its `activate-link` signal, so the in-app schemes and the default
-    /// handler both apply. Returns whether there was a link. Does nothing
-    /// while the label is selectable; it handles its links itself then.
-    fn activate_link_at(&self, x: f64, y: f64) -> bool {
+    /// What a tap at `(x, y)` (widget coordinates) does, see [`tap_at`].
+    fn tap_at(&self, x: f64, y: f64) -> Option<Tap> {
         let imp = self.imp();
-        if imp.label.is_selectable() {
-            return false;
-        }
-        let Some(index) = self.index_at(x, y) else {
-            return false;
-        };
-        let Some(uri) = markup_link_at(&imp.text.borrow(), index) else {
-            return false;
-        };
-        imp.label.emit_by_name::<bool>("activate-link", &[&uri]);
-        true
+        let index = self.index_at(x, y)?;
+        tap_at(
+            &imp.text.borrow(),
+            imp.rich.borrow().as_ref(),
+            !imp.spoilers_revealed.get(),
+            imp.label.is_selectable(),
+            index,
+        )
     }
 
     fn update_label_attributes(&self, indicators_size: &gtk::Requisition) {
@@ -583,6 +611,23 @@ impl MessageLabel {
             imp.gutter_index.set(None);
             imp.label.set_label(&text);
             self.update_label_attributes(&gtk::Requisition::default());
+        }
+
+        // Taps and the spoiler cover address the laid-out text with the byte
+        // ranges of `rich.plain`: the two must be the same text.
+        if let Some(rich) = imp.rich.borrow().as_ref() {
+            let rendered = imp.label.text();
+            let rendered = match imp.gutter_index.get() {
+                Some(gutter) => rendered.get(..gutter as usize).unwrap_or(rendered.as_str()),
+                None => rendered.as_str(),
+            };
+            if rendered != rich.plain {
+                log::warn!(
+                    "Message label lays out {} bytes for {} bytes of text: spoiler, code and emoji ranges are off",
+                    rendered.len(),
+                    rich.plain.len()
+                );
+            }
         }
     }
 
@@ -760,31 +805,15 @@ impl MessageLabel {
     fn index_at(&self, x: f64, y: f64) -> Option<usize> {
         let label = &*self.imp().label;
         let point = self.compute_point(label, &graphene::Point::new(x as f32, y as f32))?;
-        let (off_x, off_y) = label.layout_offsets();
-        let layout = label.layout();
-        let (inside, index, _trailing) = layout.xy_to_index(
-            (point.x() as i32 - off_x) * pango::SCALE,
-            (point.y() as i32 - off_y) * pango::SCALE,
-        );
-        inside.then_some(index as usize)
+        passive_links::index_at(label, point.x() as f64, point.y() as f64)
     }
 
-    /// Reveals hidden spoilers when `(x, y)` presses one. Returns whether it did.
-    fn reveal_spoiler_at(&self, x: f64, y: f64) -> bool {
+    /// Reveals the hidden spoilers, opening from `(x, y)`.
+    fn reveal_spoilers(&self, x: f64, y: f64) {
         let imp = self.imp();
-        if imp.spoilers_revealed.get() {
-            return false;
+        if imp.spoilers_revealed.replace(true) {
+            return;
         }
-        let over_spoiler = matches!(
-            (self.index_at(x, y), imp.rich.borrow().as_ref()),
-            (Some(index), Some(rich))
-                if rich.spoilers.iter().any(|&(s, e)| (s..e).contains(&index))
-        );
-        if !over_spoiler {
-            return false;
-        }
-
-        imp.spoilers_revealed.set(true);
         if let Some(key) = imp.spoiler_key.get() {
             REVEALED_SPOILERS.with(|s| s.borrow_mut().insert(key));
         }
@@ -795,29 +824,6 @@ impl MessageLabel {
         imp.reveal_anim.set(Some((start, x as f32, y as f32)));
         self.update_spoiler_ticker();
         self.queue_draw();
-        true
-    }
-
-    /// Copies the inline-code run under `(x, y)` to the clipboard. Returns whether it did.
-    fn copy_code_at(&self, x: f64, y: f64) -> bool {
-        let imp = self.imp();
-        let Some(index) = self.index_at(x, y) else {
-            return false;
-        };
-        let code = imp.rich.borrow().as_ref().and_then(|rich| {
-            rich.codes
-                .iter()
-                .find(|&&(s, e)| (s..e).contains(&index))
-                .map(|&(s, e)| rich.plain[s..e].to_string())
-        });
-        match code {
-            Some(code) => {
-                self.clipboard().set_text(&code);
-                utils::show_toast(self, gettext("Code copied to clipboard"));
-                true
-            }
-            None => false,
-        }
     }
 
     // --- Rich text: custom emoji ---
@@ -1225,25 +1231,97 @@ mod tests {
         assert_eq!(spoiler_work(true, false, false), (false, false));
     }
 
-    #[test]
-    fn link_under_a_text_index_is_found_through_tags_and_entities() {
-        let markup = "a &amp; <b>b</b> <a href='https://x.org/?a=1&amp;b=2'>li&lt;nk</a> é <a href=\"tag:#t\">#t</a>.";
-        // Rendered: "a & b li<nk é #t."
-        let rendered = "a & b li<nk é #t.";
-        let link = rendered.find("li<nk").unwrap();
-        assert_eq!(markup_link_at(markup, 0), None);
-        assert_eq!(markup_link_at(markup, link - 1), None);
-        for i in link..link + 5 {
-            assert_eq!(markup_link_at(markup, i).as_deref(), Some("https://x.org/?a=1&b=2"));
+    /// A one-paragraph message as `utils::parse_rich_text` hands it to the label.
+    fn inline(text: &str, marks: &[(&str, tdlib::enums::TextEntityType)]) -> utils::RichInline {
+        let utf16 = |text: &str| text.encode_utf16().count() as i32;
+        let entities = marks
+            .iter()
+            .map(|(needle, kind)| tdlib::types::TextEntity {
+                offset: utf16(&text[..text.find(needle).unwrap()]),
+                length: utf16(needle),
+                r#type: kind.clone(),
+            })
+            .collect();
+        let blocks = utils::parse_rich_text(&tdlib::types::FormattedText {
+            text: text.to_owned(),
+            entities,
+        });
+        match blocks.into_iter().next() {
+            Some(utils::RichBlock::Paragraph(inline)) => inline,
+            other => panic!("one paragraph expected, got {other:?}"),
         }
-        assert_eq!(markup_link_at(markup, link + 5), None);
-        let tag = rendered.find("#t").unwrap();
-        assert_eq!(markup_link_at(markup, tag).as_deref(), Some("tag:#t"));
-        assert_eq!(markup_link_at(markup, tag + 1).as_deref(), Some("tag:#t"));
-        assert_eq!(markup_link_at(markup, tag + 2), None);
-        assert_eq!(markup_link_at(markup, 500), None);
-        assert!(markup_has_links(markup));
-        assert!(!markup_has_links("a <b>b</b>"));
+    }
+
+    #[test]
+    fn spoiler_and_code_below_a_link_take_the_tap() {
+        use tdlib::enums::TextEntityType as E;
+        // Characters that are longer in markup than on screen, and ones that
+        // are longer in UTF-8 than in UTF-16, between the link and the rest.
+        let text = "Gate & fence <map> 🗺: https://example.org/gate?a=1&b=2\nЁлка \"quoted\" it's <fine>.\nSpoiler: the code is 4711. Code: route.plan(day = 2) end";
+        let rich = inline(
+            text,
+            &[
+                ("https://example.org/gate?a=1&b=2", E::Url),
+                ("the code is 4711.", E::Spoiler),
+                ("route.plan(day = 2)", E::Code),
+            ],
+        );
+        // The label lays out `plain`; a tap is a byte index into it.
+        assert_eq!(rich.plain, text);
+        let at = |needle: &str| text.find(needle).unwrap();
+        let tap = |index, hidden, selectable| tap_at(&rich.markup, Some(&rich), hidden, selectable, index);
+        let link = Some(Tap::OpenLink("https://example.org/gate?a=1&b=2".into()));
+
+        let url = at("https://");
+        assert_eq!(tap(url, true, false), link);
+        assert_eq!(tap(url + 31, true, false), link);
+        assert_eq!(tap(url - 1, true, false), None);
+        assert_eq!(tap(at("Ёлка"), true, false), None);
+
+        // Every byte of the hidden spoiler reveals it, with one tap.
+        let spoiler = at("the code is 4711.");
+        for index in spoiler..spoiler + "the code is 4711.".len() {
+            assert_eq!(tap(index, true, false), Some(Tap::RevealSpoilers));
+        }
+        // Revealed, it is plain text.
+        assert_eq!(tap(spoiler, false, false), None);
+        assert_eq!(tap(spoiler - 1, true, false), None);
+
+        let code = at("route.plan");
+        for index in code..code + "route.plan(day = 2)".len() {
+            assert_eq!(tap(index, true, false), Some(Tap::CopyCode("route.plan(day = 2)".into())));
+        }
+        assert_eq!(tap(code - 1, true, false), None);
+        assert_eq!(tap(at(" end"), true, false), None);
+
+        // "Select Text": the label opens its links itself.
+        assert_eq!(tap(url, true, true), None);
+        assert_eq!(tap(spoiler, true, true), Some(Tap::RevealSpoilers));
+    }
+
+    #[test]
+    fn link_inside_a_hidden_spoiler_is_not_opened_before_the_reveal() {
+        use tdlib::enums::TextEntityType as E;
+        let text = "Above: https://a.example\nHidden: see https://b.example now";
+        let rich = inline(
+            text,
+            &[
+                ("https://a.example", E::Url),
+                ("see https://b.example now", E::Spoiler),
+                ("https://b.example", E::Url),
+            ],
+        );
+        let inner = text.find("https://b").unwrap();
+        assert_eq!(tap_at(&rich.markup, Some(&rich), true, false, inner), Some(Tap::RevealSpoilers));
+        assert_eq!(
+            tap_at(&rich.markup, Some(&rich), false, false, inner),
+            Some(Tap::OpenLink("https://b.example".into()))
+        );
+        // The plain markup path (captions) has links only.
+        assert_eq!(
+            tap_at(&rich.markup, None, false, false, text.find("https://a").unwrap()),
+            Some(Tap::OpenLink("https://a.example".into()))
+        );
     }
 
     #[test]

@@ -16,6 +16,7 @@ mod message_menu_people;
 mod message_menu_reactions;
 mod message_merge;
 mod message_row;
+pub(crate) mod passive_links;
 mod send_media_window;
 
 use std::cell::Cell;

@@ -254,6 +254,9 @@ mod imp {
         /// While the text of this message is selectable ("Select Text"): the
         /// window and the click gesture on it that ends it on a press elsewhere.
         pub(super) text_selection: RefCell<Option<(gtk::Widget, gtk::GestureClick)>>,
+        /// The text that was selected in this message when its menu was last
+        /// opened: what "Copy Text" copies then, instead of the whole text.
+        pub(super) menu_selected_text: RefCell<Option<String>>,
         /// Whether what only a pointer can use — the hover-actions island and the
         /// drag source — was built: on the first hover, never on a touch screen.
         pub(super) pointer_extras: Cell<bool>,
@@ -851,10 +854,26 @@ impl Row {
 
     /// The pointer entered or left the row (`state_flags_changed`).
     fn set_hovered(&self, hovered: bool) {
-        if hovered {
-            self.ensure_pointer_extras();
+        if !hovered {
+            self.set_hover_actions_revealed(false);
+            return;
         }
-        self.set_hover_actions_revealed(hovered);
+        // GTK also marks the row a finger lands on as hovered, and keeps the
+        // mark after the finger has lifted. The island is for a pointer. The
+        // flag changes before the event that caused it is delivered, so what
+        // the input was is only known a moment later.
+        glib::idle_add_local_once(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move || {
+                if !ui::touch_mode::is_touch()
+                    && obj.state_flags().contains(gtk::StateFlags::PRELIGHT)
+                {
+                    obj.ensure_pointer_extras();
+                    obj.set_hover_actions_revealed(true);
+                }
+            }
+        ));
         // Hovering never makes the text selectable: a touch also "hovers" the
         // row it lands on, and a selectable label would then take the drag
         // that must scroll the list. See `select_text`.
@@ -1185,7 +1204,25 @@ impl Row {
     }
 
     /// Copies the message's text (or media caption) to the clipboard.
+    /// Notes what is selected in the text of this message ("Select Text") as
+    /// its menu opens: the press on a menu entry ends the selection before
+    /// the entry runs, and "Copy Text" is to copy that part.
+    pub(super) fn remember_selected_text(&self) {
+        let imp = self.imp();
+        let selected = imp
+            .content
+            .borrow()
+            .as_ref()
+            .filter(|_| self.can_copy_text())
+            .and_then(label::tree_selected_text);
+        imp.menu_selected_text.replace(selected);
+    }
+
     fn copy_text(&self) {
+        if let Some(selected) = self.imp().menu_selected_text.take() {
+            self.clipboard().set_text(&selected);
+            return;
+        }
         if let Some(message) = self.primary_message()
             && let Some(text) = copyable_text(&message.content().0)
         {

@@ -598,6 +598,19 @@ fn rich_blocks_into(blocks: &[tdlib::enums::PageBlock], out: &mut Vec<RichBlock>
                     for block in item_blocks {
                         match block {
                             RichBlock::Paragraph(mut inline) if !prefixed => {
+                                // The ranges are byte ranges of `plain`:
+                                // they move with the text behind the label.
+                                let shift = item.label.len() + 1;
+                                for (start, end) in
+                                    inline.spoilers.iter_mut().chain(inline.codes.iter_mut())
+                                {
+                                    *start += shift;
+                                    *end += shift;
+                                }
+                                for (start, end, _) in inline.custom_emoji.iter_mut() {
+                                    *start += shift;
+                                    *end += shift;
+                                }
                                 inline.plain = format!("{} {}", item.label, inline.plain);
                                 inline.markup =
                                     format!("{} {}", escape(&item.label), inline.markup);
@@ -751,7 +764,37 @@ fn append_formatted(
 mod tests {
     use super::*;
 
-    fn entity(
+#[test]
+    fn list_item_label_moves_the_ranges_with_the_text() {
+        use tdlib::enums::PageBlock as Pb;
+        use tdlib::enums::RichText as Rt;
+        let plain = |text: &str| Rt::Plain(tdlib::types::RichTextPlain { text: text.into() });
+        let text = Rt::RichTexts(tdlib::types::RichTexts {
+            texts: vec![
+                plain("key: "),
+                Rt::Spoiler(Box::new(tdlib::types::RichTextSpoiler { text: plain("4711") })),
+            ],
+        });
+        let list = Pb::List(tdlib::types::PageBlockList {
+            items: vec![tdlib::types::PageBlockListItem {
+                label: "1.".into(),
+                blocks: vec![Pb::Paragraph(tdlib::types::PageBlockParagraph { text })],
+                ..Default::default()
+            }],
+        });
+        let mut blocks = Vec::new();
+        rich_blocks_into(&[list], &mut blocks);
+        let [RichBlock::Paragraph(inline)] = blocks.as_slice() else {
+            panic!("one paragraph expected, got {blocks:?}");
+        };
+        assert_eq!(inline.plain, "1. key: 4711");
+        let [(start, end)] = inline.spoilers[..] else {
+            panic!("one spoiler expected, got {:?}", inline.spoilers);
+        };
+        assert_eq!(&inline.plain[start..end], "4711");
+    }
+
+        fn entity(
         offset: i32,
         length: i32,
         r#type: tdlib::enums::TextEntityType,

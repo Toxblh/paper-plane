@@ -4,9 +4,11 @@ use adw::subclass::prelude::*;
 use gtk::CompositeTemplate;
 use gtk::gdk;
 use gtk::glib;
+use gtk::graphene;
 use gtk::prelude::*;
 
 use crate::model;
+use crate::ui::session::content::passive_links;
 
 mod imp {
     use super::*;
@@ -43,6 +45,9 @@ mod imp {
     impl ObjectImpl for EventRow {
         fn constructed(&self) {
             self.parent_constructed();
+            // The sender's name is a link: without this a finger that goes
+            // down anywhere on the line could not scroll the history.
+            passive_links::install(&self.label);
             let weak = self.obj().downgrade();
             self.label.connect_activate_link(move |_, _| {
                 let Some(row) = weak.upgrade() else {
@@ -59,13 +64,22 @@ mod imp {
 
             let click = gtk::GestureClick::builder().button(1).build();
             let weak = self.obj().downgrade();
-            click.connect_released(move |gesture, _, _, _| {
+            click.connect_released(move |gesture, _, x, y| {
                 let Some(row) = weak.upgrade() else {
                     return;
                 };
                 let imp = row.imp();
-                // A click on the sender's name opens their profile instead.
-                if imp.label.current_uri().is_some() {
+                // A click on the sender's name opens their profile instead:
+                // the link under the pointer, or the one a finger lifted on
+                // (a touch does not make a link the label's current one).
+                let on_link = imp.label.current_uri().is_some()
+                    || row
+                        .compute_point(&*imp.label, &graphene::Point::new(x as f32, y as f32))
+                        .is_some_and(|point| {
+                            passive_links::link_at(&imp.label, point.x() as f64, point.y() as f64)
+                                .is_some()
+                        });
+                if on_link {
                     return;
                 }
                 let Some((name, target)) = imp.action.borrow().clone() else {

@@ -69,6 +69,9 @@ mod imp {
             // Load latest window state
             obj.load_window_size();
 
+            // Hover effects follow a pointer only (the `touch` CSS class).
+            ui::touch_mode::install(obj);
+
             // "Online" needs more than the focus: a suspended window (covered,
             // or behind the lock screen) is not looked at. The gate also
             // reports a locked or idle session, which changes no property of

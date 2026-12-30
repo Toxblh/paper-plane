@@ -11,6 +11,7 @@ use crate::i18n::gettext_f;
 use crate::model;
 use crate::strings;
 use crate::ui;
+use crate::ui::session::content::passive_links;
 use crate::utils;
 
 mod imp {
@@ -50,6 +51,12 @@ mod imp {
     }
 
     impl ObjectImpl for MessageChecklist {
+        fn constructed(&self) {
+            self.parent_constructed();
+            // Its text can have links: a finger must still scroll from it.
+            passive_links::install(&self.title_label);
+        }
+
         fn properties() -> &'static [glib::ParamSpec] {
             Self::derived_properties()
         }
@@ -153,6 +160,7 @@ impl MessageChecklist {
                 .xalign(0.0)
                 .hexpand(true)
                 .build();
+            passive_links::install(&label);
             if is_done {
                 label.add_css_class("dim-label");
             }

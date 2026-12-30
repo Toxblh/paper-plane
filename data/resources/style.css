@@ -139,6 +139,24 @@ chatfolderbar listview > row:selected:hover {
   background-color: alpha(@accent_bg_color, 0.26);
 }
 
+/* Touch: a finger leaves the row it lifted from "hovered" for good (GTK has
+   no leave for a touch). `window.touch` is set while the last input was a
+   touch (ui/touch_mode.rs); the hover tints of the theme are taken back to
+   what the row looks like at rest. Pressed (:active) stays: it is feedback
+   for the finger. Rules of our own say `window:not(.touch) …:hover`. */
+window.touch chatfolderbar listview > row:hover:not(:selected):not(:active),
+window.touch chatlist listview.navigation-sidebar > row:hover:not(:selected):not(:active) {
+  background-color: transparent;
+}
+
+window.touch chatfolderbar listview > row:selected:hover:not(:active) {
+  background-color: alpha(@accent_bg_color, 0.18);
+}
+
+window.touch chatlist listview.navigation-sidebar > row:selected:hover:not(:active) {
+  background-color: alpha(currentColor, 0.1);
+}
+
 chatfolderbar listview > row:selected chatfolderrow label.caption {
   font-weight: bold;
 }
@@ -456,7 +474,7 @@ button.scroll-to-bottom {
   transition: background-color 150ms ease-out;
 }
 
-.pinned-content:hover {
+window:not(.touch) .pinned-content:hover {
   background-color: alpha(@window_fg_color, 0.08);
 }
 
@@ -647,7 +665,7 @@ messagebubble .forward-header {
   font-weight: 500;
 }
 
-.inline-keyboard-button:hover {
+window:not(.touch) .inline-keyboard-button:hover {
   background-color: alpha(@window_fg_color, 0.14);
 }
 
@@ -1560,7 +1578,7 @@ mediaviewer {
   box-shadow: inset 3px 0 0 0 @accent_color;
 }
 
-.link-preview:hover {
+window:not(.touch) .link-preview:hover {
   background-color: alpha(@accent_bg_color, 0.16);
 }
 
@@ -2094,7 +2112,7 @@ messagebubble selfdestructbadge.media-self-destruct {
 }
 
 /* Service lines that open something (a receipt, a giveaway). */
-.event-row.activatable:hover {
+window:not(.touch) .event-row.activatable:hover {
   background-color: alpha(black, 0.3);
 }
 /* ===== Chat content wiring (header bars, badges, clickable lines) — end ===== */

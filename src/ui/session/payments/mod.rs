@@ -172,6 +172,7 @@ fn product_group(
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .xalign(0.0)
             .build();
+        crate::ui::session::content::passive_links::install(&description);
         text.append(&description);
     }
     if let Some(seller) = nav.session().try_user(seller_bot_user_id) {

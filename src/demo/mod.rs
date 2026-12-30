@@ -335,6 +335,7 @@ impl World {
         world.populate_stories();
         world.populate_extras();
         world.populate_walls();
+        world.populate_touch_lab();
         world.finish_fixtures();
         world
     }
