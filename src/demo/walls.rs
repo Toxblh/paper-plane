@@ -28,7 +28,7 @@ const SENTENCES: &[&str] = &[
 ];
 
 /// About `words` words of prose in paragraphs; `seed` shifts where it starts.
-fn prose(seed: usize, words: usize) -> String {
+pub(super) fn prose(seed: usize, words: usize) -> String {
     let mut text = String::new();
     let mut count = 0;
     let mut i = seed;

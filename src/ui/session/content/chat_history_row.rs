@@ -286,6 +286,17 @@ impl ChatHistoryRow {
         }
     }
 
+    /// The type of the content widget of a message row and the number of
+    /// messages of its item (more than one for an album), for the cost log.
+    pub(crate) fn content_kind(&self) -> Option<(glib::Type, usize)> {
+        let content = self.child().and_downcast::<ui::MessageRow>()?.content_type()?;
+        let messages = self
+            .item()
+            .and_downcast::<model::ChatHistoryItem>()
+            .map_or(1, |item| item.messages().len());
+        Some((content, messages))
+    }
+
     /// The list this row is shown in and the row's position there, or `None` while
     /// the two disagree: `item` and `position` are bound one after the other, and a
     /// refresh can run between a model change and the list item's rebind. The setter

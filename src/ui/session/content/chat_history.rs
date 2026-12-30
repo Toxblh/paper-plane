@@ -3007,8 +3007,11 @@ impl ChatHistory {
                         let mut file = file.borrow_mut();
                         let _ = writeln!(
                             file,
-                            "{:?} {} {} {} {}",
+                            "{:?}{} {} {} {} {}",
                             cost.kind,
+                            cost.content.map_or_else(String::new, |(content, messages)| {
+                                format!(":{}:{messages}", content.name())
+                            }),
                             if cost.pooled { "pooled" } else { "new" },
                             cost.create_us,
                             cost.bind_us,

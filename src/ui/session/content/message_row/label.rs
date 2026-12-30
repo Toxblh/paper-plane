@@ -175,6 +175,7 @@ mod imp {
     impl WidgetImpl for MessageLabel {
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let obj = self.obj();
+            let _timer = utils::stall_stats::scope("message.label.measure");
 
             if let Some(indicators) = self.indicators.borrow().as_ref() {
                 let (_, indicators_size) = indicators.preferred_size();
@@ -269,6 +270,43 @@ impl Default for MessageLabel {
 /// number): "Select Text" makes these selectable together with the message
 /// labels.
 pub(crate) const SELECTABLE_TEXT_CLASS: &str = "message-selectable-text";
+
+/// The most `width-chars` a text gets, and how many characters its longest
+/// line must have for each of them.
+const MINIMUM_WIDTH_CHARS: i32 = 12;
+const LINE_CHARS_PER_WIDTH_CHAR: usize = 8;
+
+/// Makes the minimum width of a wrapping label with a long text cheap to
+/// find.
+///
+/// `GtkLabel` finds it by laying the text out at width 0, which breaks after
+/// every character that may end a line, and GTK asks for it before every
+/// height-for-width measure. That layout costs ten times an ordinary one
+/// (1.6 µs a character against 0.16 on the touch rig; 2–3 ms for a caption
+/// of 1300 characters, most of what realising its row cost). With
+/// `width-chars` set the label lays the text out at that width instead and
+/// reports at least that much as its minimum.
+///
+/// The width is an eighth of the longest line, in characters, so that the
+/// line is certainly wider than it: the natural width, which decides how
+/// wide the bubble is, stays what it was. It is at most 12 characters (about
+/// 100 px), which no window is too narrow for. A text of short lines keeps
+/// the exact minimum, which is cheap for it.
+pub(crate) fn bound_minimum_width(label: &gtk::Label) {
+    let text = label.text();
+    let longest = text
+        .split('\n')
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0);
+    let width_chars = match (longest / LINE_CHARS_PER_WIDTH_CHAR) as i32 {
+        0 | 1 => -1,
+        chars => chars.min(MINIMUM_WIDTH_CHARS),
+    };
+    if label.width_chars() != width_chars {
+        label.set_width_chars(width_chars);
+    }
+}
 
 fn set_label_selectable(label: &gtk::Label, selectable: bool) {
     if label.is_selectable() == selectable {
@@ -703,6 +741,8 @@ impl MessageLabel {
             self.update_standard_emoji();
             self.update_label_attributes(&gtk::Requisition::default());
         }
+
+        bound_minimum_width(&imp.label);
 
         // Taps and the spoiler cover address the laid-out text with the byte
         // ranges of `rich.plain`: the two must be the same text.

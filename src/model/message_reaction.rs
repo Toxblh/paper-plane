@@ -99,6 +99,11 @@ impl MessageReaction {
         obj
     }
 
+    /// Whether this reaction's chip still has its add animation to play.
+    pub(crate) fn should_animate(&self) -> bool {
+        self.imp().should_animate.get()
+    }
+
     /// Returns whether this reaction's chip should play its add animation, clearing
     /// the flag so it fires only once.
     pub(crate) fn take_should_animate(&self) -> bool {

@@ -56,6 +56,8 @@ mod chip_imp {
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) reaction: glib::WeakRef<model::MessageReaction>,
         pub(super) reaction_type: RefCell<Option<tdlib::enums::ReactionType>>,
+        /// The count label; `None` while the chip shows reactor avatars.
+        pub(super) count: RefCell<Option<gtk::Label>>,
     }
 
     #[glib::object_subclass]
@@ -105,7 +107,6 @@ impl ReactionChip {
         imp.reaction.set(Some(reaction));
 
         let reaction_type = reaction.reaction_type_();
-        let is_paid = matches!(reaction_type, tdlib::enums::ReactionType::Paid);
         imp.reaction_type.replace(Some(reaction_type.clone()));
 
         // The badge: a static Apple-style sticker for standard emoji (or a
@@ -124,7 +125,9 @@ impl ReactionChip {
         // count, like the official clients.
         let senders = reaction.chip_senders();
         if senders.is_empty() {
-            gtk::Label::new(Some(&reaction.total_count().to_string())).set_parent(&obj);
+            let count = gtk::Label::new(Some(&reaction.total_count().to_string()));
+            count.set_parent(&obj);
+            imp.count.replace(Some(count));
         } else {
             let avatars = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             avatars.add_css_class("reaction-chip-avatars");
@@ -141,17 +144,53 @@ impl ReactionChip {
             avatars.set_parent(&obj);
         }
 
-        if reaction.is_chosen() {
-            obj.add_css_class("chosen");
-        }
-        if is_paid {
-            obj.add_css_class("paid");
-        } else if message.interaction_info().are_tags() {
-            // In Saved Messages reactions are tags (`messageReactions.are_tags`):
-            // they get the tag look.
-            obj.add_css_class("tag");
-        }
+        obj.update_classes(message, reaction);
         obj
+    }
+
+    fn update_classes(&self, message: &model::Message, reaction: &model::MessageReaction) {
+        let is_paid = matches!(
+            *self.imp().reaction_type.borrow(),
+            Some(tdlib::enums::ReactionType::Paid)
+        );
+        let set = |class: &str, on: bool| {
+            if on {
+                self.add_css_class(class);
+            } else {
+                self.remove_css_class(class);
+            }
+        };
+        set("chosen", reaction.is_chosen());
+        set("paid", is_paid);
+        // In Saved Messages reactions are tags (`messageReactions.are_tags`):
+        // they get the tag look.
+        set("tag", !is_paid && message.interaction_info().are_tags());
+    }
+
+    /// Whether this chip can show `reaction` as it is built: the same badge and
+    /// a count on both.
+    fn fits(&self, reaction: &model::MessageReaction) -> bool {
+        let imp = self.imp();
+        imp.count.borrow().is_some()
+            && reaction.chip_senders().is_empty()
+            && imp.reaction_type.borrow().as_ref().is_some_and(|shown| {
+                model::reaction_type_key(shown)
+                    == model::reaction_type_key(&reaction.reaction_type_())
+            })
+    }
+
+    /// Shows `reaction` of `message` on a chip that [`Self::fits`] it. A row
+    /// scrolling into view takes its chips over from the row it recycles:
+    /// building a chip (its badge, its style) costs far more than a new count.
+    fn rebind(&self, message: &model::Message, reaction: &model::MessageReaction) {
+        let imp = self.imp();
+        imp.message.set(Some(message));
+        imp.reaction.set(Some(reaction));
+        if let Some(count) = imp.count.borrow().as_ref() {
+            count.set_label(&reaction.total_count().to_string());
+        }
+        self.unset_state_flags(gtk::StateFlags::ACTIVE);
+        self.update_classes(message, reaction);
     }
 
     /// A primary click or tap: toggles the reaction. Paid reactions go through
@@ -378,12 +417,43 @@ impl MessageReactions {
         }
         imp.message.set(message);
 
-        for chip in imp.chips.take() {
-            chip.unparent();
-        }
+        let mut old_chips = imp.chips.take();
         if let Some(message) = message {
             let reactions = message.interaction_info().reactions();
-            self.splice(0, 0, reactions.n_items());
+            let mut previous: Option<ReactionChip> = None;
+            let chips: Vec<ReactionChip> = (0..reactions.n_items())
+                .filter_map(|index| reactions.item(index).and_downcast::<model::MessageReaction>())
+                .map(|reaction| {
+                    // A reaction that was just added plays its animation,
+                    // which only a new chip starts.
+                    let reusable = if reaction.should_animate() {
+                        None
+                    } else {
+                        old_chips.iter().position(|chip| chip.fits(&reaction))
+                    };
+                    let chip = match reusable {
+                        Some(index) => {
+                            let chip = old_chips.remove(index);
+                            chip.rebind(message, &reaction);
+                            chip
+                        }
+                        None => ReactionChip::new(message, &reaction),
+                    };
+                    // Keeps the child order that of the reaction list.
+                    if chip.parent().is_none()
+                        || chip.prev_sibling() != previous.clone().and_upcast::<gtk::Widget>()
+                    {
+                        chip.insert_after(self, previous.as_ref());
+                    }
+                    previous = Some(chip.clone());
+                    chip
+                })
+                .collect();
+            imp.chips.replace(chips);
+            self.queue_resize();
+        }
+        for chip in old_chips {
+            chip.unparent();
         }
         self.set_visible(!imp.chips.borrow().is_empty());
     }

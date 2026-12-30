@@ -134,6 +134,9 @@ pub(crate) enum Align {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct RowCost {
     pub(crate) kind: Option<RowKind>,
+    /// The type of the message's content widget and how many messages the
+    /// item holds (an album's cells), for a message row.
+    pub(crate) content: Option<(glib::Type, usize)>,
     pub(crate) pooled: bool,
     pub(crate) create_us: i64,
     pub(crate) bind_us: i64,
@@ -677,6 +680,7 @@ mod imp {
             if let Some(log) = self.cost_log.borrow().as_ref() {
                 (log.0)(&RowCost {
                     kind: Some(kind),
+                    content: item.row().content_kind(),
                     pooled: was_pooled,
                     create_us: created - start,
                     bind_us: bound - created,
@@ -687,6 +691,7 @@ mod imp {
         }
 
         fn measure_item(&self, item: &HistoryListItem) -> i32 {
+            let _timer = crate::utils::stall_stats::scope("history.row.measure");
             let (_, natural, _, _) = item.measure(gtk::Orientation::Vertical, self.lane.get().max(1));
             natural.max(0)
         }
@@ -939,11 +944,39 @@ mod imp {
             self.sync_facade();
         }
 
+        /// Whether the place in the window where a change of the model at
+        /// `position` begins is farther from the viewport than rows are
+        /// mapped: nothing that happens there can be seen.
+        fn off_screen(&self, position: u32) -> bool {
+            let window = self.window.borrow();
+            let Some(index) = window.index_of(position) else {
+                return false;
+            };
+            let y = window.row_top(index) - self.current_value();
+            let margin = window.page() * MAP_AHEAD_SCREENS;
+            y < -margin || y > window.page() + margin
+        }
+
         fn items_changed(&self, position: u32, removed: u32, added: u32) {
+            // New items between realised rows are realised at once only
+            // where that shows. A page of history lands between the last
+            // realised message and the spacer at the end of the model, with
+            // the window realised that far ahead of the viewport; in a
+            // channel of albums a page is a handful of items, and realising
+            // them here, outside the frame's budget, was a stall of several
+            // rows' worth for every page (4 ms on average and up to 10 ms on
+            // the touch rig). Away from the viewport the rows behind the
+            // new items are given up instead and everything comes back
+            // within the budget.
+            let inline_max = if self.off_screen(position) {
+                0
+            } else {
+                INLINE_MAX
+            };
             let splice = self
                 .window
                 .borrow_mut()
-                .splice(position, removed, added, INLINE_MAX);
+                .splice(position, removed, added, inline_max);
             let mut gone: Vec<HistoryListItem> = Vec::new();
             {
                 let mut rows = self.rows.borrow_mut();

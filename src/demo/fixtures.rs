@@ -1190,6 +1190,7 @@ impl World {
                 ALICE | DARIA => &[&hiking, &people],
                 BORIS | CHEN => &[&people, &work],
                 BOT => &[&bots],
+                feed::FEED_CHAT => &[&news],
                 id if id > 0 && id != ME => &[&people],
                 _ => &[],
             };

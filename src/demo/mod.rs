@@ -23,6 +23,7 @@
 
 mod emoji;
 mod extras;
+mod feed;
 mod fixtures;
 mod late;
 mod messages;
@@ -347,6 +348,7 @@ impl World {
         world.populate_touch_lab();
         world.populate_late_lab();
         world.populate_emoji_lab();
+        world.populate_feed();
         world.finish_fixtures();
         world
     }

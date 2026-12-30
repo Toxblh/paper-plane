@@ -2264,10 +2264,16 @@ impl Row {
         }
     }
 
+    /// The type of the content widget, for the cost log.
+    pub(crate) fn content_type(&self) -> Option<glib::Type> {
+        self.imp().content.borrow().as_ref().map(|content| content.type_())
+    }
+
     fn update_specific_content<M, B>(&self, message: &M)
     where
         B: MessageBaseExt<Message = M>,
     {
+        let _timer = utils::stall_stats::scope_variant("message.content", &B::static_type());
         let imp = self.imp();
         let current = imp.content.borrow().clone();
         if let Some(content) = current.as_ref().and_then(|c| c.downcast_ref::<B>()) {
