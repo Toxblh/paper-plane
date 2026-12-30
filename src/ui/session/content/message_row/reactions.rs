@@ -368,7 +368,12 @@ impl MessageReactions {
     /// the first reaction of a message.
     pub(crate) fn set_message(&self, message: Option<&model::Message>) {
         let imp = self.imp();
-        if imp.message.upgrade().as_ref() == message {
+        // A message that is gone reads as `None` here, with its chips still
+        // shown (a recycled row whose chat was closed): nothing to do only
+        // when there are no chips either.
+        if imp.message.upgrade().as_ref() == message
+            && (message.is_some() || imp.chips.borrow().is_empty())
+        {
             return;
         }
         imp.message.set(message);

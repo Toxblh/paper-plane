@@ -121,6 +121,11 @@ impl<K: Hash + Eq + Clone, V: Clone> LruBytes<K, V> {
         }
     }
 
+    /// The keys held, in no particular order. Looking does not count as use.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &K> {
+        self.entries.keys()
+    }
+
     /// Changes the budget, evicting down to it.
     pub(crate) fn set_budget(&mut self, budget: usize) {
         self.budget = budget;

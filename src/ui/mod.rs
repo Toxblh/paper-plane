@@ -9,6 +9,7 @@ mod proxy_editor;
 mod proxy_row;
 mod proxy_window;
 mod session;
+pub(crate) mod style_scope;
 pub(crate) mod touch_mode;
 mod window;
 

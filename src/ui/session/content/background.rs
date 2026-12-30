@@ -20,14 +20,35 @@
 //! Drawing: a pattern or a wallpaper is composed (fill, pattern, dimming) once
 //! into a texture of the widget's size and drawn as one textured quad per
 //! frame, because the history scrolls over it and damages the whole viewport.
-//! The texture is rebuilt when the size, the scale or the background changes.
 //! A plain fill is cheap already and is drawn directly. The gradient shift on
 //! a sent message cross-fades the previous picture into the new one, so it
 //! composes once per send, not once per frame.
+//!
+//! Composing is a full offscreen render that waits for the GPU
+//! (`gsk_renderer_render_texture`: render, sync, wait), tens of milliseconds
+//! on a phone, so it must not happen while a chat is being opened:
+//!
+//! - The composed textures live in a small cache of the application
+//!   ([`COMPOSED_CACHE_BYTES`], least recently used first out), keyed by what
+//!   the picture shows ([`PictureKey`]) and by its size and scale
+//!   ([`ComposedKey`]). They survive a chat switch and the widget being
+//!   hidden, and chats with the same background share them. The size is part
+//!   of the key because the area differs from chat to chat (a pinned message
+//!   bar takes some of it).
+//! - A frame never composes. When the texture of the right size is missing,
+//!   the frame draws the nearest cached size of the same picture (cropped
+//!   when it covers the area, stretched otherwise), or the layers themselves
+//!   when there is none, and the texture is composed [`COMPOSE_DELAY`] after
+//!   the size last changed, between frames.
+//! - The background a chat starts with is composed ahead once, shortly after
+//!   start-up, at the size of the window ([`imp::Background::prewarm`]).
+//! - A background whose file is still being decoded is drawn from the cache
+//!   meanwhile if it was composed before.
 
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
+use std::time::Duration;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -64,6 +85,24 @@ const BLUR_SIGMA: f32 = 12.0;
 const WALLPAPER_MAX_SIDE: u32 = 2560;
 
 const TGV_MIME_TYPE: &str = "application/x-tgwallpattern";
+
+/// What the cache of composed backgrounds may keep alive, counted at four
+/// bytes per pixel: three to four pictures of a phone screen (1080×2340 is
+/// 10 MiB), one of a 4K window.
+const COMPOSED_CACHE_BYTES: usize = 40 * 1024 * 1024;
+/// How long the size must have held before the background is composed for
+/// it: past the frames of a chat being opened and of a window being resized.
+const COMPOSE_DELAY: Duration = Duration::from_millis(150);
+/// How often, and how many times, the start-up composition looks for a
+/// renderer (the window is not realized when the widget is built).
+const PREWARM_INTERVAL: Duration = Duration::from_millis(400);
+const PREWARM_TRIES: u32 = 25;
+
+thread_local! {
+    /// The composed backgrounds, see the module docs.
+    static COMPOSED: RefCell<utils::texture_cache::LruBytes<CacheKey, gdk::Texture>> =
+        RefCell::new(utils::texture_cache::LruBytes::new(COMPOSED_CACHE_BYTES));
+}
 
 /// How the area is filled under a pattern (or alone).
 #[derive(Debug, Clone, PartialEq)]
@@ -226,7 +265,7 @@ fn builtin_pattern_look(dark: bool) -> PatternLook {
 
 /// What a composed background texture was rendered for: the widget size in
 /// logical pixels and the surface scale (in 1/1000, fractional scales differ).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ComposedKey {
     width: i32,
     height: i32,
@@ -268,6 +307,113 @@ impl ComposedKey {
     }
 }
 
+/// Where a picture comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Source {
+    /// The built-in pattern over the built-in gradient of a colour scheme.
+    Builtin { dark: bool },
+    /// A TDLib background: its id, and its type and file as text (colours,
+    /// intensity, blur; no type of TDLib's is hashable).
+    Td { id: i64, look: String },
+}
+
+impl Source {
+    pub(crate) fn from_td(background: &tdlib::types::Background) -> Self {
+        let file = background
+            .document
+            .as_ref()
+            .map(|document| document.document.remote.unique_id.as_str())
+            .unwrap_or_default();
+        Self::Td {
+            id: background.id,
+            look: format!("{:?} {file}", background.r#type),
+        }
+    }
+}
+
+/// What a composed picture shows, whatever its size.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct PictureKey {
+    pub(crate) source: Source,
+    /// Percent of black over the picture.
+    pub(crate) dimming: i32,
+    /// The position of the freeform gradient.
+    pub(crate) phase: u32,
+}
+
+/// One texture of the cache.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CacheKey {
+    picture: PictureKey,
+    size: ComposedKey,
+}
+
+/// What a composed texture of this size keeps alive.
+pub(crate) fn composed_cost(size: ComposedKey) -> usize {
+    let (width, height) = size.pixel_size();
+    width as usize * height as usize * 4
+}
+
+/// The cached size to draw while `wanted` is not composed yet: of the same
+/// scale if there is one, then one that covers the wanted area (the smallest
+/// such), then the largest.
+pub(crate) fn best_stale(
+    wanted: ComposedKey,
+    candidates: impl Iterator<Item = ComposedKey>,
+) -> Option<ComposedKey> {
+    let area = |key: &ComposedKey| i64::from(key.width) * i64::from(key.height);
+    candidates.max_by_key(|key| {
+        let covers = key.width >= wanted.width && key.height >= wanted.height;
+        (
+            key.scale_milli == wanted.scale_milli,
+            covers,
+            if covers { -area(key) } else { area(key) },
+        )
+    })
+}
+
+/// The size at which a texture that covers `stale` widget units is drawn
+/// from the top left corner of a `wanted` area: as it is when it covers the
+/// area (the pattern then lies where the right texture will put it, only the
+/// gradient is that of another height), scaled up to cover it otherwise.
+pub(crate) fn stale_draw_size(wanted: (f32, f32), stale: (f32, f32)) -> (f32, f32) {
+    if stale.0 <= 0.0 || stale.1 <= 0.0 {
+        return wanted;
+    }
+    let scale = (wanted.0 / stale.0).max(wanted.1 / stale.1).max(1.0);
+    (stale.0 * scale, stale.1 * scale)
+}
+
+/// The cached texture of `picture` for `size`, or failing that of another
+/// size (see [`best_stale`]), with the size it was composed for.
+fn cached_composed(picture: &PictureKey, size: ComposedKey) -> Option<(ComposedKey, gdk::Texture)> {
+    COMPOSED.with_borrow_mut(|cache| {
+        let mut key = CacheKey {
+            picture: picture.clone(),
+            size,
+        };
+        if let Some(texture) = cache.get(&key) {
+            return Some((size, texture));
+        }
+        key.size = best_stale(
+            size,
+            cache
+                .keys()
+                .filter(|key| key.picture == *picture)
+                .map(|key| key.size),
+        )?;
+        cache.get(&key).map(|texture| (key.size, texture))
+    })
+}
+
+fn is_composed(picture: &PictureKey, size: Option<ComposedKey>) -> bool {
+    COMPOSED.with_borrow(|cache| {
+        cache
+            .keys()
+            .any(|key| key.picture == *picture && size.is_none_or(|size| key.size == size))
+    })
+}
+
 /// A decoded pattern and the size of one tile in widget units.
 #[derive(Debug, Clone)]
 struct Pattern {
@@ -289,11 +435,18 @@ mod imp {
         pub(super) gradient_texture: RefCell<Option<gdk::Texture>>,
         pub(super) builtin_pattern: OnceCell<gdk::Texture>,
 
-        /// The composed pattern/wallpaper background, see the module docs.
-        pub(super) composed: RefCell<Option<(ComposedKey, gdk::Texture)>>,
-        /// The key of the previous frame: the texture is composed only once
-        /// the size has stopped changing.
-        pub(super) settling: Cell<Option<ComposedKey>>,
+        /// Where the fill, pattern and wallpaper above come from: with the
+        /// dimming and the phase, the key of their composed picture.
+        pub(super) source: RefCell<Source>,
+        /// The applied background while its file is being decoded: its
+        /// composed picture is drawn from the cache if it is there, instead
+        /// of what the fields above still hold.
+        pub(super) ahead: RefCell<Option<Source>>,
+        /// The size of the last frame.
+        pub(super) last_size: Cell<Option<ComposedKey>>,
+        /// The size waiting to be composed, and the timer that will do it.
+        pub(super) wanted: Cell<Option<ComposedKey>>,
+        pub(super) compose_timer: RefCell<Option<glib::SourceId>>,
         /// The picture before the running gradient shift, faded out under
         /// the new one.
         pub(super) previous: RefCell<Option<gdk::Texture>>,
@@ -325,8 +478,11 @@ mod imp {
                 dimming: Default::default(),
                 gradient_texture: Default::default(),
                 builtin_pattern: Default::default(),
-                composed: Default::default(),
-                settling: Default::default(),
+                source: RefCell::new(Source::Builtin { dark: false }),
+                ahead: Default::default(),
+                last_size: Default::default(),
+                wanted: Default::default(),
+                compose_timer: Default::default(),
                 previous: Default::default(),
                 animation: Default::default(),
                 progress: Cell::new(1.0),
@@ -413,19 +569,45 @@ mod imp {
             self.animation.set(animation.upcast()).unwrap();
 
             obj.refresh();
+
+            // Compose the background the first chat will show before it is
+            // opened. The window is realized some time after this.
+            let mut tries = 0;
+            glib::timeout_add_local_full(
+                PREWARM_INTERVAL,
+                glib::Priority::LOW,
+                clone!(
+                    #[weak]
+                    obj,
+                    #[upgrade_or]
+                    glib::ControlFlow::Break,
+                    move || {
+                        tries += 1;
+                        if obj.imp().prewarm() || tries >= PREWARM_TRIES {
+                            glib::ControlFlow::Break
+                        } else {
+                            glib::ControlFlow::Continue
+                        }
+                    }
+                ),
+            );
         }
 
         fn dispose(&self) {
+            if let Some(timer) = self.compose_timer.take() {
+                timer.remove();
+            }
             self.obj().disconnect_sources();
         }
     }
 
     impl WidgetImpl for Background {
         fn unrealize(&self) {
-            // The textures belong to the renderer that is going away.
-            self.composed.take();
+            // A shift in flight is not worth keeping. The composed textures
+            // stay: they are in memory, in a dmabuf or in the GL context all
+            // the windows of the display share, none of which goes away with
+            // this widget's renderer.
             self.previous.take();
-            self.settling.set(None);
             self.parent_unrealize();
         }
 
@@ -447,17 +629,18 @@ mod imp {
                 }
 
                 let composable = self.is_composable();
-                match composable
-                    .then(|| self.composed_texture(width, height))
-                    .flatten()
-                {
+                let composed = self.composed_for_frame(width, height, composable);
+                match &composed {
                     Some((key, texture)) => {
-                        let (w, h) = key.logical_size();
+                        let (w, h) = stale_draw_size(
+                            (width as f32, height as f32),
+                            key.logical_size(),
+                        );
                         snapshot.push_clip(&bounds);
-                        snapshot.append_texture(&texture, &graphene::Rect::new(0.0, 0.0, w, h));
+                        snapshot.append_texture(texture, &graphene::Rect::new(0.0, 0.0, w, h));
                         snapshot.pop();
                     }
-                    // A plain fill, or a size that is still changing.
+                    // A plain fill, or a picture that was never composed.
                     None => self.snapshot_layers(snapshot, &bounds, composable),
                 }
 
@@ -468,7 +651,7 @@ mod imp {
                 // A composed picture (and the `previous` of one) carries its
                 // dimming; a plain fill is dimmed here, over both.
                 let dimming = self.dimming.get();
-                if !composable && dimming > 0.0 {
+                if composed.is_none() && !composable && dimming > 0.0 {
                     snapshot.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, dimming), &bounds);
                 }
             }
@@ -488,56 +671,130 @@ mod imp {
             self.wallpaper.borrow().is_some() || self.pattern.borrow().is_some()
         }
 
-        /// Forgets the composed picture; the next frame composes it anew.
-        pub(super) fn invalidate(&self) {
-            self.composed.take();
-            self.gradient_texture.take();
+        /// The key of the picture the fill, pattern and wallpaper make.
+        pub(super) fn picture_key(&self) -> PictureKey {
+            PictureKey {
+                source: self.source.borrow().clone(),
+                dimming: (self.dimming.get() * 100.0).round() as i32,
+                phase: self.phase.get(),
+            }
         }
 
-        /// The composed background for the current size and scale, rendered
-        /// now if it is missing. `None` while the size is changing from frame
-        /// to frame (the caller then draws the layers directly) or without a
-        /// renderer.
-        fn composed_texture(&self, width: i32, height: i32) -> Option<(ComposedKey, gdk::Texture)> {
+        /// The size and scale a texture for a `width`×`height` widget has.
+        fn size_key(&self, width: i32, height: i32) -> ComposedKey {
             let widget = self.obj();
-            let native = widget.native()?;
-            let scale = native.surface().map_or_else(
-                || f64::from(widget.scale_factor()),
-                |surface| surface.scale(),
-            );
-            let key = ComposedKey::new(width, height, scale);
+            let scale = widget
+                .native()
+                .and_then(|native| native.surface())
+                .map_or_else(
+                    || f64::from(widget.scale_factor()),
+                    |surface| surface.scale(),
+                );
+            ComposedKey::new(width, height, scale)
+        }
 
-            if let Some((cached_key, texture)) = &*self.composed.borrow()
-                && *cached_key == key
-            {
-                return Some((key, texture.clone()));
+        /// The texture a frame draws, with the size it was composed for:
+        /// the one for this size, or another size of the same picture until
+        /// this one is composed (which is asked for here, not done). `None`
+        /// when the layers are to be drawn: a plain fill, or a picture that
+        /// was never composed.
+        fn composed_for_frame(
+            &self,
+            width: i32,
+            height: i32,
+            composable: bool,
+        ) -> Option<(ComposedKey, gdk::Texture)> {
+            let size = self.size_key(width, height);
+            self.last_size.set(Some(size));
+
+            // The background whose file is still being decoded, if it was
+            // composed before. Nothing can be composed for it yet.
+            let ahead = self.ahead.borrow().clone();
+            if let Some(source) = ahead {
+                let picture = PictureKey {
+                    source,
+                    ..self.picture_key()
+                };
+                if let Some(composed) = cached_composed(&picture, size) {
+                    return Some(composed);
+                }
             }
 
-            if self.settling.replace(Some(key)) != Some(key) {
-                // First frame at this size: during a resize the next frame
-                // has another size, and composing each of them would cost
-                // more than it saves. Come back when the size holds.
-                self.composed.take();
-                glib::idle_add_local_once(clone!(
-                    #[weak]
-                    widget,
-                    move || widget.queue_draw()
-                ));
+            if !composable {
                 return None;
             }
+            let composed = cached_composed(&self.picture_key(), size);
+            if composed.as_ref().is_none_or(|(key, _)| *key != size) {
+                self.compose_later(size);
+            }
+            composed
+        }
 
-            let renderer = native.renderer()?;
-            let (logical_width, logical_height) = key.logical_size();
-            let (pixel_width, pixel_height) = key.pixel_size();
+        /// Composes the picture for `size` once that size has been asked for
+        /// [`COMPOSE_DELAY`] long without another one in between.
+        fn compose_later(&self, size: ComposedKey) {
+            if self.wanted.get() == Some(size) && self.compose_timer.borrow().is_some() {
+                return;
+            }
+            self.wanted.set(Some(size));
+            if let Some(timer) = self.compose_timer.take() {
+                timer.remove();
+            }
+            let obj = self.obj();
+            let timer = glib::timeout_add_local_full(
+                COMPOSE_DELAY,
+                glib::Priority::LOW,
+                clone!(
+                    #[weak]
+                    obj,
+                    #[upgrade_or]
+                    glib::ControlFlow::Break,
+                    move || {
+                        let imp = obj.imp();
+                        // The source is gone when this returns.
+                        imp.compose_timer.take();
+                        if let Some(size) = imp.wanted.take()
+                            && imp.compose(size)
+                        {
+                            obj.queue_draw();
+                        }
+                        glib::ControlFlow::Break
+                    }
+                ),
+            );
+            self.compose_timer.replace(Some(timer));
+        }
+
+        /// Renders the picture for `size` into the cache, unless it is there
+        /// or there is nothing to compose or no renderer. Returns whether the
+        /// cache has it now. Never called from a frame: the renderer waits
+        /// for the GPU.
+        pub(super) fn compose(&self, size: ComposedKey) -> bool {
+            if !self.is_composable() {
+                return false;
+            }
+            let picture = self.picture_key();
+            if is_composed(&picture, Some(size)) {
+                return true;
+            }
+            let Some(renderer) = self.obj().native().and_then(|native| native.renderer()) else {
+                return false;
+            };
+
+            let _timer = utils::stall_stats::scope("background.compose");
+            let (logical_width, logical_height) = size.logical_size();
+            let (pixel_width, pixel_height) = size.pixel_size();
 
             let offscreen = gtk::Snapshot::new();
-            offscreen.scale(key.scale(), key.scale());
+            offscreen.scale(size.scale(), size.scale());
             self.snapshot_layers(
                 &offscreen,
                 &graphene::Rect::new(0.0, 0.0, logical_width, logical_height),
                 true,
             );
-            let node = offscreen.to_node()?;
+            let Some(node) = offscreen.to_node() else {
+                return false;
+            };
             let texture = renderer.render_texture(
                 node,
                 Some(&graphene::Rect::new(
@@ -548,8 +805,32 @@ mod imp {
                 )),
             );
 
-            self.composed.replace(Some((key, texture.clone())));
-            Some((key, texture))
+            COMPOSED.with_borrow_mut(|cache| {
+                cache.insert(CacheKey { picture, size }, texture, composed_cost(size))
+            })
+        }
+
+        /// Composes the current picture at the size of the window, if it was
+        /// never composed at any size: a chat that is opened later then has
+        /// a texture to draw at once (cropped to its area) instead of the
+        /// layers. Returns `false` while there is no renderer to do it with.
+        pub(super) fn prewarm(&self) -> bool {
+            if !self.is_composable() || is_composed(&self.picture_key(), None) {
+                return true;
+            }
+            let widget = self.obj();
+            let Some(root) = widget.root() else {
+                return false;
+            };
+            let (width, height) = (root.width(), root.height());
+            let has_renderer = widget
+                .native()
+                .is_some_and(|native| native.renderer().is_some());
+            if width <= 0 || height <= 0 || !has_renderer {
+                return false;
+            }
+            self.compose(self.size_key(width, height));
+            true
         }
 
         /// The background drawn layer by layer: the wallpaper, or the fill
@@ -768,11 +1049,10 @@ impl Background {
         let animation = imp.animation.get().unwrap();
         if animation.state() != adw::AnimationState::Playing {
             // What is on screen now fades out under the next phase.
+            let size = imp.last_size.get();
             let previous = if imp.is_composable() {
-                imp.composed
-                    .borrow()
-                    .as_ref()
-                    .map(|(_, texture)| texture.clone())
+                size.and_then(|size| cached_composed(&imp.picture_key(), size))
+                    .map(|(_, texture)| texture)
             } else {
                 imp.gradient_texture.borrow().clone()
             };
@@ -781,7 +1061,12 @@ impl Background {
             // the one a step back.
             imp.phase
                 .set((imp.phase.get() + freeform_gradient::PHASES - 1) % freeform_gradient::PHASES);
-            imp.invalidate();
+            imp.gradient_texture.take();
+            // Composed here, before the frame that starts the fade, not in
+            // it and not a moment later: the fade is between two textures.
+            if let Some(size) = size {
+                imp.compose(size);
+            }
 
             match previous {
                 Some(previous) => {
@@ -900,10 +1185,11 @@ impl Background {
 
         let generation = imp.generation.get().wrapping_add(1);
         imp.generation.set(generation);
+        // The dimming is part of the composed picture (of its key), and a
+        // wallpaper that is still loading keeps the old picture with the new
+        // dimming.
         imp.dimming.set(dimming as f32 / 100.0);
-        // The dimming is part of the composed picture, and a wallpaper that is
-        // still loading keeps the old picture with the new dimming.
-        imp.invalidate();
+        imp.ahead.take();
         self.queue_draw();
 
         let Some(background) = background else {
@@ -911,19 +1197,30 @@ impl Background {
             return;
         };
 
+        let source = Source::from_td(&background);
         match Look::from_td(&background.r#type) {
-            Look::Fill(fill) => self.show(fill, None, None),
+            Look::Fill(fill) => self.show(fill, None, None, source),
             Look::Pattern { fill, look } => {
                 // The fill is right at once; the pattern joins when decoded.
-                self.show(fill, None, None);
+                // If this background was composed before, that picture is
+                // drawn meanwhile.
+                self.show(fill, None, None, source.clone());
                 if let Some(document) = background.document {
-                    self.load_document(generation, document, LoadKind::Pattern(look));
+                    imp.ahead.replace(Some(source.clone()));
+                    self.load_document(generation, document, LoadKind::Pattern(look), source);
                 }
             }
             Look::Wallpaper { blurred } => match background.document {
-                // The previous picture stays until the wallpaper is decoded.
+                // The previous picture stays until the wallpaper is decoded,
+                // unless this one was composed before.
                 Some(document) => {
-                    self.load_document(generation, document, LoadKind::Wallpaper { blurred })
+                    imp.ahead.replace(Some(source.clone()));
+                    self.load_document(
+                        generation,
+                        document,
+                        LoadKind::Wallpaper { blurred },
+                        source,
+                    )
                 }
                 None => self.show_builtin(dark),
             },
@@ -946,16 +1243,36 @@ impl Background {
             texture,
             look: builtin_pattern_look(dark),
         };
-        self.show(builtin_fill(dark), Some(pattern), None);
+        self.show(
+            builtin_fill(dark),
+            Some(pattern),
+            None,
+            Source::Builtin { dark },
+        );
     }
 
-    fn show(&self, fill: Fill, pattern: Option<Pattern>, wallpaper: Option<gdk::Texture>) {
+    /// Replaces what is drawn; `source` says where it comes from (the key
+    /// of its composed picture).
+    fn show(
+        &self,
+        fill: Fill,
+        pattern: Option<Pattern>,
+        wallpaper: Option<gdk::Texture>,
+        source: Source,
+    ) {
         let imp = self.imp();
 
+        // The picture drawn ahead of its file is the one shown now.
+        if imp.ahead.borrow().as_ref() == Some(&source)
+            && (pattern.is_some() || wallpaper.is_some())
+        {
+            imp.ahead.take();
+        }
         imp.fill.replace(fill);
         imp.pattern.replace(pattern);
         imp.wallpaper.replace(wallpaper);
-        imp.invalidate();
+        imp.source.replace(source);
+        imp.gradient_texture.take();
         // A shift in flight belongs to the picture that is gone.
         if imp.previous.take().is_some()
             && let Some(animation) = imp.animation.get()
@@ -967,7 +1284,13 @@ impl Background {
 
     /// Downloads (if needed) and decodes the file of a pattern or wallpaper,
     /// then shows it unless another background was chosen meanwhile.
-    fn load_document(&self, generation: u64, document: tdlib::types::Document, kind: LoadKind) {
+    fn load_document(
+        &self,
+        generation: u64,
+        document: tdlib::types::Document,
+        kind: LoadKind,
+        source: Source,
+    ) {
         let Some(session) = self.imp().session.upgrade() else {
             return;
         };
@@ -1029,11 +1352,11 @@ impl Background {
                             look,
                         };
                         let fill = imp.fill.borrow().clone();
-                        obj.show(fill, Some(pattern), None);
+                        obj.show(fill, Some(pattern), None, source);
                     }
                     LoadKind::Wallpaper { .. } => {
                         let fill = imp.fill.borrow().clone();
-                        obj.show(fill, None, Some(texture));
+                        obj.show(fill, None, Some(texture), source);
                     }
                 }
             }
@@ -1272,6 +1595,115 @@ mod tests {
         assert_eq!(key, ComposedKey::new(360, 660, 2.0));
         assert_ne!(key, ComposedKey::new(360, 400, 2.0));
         assert_ne!(key, ComposedKey::new(360, 660, 1.75));
+    }
+
+    fn picture(id: i64, phase: u32) -> PictureKey {
+        PictureKey {
+            source: Source::Td {
+                id,
+                look: String::new(),
+            },
+            dimming: 0,
+            phase,
+        }
+    }
+
+    #[test]
+    fn stale_size_prefers_scale_then_cover_then_area() {
+        let wanted = ComposedKey::new(432, 789, 2.0);
+        let taller = ComposedKey::new(432, 843, 2.0);
+        let window = ComposedKey::new(432, 889, 2.0);
+        let smaller = ComposedKey::new(432, 600, 2.0);
+        let other_scale = ComposedKey::new(432, 789, 1.0);
+
+        assert_eq!(best_stale(wanted, std::iter::empty()), None);
+        // The smallest one that covers the area.
+        assert_eq!(
+            best_stale(wanted, [window, smaller, taller].into_iter()),
+            Some(taller)
+        );
+        // None covers it: the largest.
+        assert_eq!(
+            best_stale(window, [smaller, wanted].into_iter()),
+            Some(wanted)
+        );
+        // The same scale first, even when it does not cover.
+        assert_eq!(
+            best_stale(window, [other_scale, smaller].into_iter()),
+            Some(smaller)
+        );
+        assert_eq!(
+            best_stale(wanted, [other_scale].into_iter()),
+            Some(other_scale)
+        );
+    }
+
+    #[test]
+    fn stale_texture_is_cropped_or_stretched_to_cover() {
+        // Covers the area: drawn as it is (and clipped by the caller).
+        assert_eq!(
+            stale_draw_size((432.0, 789.0), (432.0, 843.0)),
+            (432.0, 843.0)
+        );
+        // The same size.
+        assert_eq!(
+            stale_draw_size((432.0, 789.0), (432.0, 789.0)),
+            (432.0, 789.0)
+        );
+        // Too short: scaled up until it covers, keeping its shape.
+        let (width, height) = stale_draw_size((432.0, 889.0), (432.0, 800.0));
+        assert!((height - 889.0).abs() < 0.01 && width > 432.0);
+        assert!((width / height - 432.0 / 800.0).abs() < 0.001);
+        // Nothing to scale.
+        assert_eq!(stale_draw_size((10.0, 20.0), (0.0, 0.0)), (10.0, 20.0));
+    }
+
+    #[test]
+    fn pictures_differ_by_source_dimming_and_phase() {
+        assert_eq!(picture(1, 0), picture(1, 0));
+        assert_ne!(picture(1, 0), picture(2, 0));
+        assert_ne!(picture(1, 0), picture(1, 1));
+        assert_ne!(
+            picture(1, 0),
+            PictureKey {
+                dimming: 40,
+                ..picture(1, 0)
+            }
+        );
+        assert_ne!(
+            Source::Builtin { dark: false },
+            Source::Builtin { dark: true }
+        );
+    }
+
+    #[test]
+    fn composed_cache_is_bounded_and_keeps_the_recent() {
+        let size = ComposedKey::new(1080, 2340, 1.0);
+        let cost = composed_cost(size);
+        assert_eq!(cost, 1080 * 2340 * 4);
+        // "A couple of entries" of a phone screen, not more.
+        assert!((2..=4).contains(&(COMPOSED_CACHE_BYTES / cost)));
+
+        let mut cache = utils::texture_cache::LruBytes::<CacheKey, u32>::new(3 * cost);
+        let key = |id| CacheKey {
+            picture: picture(id, 0),
+            size,
+        };
+        for id in 1..=3 {
+            assert!(cache.insert(key(id), id as u32, cost));
+        }
+        // The first is used again, so the fourth pushes the second out.
+        assert_eq!(cache.get(&key(1)), Some(1));
+        assert!(cache.insert(key(4), 4, cost));
+        let mut ids: Vec<_> = cache
+            .keys()
+            .map(|key| match key.picture.source {
+                Source::Td { id, .. } => id,
+                Source::Builtin { .. } => 0,
+            })
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 3, 4]);
     }
 
     #[test]

@@ -11,9 +11,11 @@
 //!   needs are realised at once, whatever they cost. The range that can be
 //!   scrolled is the realised rows, so a view cannot be scrolled into rows
 //!   that are not there: it rests at the edge until they are.
-//! - A row is allocated (laid out) when it first comes on screen, and is not
-//!   child-visible while it is off screen: an off-screen row is unmapped and
-//!   does no work.
+//! - A row is allocated (laid out) when it first comes within a screen of the
+//!   viewport ([`MAP_AHEAD_SCREENS`]), and is not child-visible farther away:
+//!   such a row is unmapped and does no work. The screen of margin is there
+//!   because a mapped row loads its media, which should be done by the time
+//!   it scrolls in.
 //! - Rows far behind the viewport are dropped a few per frame and wait in a
 //!   pool by kind (message bubble, event line); a new row of that kind
 //!   rebinds a waiting one. A waiting row stays a child of the list, not
@@ -39,6 +41,7 @@ use std::collections::VecDeque;
 use std::sync::OnceLock;
 
 use glib::clone;
+use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
 use gtk::graphene;
@@ -73,6 +76,15 @@ const POOL_MESSAGES: usize = 160;
 const POOL_OTHERS: usize = 24;
 /// How long the pool outlives a list that is no longer shown.
 const POOL_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+/// Rows this many viewport heights above and below the screen are mapped
+/// too. A mapped row loads what it shows (pictures are decoded, covers and
+/// previews fetched), so that is done when it scrolls in, and a row that
+/// changes its height when it has loaded does so where nobody sees it.
+const MAP_AHEAD_SCREENS: f64 = 1.0;
+/// How long the view has to rest, with no finger or button down, before
+/// the origin of the content coordinates is put back on the viewport
+/// (see `rebase`), in µs. Longer than GTK's spring back from an overshoot.
+const REBASE_REST_US: i64 = 1_000_000;
 /// How long the view has to rest before spare rows are made, in µs.
 const SPARE_REST_US: i64 = 250_000;
 
@@ -95,6 +107,14 @@ fn budget() -> i64 {
 fn ahead_screens() -> f64 {
     static AHEAD: OnceLock<f64> = OnceLock::new();
     *AHEAD.get_or_init(|| env_number("PAPER_PLANE_HISTORY_AHEAD").map_or(4.0, |value| value.max(0.5)))
+}
+
+/// Whether rows that are not in use are kept hidden for reuse and spare ones
+/// are made while the view rests (`PAPER_PLANE_HISTORY_SPARES=0` switches
+/// both off, to measure what they are worth).
+fn spares() -> bool {
+    static SPARES: OnceLock<bool> = OnceLock::new();
+    *SPARES.get_or_init(|| env_number("PAPER_PLANE_HISTORY_SPARES").is_none_or(|value| value != 0.0))
 }
 
 /// Where [`HistoryList::scroll_to`] puts an item.
@@ -254,6 +274,14 @@ mod imp {
         pub(super) pool_timer: RefCell<Option<glib::SourceId>>,
         /// When the view last moved (monotonic, µs).
         pub(super) moved_at: Cell<i64>,
+        /// The origin of the content coordinates is to be put on the top of
+        /// the viewport at the next layout.
+        pub(super) rebase: Cell<bool>,
+        pub(super) rebase_timer: RefCell<Option<glib::SourceId>>,
+        /// A finger or a button is down somewhere in the window, and the
+        /// controller on the window that says so.
+        pub(super) pressed: Cell<bool>,
+        pub(super) press_watch: RefCell<Option<(gtk::Widget, gtk::EventController)>>,
         pub(super) frame_stats: Cell<FrameStats>,
         pub(super) cost_log: RefCell<Option<CostLog>>,
         /// Frames in which the view rested on an edge of the realised rows
@@ -283,6 +311,10 @@ mod imp {
                 fresh: Default::default(),
                 pool_timer: Default::default(),
                 moved_at: Default::default(),
+                rebase: Default::default(),
+                rebase_timer: Default::default(),
+                pressed: Default::default(),
+                press_watch: Default::default(),
                 frame_stats: Default::default(),
                 cost_log: Default::default(),
                 edge_frames: Default::default(),
@@ -373,6 +405,10 @@ mod imp {
             if let Some(timer) = self.pool_timer.take() {
                 timer.remove();
             }
+            if let Some(timer) = self.rebase_timer.take() {
+                timer.remove();
+            }
+            self.unwatch_presses();
             self.set_vadjustment(None);
             if let Some((model, handler)) = self.model.take() {
                 model.disconnect(handler);
@@ -417,13 +453,19 @@ mod imp {
             if let Some(tick) = self.tick.take() {
                 tick.remove();
             }
+            if let Some(timer) = self.rebase_timer.take() {
+                timer.remove();
+            }
+            self.unwatch_presses();
             self.expire_pool();
             self.parent_unmap();
         }
 
         fn map(&self) {
             self.parent_map();
+            self.watch_presses();
             self.ensure_tick();
+            self.rebase_later();
         }
     }
 
@@ -465,8 +507,119 @@ mod imp {
             self.obj().queue_allocate();
             self.sync_facade();
             self.ensure_tick();
+            self.rebase_later();
             let elapsed = glib::monotonic_time() - start;
             self.add_stats(|stats| stats.scroll_us += elapsed);
+        }
+
+        // ---- the origin of the content coordinates ----
+        //
+        // The coordinates are stable so that a drag or a fling, which GTK
+        // computes in absolute values, is not disturbed by what lands or is
+        // dropped. But where their origin is matters to GTK too: its spring
+        // back from an overshoot (`gtk_kinetic_scrolling_tick`, GTK 4.24)
+        // clamps a distance from the edge with the adjustment's bounds, which
+        // only works while 0 is between the lower bound and the highest
+        // value. With the end of the chat at -519 a drag past it threw the
+        // view 469 px up and left the fling's tick running for good. So the
+        // origin is put on the top of the viewport whenever that is safe: for
+        // a new window, and when the view has rested with nothing pressed
+        // (GTK then holds no value of its own: it takes the adjustment's when
+        // the next drag begins). What remains is a fling that travels farther
+        // than the rows kept behind it and then runs into the end of the
+        // realised rows before it ever rests.
+
+        /// Watches every press and release in the window, from the capture
+        /// phase at its root, where no other handler can have stopped them.
+        fn watch_presses(&self) {
+            if self.press_watch.borrow().is_some() {
+                return;
+            }
+            let Some(root) = self.obj().root() else {
+                return;
+            };
+            let controller = gtk::EventControllerLegacy::new();
+            controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+            controller.connect_event(clone!(
+                #[weak(rename_to = obj)]
+                self.obj(),
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |_, event| {
+                    let imp = obj.imp();
+                    match event.event_type() {
+                        gdk::EventType::TouchBegin | gdk::EventType::ButtonPress => {
+                            imp.pressed.set(true);
+                        }
+                        gdk::EventType::TouchEnd
+                        | gdk::EventType::TouchCancel
+                        | gdk::EventType::ButtonRelease => {
+                            imp.pressed.set(false);
+                            // The fling, if one follows, starts now.
+                            imp.moved_at.set(glib::monotonic_time());
+                            imp.rebase_later();
+                        }
+                        _ => {}
+                    }
+                    glib::Propagation::Proceed
+                }
+            ));
+            root.add_controller(controller.clone());
+            self.press_watch
+                .replace(Some((root.upcast(), controller.upcast())));
+        }
+
+        /// Ends a fling that is still running, for code that is about to
+        /// put the view somewhere: GTK's deceleration writes its own next
+        /// value every frame and would take the view straight back (a
+        /// message sent a second after a flick stayed below the fold). GTK
+        /// has no call for it; switching kinetic scrolling off and on is
+        /// what cancels it. Not while a finger is down: that drag goes on.
+        pub(super) fn stop_fling(&self) {
+            if self.pressed.get() {
+                return;
+            }
+            if let Some(scrolled) = self.obj().parent().and_downcast::<gtk::ScrolledWindow>()
+                && scrolled.is_kinetic_scrolling()
+            {
+                scrolled.set_kinetic_scrolling(false);
+                scrolled.set_kinetic_scrolling(true);
+            }
+        }
+
+        fn unwatch_presses(&self) {
+            if let Some((root, controller)) = self.press_watch.take() {
+                root.remove_controller(&controller);
+            }
+            self.pressed.set(false);
+        }
+
+        /// Asks for a new origin once the view has rested.
+        fn rebase_later(&self) {
+            if self.rebase_timer.borrow().is_some() || !self.obj().is_mapped() {
+                return;
+            }
+            let timer = glib::timeout_add_local_once(
+                std::time::Duration::from_micros(REBASE_REST_US as u64 + 50_000),
+                clone!(
+                    #[weak(rename_to = obj)]
+                    self.obj(),
+                    move || {
+                        let imp = obj.imp();
+                        imp.rebase_timer.take();
+                        let rested = glib::monotonic_time() - imp.moved_at.get() >= REBASE_REST_US;
+                        if imp.pressed.get() {
+                            // The release asks again.
+                        } else if !rested {
+                            imp.rebase_later();
+                        } else if imp.current_value().floor() != 0.0 {
+                            imp.rebase.set(true);
+                            obj.queue_allocate();
+                        }
+                    }
+                ),
+            );
+            self.rebase_timer.replace(Some(timer));
         }
 
         fn ahead(&self) -> f64 {
@@ -571,7 +724,7 @@ mod imp {
             let room = if kind == RowKind::Message { POOL_MESSAGES } else { POOL_OTHERS };
             let mut resting = self.resting.borrow_mut();
             let hidden = resting.entry(kind).or_default();
-            if hidden.len() >= room {
+            if hidden.len() >= room || !spares() {
                 drop(resting);
                 item.unparent();
                 return;
@@ -651,7 +804,7 @@ mod imp {
         fn spare_wanted(&self) -> Option<u32> {
             let window = self.window.borrow();
             let mean = window.mean_height();
-            if mean <= 0.0 {
+            if mean <= 0.0 || !spares() {
                 return None;
             }
             let largest = (self.ahead_of(&window) + self.keep_of(&window) + window.page()) / mean;
@@ -732,6 +885,8 @@ mod imp {
             };
             self.rows.borrow_mut().push(item);
             self.window.borrow_mut().seed(position, height, at_bottom);
+            // A new window has its origin where it opens.
+            self.rebase.set(true);
         }
 
         /// Realises what the viewport itself needs, at once.
@@ -897,6 +1052,14 @@ mod imp {
             let Some(outer) = self.outer() else {
                 return;
             };
+            if self.rebase.replace(false) {
+                // By whole pixels: the rows are laid out on those.
+                let mut window = self.window.borrow_mut();
+                let value = window.value().floor();
+                if value != 0.0 {
+                    window.shift(-value);
+                }
+            }
             let (value, lower, upper) = {
                 let window = self.window.borrow();
                 (window.value(), window.lower(), window.upper())
@@ -936,15 +1099,16 @@ mod imp {
                 (0..rows.len()).map(|index| window.height(index)).collect()
             };
             let mut top = self.window.borrow().lower();
+            let map_ahead = page * MAP_AHEAD_SCREENS;
             let mut allocated = 0;
             for (item, row_height) in rows.iter().zip(heights) {
                 let y = top - origin;
                 top += f64::from(row_height);
-                let on_screen = y + f64::from(row_height) > 0.0 && y < page;
-                if item.is_child_visible() != on_screen {
-                    item.set_child_visible(on_screen);
+                let near = y + f64::from(row_height) > -map_ahead && y < page + map_ahead;
+                if item.is_child_visible() != near {
+                    item.set_child_visible(near);
                 }
-                if !on_screen {
+                if !near {
                     continue;
                 }
                 if item.imp().laid_out.replace(Some((lane, row_height))) != Some((lane, row_height)) {
@@ -1207,6 +1371,7 @@ impl HistoryList {
 
     /// Puts the item at `position` on screen at the next layout.
     pub(crate) fn scroll_to(&self, position: u32, align: Align) {
+        self.imp().stop_fling();
         self.imp().pending_scroll.set(Some((position, align)));
         self.queue_allocate();
     }
@@ -1221,6 +1386,7 @@ impl HistoryList {
         if n_items == 0 {
             return;
         }
+        imp.stop_fling();
         match imp.outer().filter(|_| behind == 0 && !imp.window.borrow().is_empty()) {
             Some(outer) => {
                 let max = (outer.upper() - outer.page_size()).max(outer.lower());
@@ -1335,8 +1501,11 @@ impl HistoryList {
             );
             let origin = outer.value().floor();
             let mut on_screen = 0;
+            let mut mapped = 0;
             for (index, item) in rows.iter().enumerate() {
-                if !item.is_child_visible() {
+                mapped += u32::from(item.is_mapped());
+                let y = window.row_top(index) - origin;
+                if y + f64::from(window.height(index)) <= 0.0 || y >= outer.page_size() {
                     continue;
                 }
                 on_screen += 1;
@@ -1350,7 +1519,7 @@ impl HistoryList {
                     item.is_mapped(),
                 );
             }
-            let _ = writeln!(out, "rows on screen: {on_screen}");
+            let _ = writeln!(out, "rows on screen: {on_screen}, mapped: {mapped}");
         }
         out
     }

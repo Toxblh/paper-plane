@@ -18,6 +18,9 @@
 #                                              # no hold after = a flick (kinetic), a hold after = a drag that stops
 #   build-aux/dev/touch-rig.sh path MS X Y X Y [X Y ...]      # one finger through the points, MS per segment
 #   build-aux/dev/touch-rig.sh down X Y | move X Y [MS] | lift  # one finger, step by step
+#   build-aux/dev/touch-rig.sh mouse-move X Y | mouse-click | mouse-off
+#                                              # a mouse plugged in for a while: the first command makes it,
+#                                              # mouse-off unplugs it (the seat is touch only again)
 #   build-aux/dev/touch-rig.sh shot OUT.png    # compositor screenshot (grim), what the screen shows
 #   build-aux/dev/touch-rig.sh drive ARGS...   # build-aux/dev-drive.sh ARGS inside the rig (automation bridge)
 #   build-aux/dev/touch-rig.sh cat FILE        # a file of the rig directory (app.log, scroll.log, ...) to stdout
@@ -131,6 +134,40 @@ def serve(sock_path, name, product):
     ui = UInput(caps, name=name, vendor=0x1234, product=product, version=1,
                 input_props=[e.INPUT_PROP_DIRECT])
     state = {"w": 432.0, "h": 889.0, "x": 0.0, "y": 0.0, "down": False, "id": 0}
+    mouse = {"ui": None}
+
+    def mouse_dev():
+        # An absolute pointer (as a VM tablet), made on first use.
+        if mouse["ui"] is None:
+            mouse["ui"] = UInput({
+                e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT],
+                e.EV_ABS: [(e.ABS_X, AbsInfo(0, 0, MAX, 0, 0, 0)),
+                           (e.ABS_Y, AbsInfo(0, 0, MAX, 0, 0, 0))],
+            }, name=name.replace("pp-touch", "pp-mouse"), vendor=0x1234,
+                product=product + 1, version=1)
+            time.sleep(0.7)  # the compositor has to find it
+        return mouse["ui"]
+
+    def mouse_move(x, y):
+        m = mouse_dev()
+        dx, dy = dev(x, y)
+        # Two steps: a device that never moved reports no motion for its first place.
+        for ox in (1, 0):
+            m.write(e.EV_ABS, e.ABS_X, max(0, dx - ox))
+            m.write(e.EV_ABS, e.ABS_Y, dy)
+            m.syn()
+            time.sleep(0.02)
+
+    def mouse_click():
+        m = mouse_dev()
+        m.write(e.EV_KEY, e.BTN_LEFT, 1); m.syn()
+        time.sleep(0.06)
+        m.write(e.EV_KEY, e.BTN_LEFT, 0); m.syn()
+
+    def mouse_off():
+        if mouse["ui"] is not None:
+            mouse["ui"].close()
+            mouse["ui"] = None
 
     def dev(x, y):
         return (int(max(0, min(1, x / state["w"])) * MAX),
@@ -180,7 +217,13 @@ def serve(sock_path, name, product):
 
     def run(a):
         c, n = a[0], [float(v) for v in a[1:]]
-        if c == "size":
+        if c == "mouse-move":
+            mouse_move(n[0], n[1])
+        elif c == "mouse-click":
+            mouse_click()
+        elif c == "mouse-off":
+            mouse_off()
+        elif c == "size":
             state["w"], state["h"] = n[0], n[1]
         elif c == "tap":
             down(n[0], n[1]); time.sleep(0.06); up()
@@ -257,16 +300,32 @@ default_floating_border none
 focus_follows_mouse no
 output HEADLESS-1 mode $((W * SCALE))x$((H * SCALE)) scale $SCALE bg #101010 solid_color
 # Only this rig's touchscreen is on the seat: no pointer (so no hover, as on
-# a phone) and no other rig's touchscreen.
+# a phone) and no other rig's touchscreen. The mouse is there only between
+# "mouse-move" and "mouse-off".
 seat seat0 fallback false
 seat seat0 attach "4660:$PRODUCT:pp-touch-$NAME"
 input "4660:$PRODUCT:pp-touch-$NAME" map_to_output HEADLESS-1
+seat seat0 attach "4660:$((PRODUCT + 1)):pp-mouse-$NAME"
+input "4660:$((PRODUCT + 1)):pp-mouse-$NAME" map_to_output HEADLESS-1
 CFG
 if ! pgrep -f "sway -c $D/sway.conf" >/dev/null; then
     rm -f $D/run/wayland-1 $D/run/wayland-1.lock $D/run/sway-ipc.*
-    XDG_RUNTIME_DIR=$D/run LIBSEAT_BACKEND=seatd WLR_BACKENDS=headless,libinput WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
-        nohup sway -c $D/sway.conf >$D/sway.log 2>&1 &
-    for i in $(seq 1 50); do [ -S $D/run/wayland-1 ] && break; sleep 0.1; done
+    start_sway() {
+        XDG_RUNTIME_DIR=$D/run LIBSEAT_BACKEND=seatd WLR_BACKENDS=headless,libinput WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+            nohup sway -c $D/sway.conf >$D/sway.log 2>&1 &
+        for i in $(seq 1 50); do [ -S $D/run/wayland-1 ] && break; sleep 0.1; done
+    }
+    start_sway
+    if ! [ -S $D/run/wayland-1 ] && grep -q "failed to open seat" $D/sway.log; then
+        # A seatd takes one compositor on its seat and refuses the next
+        # ("seat is VT-bound and has an active client"), and its socket path
+        # is fixed. So another rig's compositor has it: start one more seatd
+        # for this rig. It takes over the path; the other compositor keeps
+        # its connection to the older one.
+        sudo sh -c "nohup seatd -u $USER >/tmp/seatd-$NAME.log 2>&1 & echo \$! > $D/seatd.pid"
+        sleep 1
+        start_sway
+    fi
     [ -S $D/run/wayland-1 ] || { echo "sway did not start:"; tail -20 $D/sway.log; exit 1; }
     sleep 0.5
 else
@@ -276,7 +335,9 @@ python3 $D/touchd.py send $D/touch.sock size $W $H
 echo "$W $H" > $D/size
 
 podman image exists $IMAGE || { echo "no runtime image: run '$0 image' first" >&2; exit 1; }
-PREFIX=$(podman inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' $CTR_BUILD | grep '/strizh$' | head -1)
+# The build container's install prefix: where ~/pp-build/prefix is mounted.
+PREFIX=$(podman inspect -f '{{range .Mounts}}{{println .Source .Destination}}{{end}}' $CTR_BUILD | awk '$1 ~ /\/pp-build\/prefix$/ {print $2; exit}')
+[ -n "$PREFIX" ] || { echo "cannot find the install prefix mount of $CTR_BUILD" >&2; exit 1; }
 echo "$PREFIX" > $D/prefix-path
 if ! podman container exists $CTR; then
     podman run -d --name $CTR --security-opt label=disable --network none \
@@ -360,6 +421,8 @@ case "$cmd" in
                touch_cmd "$cmd" "$@" ;;
     down)      if [ $# -ge 2 ]; then touch_cmd down "$@"; else "$0" down-rig; fi ;;
     lift)      touch_cmd up ;;
+    mouse-move|mouse-click|mouse-off)
+               touch_cmd "$cmd" "$@" ;;
     shot)      out="${1:?shot OUT.png}"
                vm_sh > "$out" <<'EOF'
 $WL grim -
@@ -390,6 +453,8 @@ podman rm -f -t 1 $CTR >/dev/null 2>&1 || true
 pkill -f "sway -c $D/sway.conf" 2>/dev/null || true
 pkill -f "touchd.py serve $D/touch.sock" 2>/dev/null || true
 rm -f $D/touch.sock
+# The seatd started for this rig alone, if there was need of one.
+[ -f $D/seatd.pid ] && { sudo kill "$(cat $D/seatd.pid)" 2>/dev/null || true; rm -f $D/seatd.pid; }
 echo "rig '$NAME' down"
 EOF
                ;;

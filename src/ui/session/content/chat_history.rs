@@ -139,13 +139,13 @@ fn legacy_scrolling() -> bool {
 }
 
 /// Which widget shows the history: the windowed list of
-/// `chat_history/history_list.rs`, or the `GtkListView` it replaced.
-/// `PAPER_PLANE_HISTORY=listview` selects the list view (kept for one
-/// release, to compare the two on a device), `PAPER_PLANE_HISTORY=windowed`
-/// the windowed list.
+/// `chat_history/history_list.rs` (the default), or the `GtkListView` it
+/// replaced. `PAPER_PLANE_HISTORY=listview` selects the list view (kept for
+/// one release, to compare the two on a device), `PAPER_PLANE_HISTORY=windowed`
+/// the windowed list. See "The history list" in docs/dev-touch-rig.md.
 fn windowed_history() -> bool {
     /// What an unset (or unknown) `PAPER_PLANE_HISTORY` means.
-    const DEFAULT: bool = false;
+    const DEFAULT: bool = true;
     static WINDOWED: OnceLock<bool> = OnceLock::new();
     *WINDOWED.get_or_init(|| match std::env::var("PAPER_PLANE_HISTORY").as_deref() {
         Ok("listview") => false,
@@ -998,6 +998,7 @@ impl ChatHistory {
         if chat == old_chat.as_ref() {
             return;
         }
+        let _timer = crate::utils::stall_stats::scope("history.set_chat");
 
         let imp = self.imp();
         // Thread and topic modes are scoped to the chat they were opened from:
@@ -2124,6 +2125,37 @@ impl ChatHistory {
             imp.scrolled_window.is_mapped(),
             imp.scrolled_window.bounds()
         );
+        // The same for both list widgets: what is on screen, top to bottom,
+        // as `id@y+height` (`-` for a row that is not a message).
+        let page = imp.scrolled_window.vadjustment().page_size();
+        let mut on_screen: Vec<(f64, f64, i64)> = Vec::new();
+        self.for_each_row(|row| {
+            if !row.is_mapped() {
+                return;
+            }
+            let Some((y, height)) = self.row_bounds(row) else {
+                return;
+            };
+            if y + height <= 0.0 || y >= page {
+                return;
+            }
+            let id = row
+                .item()
+                .and_downcast::<model::ChatHistoryItem>()
+                .and_then(|item| item.messages().first().map(|message| message.id()))
+                .unwrap_or_default();
+            on_screen.push((y, height, id));
+        });
+        on_screen.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let _ = write!(out, "on screen:");
+        for (y, height, id) in on_screen {
+            if id == 0 {
+                let _ = write!(out, " -@{y:.0}+{height:.0}");
+            } else {
+                let _ = write!(out, " {id}@{y:.0}+{height:.0}");
+            }
+        }
+        let _ = writeln!(out);
         if let Some(list) = imp.history_list.get() {
             out.push_str(&list.debug_state());
             return out;
@@ -2920,7 +2952,11 @@ impl ChatHistory {
     /// that crosses the top third of the viewport; `prev_dy` is how far the
     /// anchor of the previous frame moved on screen since then (`nan` when it
     /// is no longer there): that must be the finger's or the fling's
-    /// movement and nothing else.
+    /// movement and nothing else, unless a row between the top of the
+    /// viewport and the anchor changed its height. The line ends with
+    /// `top_id top_dy`, the same for the topmost message row on screen, which
+    /// has nothing above it that could push it: it must move with the value
+    /// whatever lands, is dropped or resizes anywhere.
     fn setup_scroll_log(&self) {
         use std::io::Write;
 
@@ -2962,6 +2998,7 @@ impl ChatHistory {
         }
         let last = Cell::new(0i64);
         let previous = Cell::new((0i64, 0.0f64));
+        let previous_top = Cell::new((0i64, 0.0f64));
         // Monotonic time at the start of the frame's work and at the end of
         // its update (tick callbacks), layout and paint phases.
         let phases: Rc<Cell<[i64; 4]>> = Rc::default();
@@ -2988,6 +3025,9 @@ impl ChatHistory {
             let (previous_id, previous_y) = previous.get();
             let mut anchor = (0i64, 0.0f64);
             let mut previous_dy = f64::NAN;
+            let (previous_top_id, previous_top_y) = previous_top.get();
+            let mut top_row = (0i64, f64::INFINITY);
+            let mut top_dy = f64::NAN;
             let mut rows = 0u32;
             obj.for_each_row(|row| {
                 rows += 1;
@@ -3011,8 +3051,15 @@ impl ChatHistory {
                 if anchor.0 == 0 && top <= probe && bottom > probe {
                     anchor = (id, top);
                 }
+                if id == previous_top_id && previous_top_id != 0 {
+                    top_dy = top - previous_top_y;
+                }
+                if bottom > 0.0 && top < top_row.1 {
+                    top_row = (id, top);
+                }
             });
             previous.set(anchor);
+            previous_top.set(top_row);
             let [begin, update, layout, paint] = frame_phases.get();
             let update = update.max(begin);
             let layout = layout.max(update);
@@ -3026,7 +3073,7 @@ impl ChatHistory {
             let _ = writeln!(
                 file,
                 "{now} {:.1} {:.1} {:.1} {:.0} {} {} {:.1} {gap} {previous_dy:.1} {:.1} \
-                 {rows} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                 {rows} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {top_dy:.1}",
                 adj.value(),
                 adj.lower(),
                 adj.upper(),
@@ -3051,6 +3098,7 @@ impl ChatHistory {
                 stats.remeasure_us,
                 stats.spares,
                 stats.spare_us,
+                top_row.0,
             );
             let _ = file.flush();
         };

@@ -253,6 +253,13 @@ impl Window {
         });
     }
 
+    /// Moves the origin of the content coordinates: every row, and so the
+    /// value, the lower and the upper bound, is `delta` farther down. Nothing
+    /// moves on screen.
+    pub(super) fn shift(&mut self, delta: f64) {
+        self.top += delta;
+    }
+
     /// Forgets every row.
     pub(super) fn clear(&mut self) {
         self.heights.clear();
@@ -342,8 +349,25 @@ impl Window {
             && anchor.offset >= 0.0
             && anchor.offset < f64::from(old)
         {
-            // The top of the viewport was inside this row: it still is.
-            anchor.offset = anchor.offset.min(f64::from((height - 1).max(0)));
+            // The top of the viewport is inside this row. Where in the row
+            // the height changed is not known, so one end of it has to stay:
+            // the bottom when little of the row is on screen (it ended in
+            // the upper half of the viewport), because then the reader looks
+            // at the rows below it, and those must not move. That is every
+            // row that comes in over the top edge while scrolling towards
+            // older messages and gets its final height just then (a cover
+            // that loaded, a preview that arrived). Else the top stays: the
+            // row itself is what is being read.
+            let last = f64::from((height - 1).max(0));
+            if anchor.offset > 0.0 && f64::from(old) - anchor.offset < self.page / 2.0 {
+                // The row's top moves, in content coordinates too: the
+                // scroll value is not this code's to change.
+                let offset = (anchor.offset + delta as f64).clamp(0.0, last);
+                self.top -= offset - anchor.offset;
+                anchor.offset = offset;
+            } else {
+                anchor.offset = anchor.offset.min(last);
+            }
         }
     }
 
@@ -907,16 +931,63 @@ mod tests {
         for index in 0..sim.window.len() {
             sim.window.set_height(index, 80);
         }
+        // Little of the top row was on screen: the rows below it stay where
+        // they were and it grows upwards.
         assert_eq!(sim.window.value(), sim.value);
-        assert_eq!(sim.screen_y(500), -20.0);
-        assert_eq!(sim.screen_y(499), -100.0);
-        assert_eq!(sim.screen_y(501), 60.0);
-        // The anchor row gets shorter than the offset into it: the top of
-        // the viewport stays inside that row.
+        assert_eq!(sim.screen_y(500), -50.0);
+        assert_eq!(sim.screen_y(499), -130.0);
+        assert_eq!(sim.screen_y(501), 30.0);
+        // The anchor row gets shorter than what was hidden of it: its top
+        // comes to the top of the viewport.
         let anchor = sim.window.anchor().unwrap().index;
         sim.window.set_height(anchor, 10);
-        assert_eq!(sim.screen_y(500), -9.0);
-        assert_eq!(sim.screen_y(501), 1.0);
+        assert_eq!(sim.screen_y(500), 0.0);
+        assert_eq!(sim.screen_y(501), 10.0);
+    }
+
+    #[test]
+    fn a_top_row_that_fills_the_screen_keeps_its_top_when_it_grows() {
+        let mut sim = middle();
+        let anchor = sim.window.anchor().unwrap().index;
+        // A wall of text, read from 200 px into it.
+        sim.window.set_height(anchor, 2000);
+        sim.scroll_to(sim.value + 200.0);
+        assert_eq!(sim.screen_y(500), -200.0);
+        sim.window.set_height(anchor, 2300);
+        assert_eq!(sim.window.value(), sim.value);
+        assert_eq!(sim.screen_y(500), -200.0);
+        assert_eq!(sim.screen_y(501), 2100.0);
+    }
+
+    #[test]
+    fn a_row_that_grows_while_it_comes_in_over_the_top_edge_moves_nothing_below() {
+        let mut sim = middle();
+        // 30 px of row 499 are on screen.
+        sim.scroll_to(sim.value - 30.0);
+        assert_eq!(sim.screen_y(499), -20.0);
+        let index = sim.rows.iter().position(|id| *id == 499).unwrap();
+        // Its cover loads: 86 px more.
+        sim.window.set_height(index, 136);
+        assert_eq!(sim.window.value(), sim.value);
+        assert_eq!(sim.screen_y(500), 30.0);
+        assert_eq!(sim.screen_y(499), -106.0);
+        // And less again.
+        sim.window.set_height(index, 50);
+        assert_eq!(sim.screen_y(500), 30.0);
+        assert_eq!(sim.screen_y(499), -20.0);
+    }
+
+    #[test]
+    fn a_new_origin_moves_nothing_on_screen() {
+        let mut sim = middle();
+        sim.scroll_to(sim.value + 20.0);
+        let (value, lower, upper) = (sim.window.value(), sim.window.lower(), sim.window.upper());
+        let y = sim.screen_y(503);
+        sim.window.shift(-value);
+        assert_eq!(sim.window.value(), 0.0);
+        assert_eq!(sim.window.lower(), lower - value);
+        assert_eq!(sim.window.upper(), upper - value);
+        assert_eq!(sim.screen_y(503), y);
     }
 
     #[test]

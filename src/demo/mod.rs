@@ -23,6 +23,7 @@
 
 mod extras;
 mod fixtures;
+mod late;
 mod messages;
 mod premium;
 mod profile;
@@ -299,6 +300,11 @@ struct World {
     next_file_id: i32,
     next_message_id: i64,
     media_dir: PathBuf,
+    /// What arrives late for a message of the late lab (`late.rs`), until it
+    /// was sent.
+    late: HashMap<(i64, i64), late::Late>,
+    /// The client of the request being answered.
+    client_id: i32,
 }
 
 impl World {
@@ -328,6 +334,8 @@ impl World {
             next_file_id: 1,
             next_message_id: 1000 * ID_STEP,
             media_dir,
+            late: HashMap::new(),
+            client_id: 0,
         };
         world.populate();
         world.populate_stickers();
@@ -336,6 +344,7 @@ impl World {
         world.populate_extras();
         world.populate_walls();
         world.populate_touch_lab();
+        world.populate_late_lab();
         world.finish_fixtures();
         world
     }
@@ -344,6 +353,7 @@ impl World {
 
     fn handle(&mut self, client_id: i32, request: &Value) -> Reply {
         let name = request["@type"].as_str().unwrap_or_default();
+        self.client_id = client_id;
         let mut reply = self.answer(name, request);
         if self.started.insert(client_id) {
             reply.updates.insert(

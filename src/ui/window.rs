@@ -72,6 +72,18 @@ mod imp {
             // Hover effects follow a pointer only (the `touch` CSS class).
             ui::touch_mode::install(obj);
 
+            // The session gives the window its phone classes when it knows
+            // the layout (`Session::apply_adaptive_layout`), which is after
+            // everything in the window was built and styled: adding a class
+            // to the window then styles all of it once more. On a device
+            // with a touch screen and no pointer the answer does not depend
+            // on the layout, so they are set while the window is empty.
+            if ui::touch_mode::is_touch_only(&gtk::prelude::WidgetExt::display(obj)) {
+                for class in ["narrow", "low-gfx"] {
+                    obj.add_css_class(class);
+                }
+            }
+
             // "Online" needs more than the focus: a suspended window (covered,
             // or behind the lock screen) is not looked at. The gate also
             // reports a locked or idle session, which changes no property of

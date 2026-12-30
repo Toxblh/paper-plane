@@ -93,6 +93,12 @@ a command in the container with the app's environment.
 | `path MS X Y X Y ...` | down at the first point, MS ms to each next point, up |
 | `down X Y`, `move X Y [MS]`, `lift` | one step each, to take screenshots or read state in between |
 
+A mouse for a while, to check what hovering does and that a touch takes it
+away again: `mouse-move X Y` plugs in an absolute pointer (on first use) and
+puts it at X Y, `mouse-click` presses and releases its left button there,
+`mouse-off` unplugs it, which leaves the seat touch only as before. Without
+these commands the seat never has a pointer.
+
 Motion is sent every 8 ms. One finger (slot 0); the device has five slots, so
 a second finger is a small addition to `touchd.py` inside the script.
 
@@ -108,7 +114,14 @@ screen; nothing is written while nothing is drawn):
 
 ```
 t_us value lower upper page n_items anchor_id anchor_y frame_gap_us prev_dy list_value
+  rows realised realise_us urgent urgent_us trimmed allocated allocate_us
+  update_us layout_us paint_us total_us scroll_us tick_us remeasure_us
+  spares spare_us top_id top_dy
 ```
+
+(one line in the file; the columns from `rows` to `spare_us` are the windowed
+list's work in that frame and the frame clock's phases, see "The history
+list" below.)
 
 `value`, `lower`, `upper` and `page` are the scrolled window's adjustment, the
 one the finger and the fling drive. A page of history that lands above the
@@ -119,15 +132,106 @@ screen and the y of its top in the viewport, `prev_dy` is how far the previous
 frame's anchor moved in this frame: `anchor_y + value` of one message must
 stay put (within a pixel) whatever lands or is trimmed. `frame_gap_us` is the
 time since the previous frame, which shows the frames that row creation made
-long. Read the file with `$R cat scroll.log`.
+long. `top_id`/`top_dy` are the same for the topmost message row on screen:
+that is the row the reader's eye is on when something above the screen
+changes its height, and the one that shows a jump the middle of the screen
+does not. Read the file with `$R cat scroll.log`.
+
+Three kinds of frame move a row without the value and are right: the chat
+bottom is kept while the view is stuck to it (rows above move up when a row
+grows), a new width, and a frame where `lower`, `upper` and `value` all move
+by the same amount (the windowed list took a new origin, see below).
 
 `inspect-history` on the bridge prints the list's own zero-based adjustment,
-so its `value` jumps when a page lands although nothing moved on screen.
+so its `value` jumps when a page lands although nothing moved on screen. Its
+`on screen:` line is the rows in the viewport as `id@y+height` (`-` for a row
+that is not a message), the same for both list widgets, to compare two states
+or two builds.
 
 `$R run PAPER_PLANE_HISTORY_LEGACY=1 ...` runs the same binary the old way
 (the list view shares the scrolled window's adjustment, older pages of two
 viewports up to 50 messages, loaded two screens ahead), for a before/after
 on the same input.
+
+## The history list
+
+The chat history is drawn by the windowed list
+(`src/ui/session/content/chat_history/history_list.rs`, geometry and its
+tests in `geometry.rs`; the module documentation says how it works).
+`PAPER_PLANE_HISTORY=listview` runs the same binary with the `GtkListView`
+it replaced, for a before/after on the same input; that path stays for one
+release.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PAPER_PLANE_HISTORY` | `windowed` | `listview` for the old list |
+| `PAPER_PLANE_HISTORY_BUDGET_US` | 4000 | row realisation per frame, µs (the rows the viewport itself needs are not counted) |
+| `PAPER_PLANE_HISTORY_AHEAD` | 4 | screens of rows kept realised on each side of the viewport |
+| `PAPER_PLANE_HISTORY_SPARES` | on | `0`: no hidden resting rows and no rows made ahead while the view rests (to measure what they give) |
+| `PAPER_PLANE_HISTORY_COST_LOG` | | a file with one line per realised row: `kind pooled|new create_us bind_us measure_us` |
+
+Things to know when a scroll log or a bug looks odd:
+
+- The scrolled window's `value` is in content coordinates that stay put
+  while rows come and go: `lower` goes negative as older rows are realised
+  and nothing on screen moves. One second after the view came to rest with
+  no finger down, the origin is moved so that `value` is 0 again. This is
+  for GTK's kinetic scrolling (4.24): past an edge it clamps a position
+  relative to where the fling began with the absolute bounds, which is only
+  right when 0 is inside the range. With the chat bottom at a negative
+  value, a drag past the bottom threw the view up by most of the range. A
+  fling that goes on for longer than the rows behind it are kept and then
+  hits the end of the history before any rest can still meet this.
+- Rows within one screen of the viewport are mapped although not seen:
+  a mapped row loads its media, so a photo, a cover or a link preview has
+  its final height before it scrolls in. When a row above or over the top
+  edge does change height later, the top visible row stays where it is;
+  a row that fills the screen keeps its top.
+- A programmatic scroll (a sent message, the jump buttons, a jump to a
+  message) stops a running fling first; otherwise the fling's next tick
+  would take the view back.
+
+The demo chat "Lena Latecomer" (`open 15`, `src/demo/late.rs`, 700 messages)
+is for this: 0.3–1.8 s after a page was served, some of its messages change
+as they do on a real account. A link preview with a photo arrives, a photo
+changes between wide and tall, an album gets another member, reactions are
+added, a short text is edited into a long one. Scroll it in both directions
+with the scroll log on: `top_dy` must stay within a pixel outside the three
+kinds of frame above.
+
+## Per-touch frame log
+
+`PAPER_PLANE_TOUCH_LOG=/rig/touch.log` writes one line for every frame that
+follows input in the main window:
+
+```
+t_ms update_us layout_us paint_us begin update end other
+```
+
+`update_us` is the frame clock's update phase, which is the tick callbacks
+and GTK's style validation; `layout_us` and `paint_us` are the two phases
+after it. The last four are how many touch-begin, touch-update, touch-end and
+other input events came since the previous line, so a line with `begin` > 0
+is the frame of a touch-down and one with `end` > 0 that of a lift. This is
+the number to watch for "what does one touch cost": see
+[perf-style-validation.md](perf-style-validation.md).
+
+## A slower CPU
+
+The phone's cores are several times slower than the VM's. To see what a
+change does when time is short, cap the rig container's CPU with cgroup v2
+after the app has started (in the VM; 1000 of every 5000 µs is a fifth of
+one core, `max 100000` takes the cap away):
+
+```sh
+f=/sys/fs/cgroup$(podman inspect pp-rig-$RIG_NAME -f '{{.State.CgroupPath}}')/cpu.max
+echo "1000 5000" > $f
+```
+
+The cap is a duty cycle, not a slower clock: work shorter than the 1 ms
+slice runs at full speed and is then sometimes hit by a 4 ms pause. So
+medians of short work do not move; compare means and the long tail, and the
+stall profiler's totals.
 
 ## Frame times
 
@@ -146,3 +250,6 @@ times from the rig to compare two builds on the rig, not as phone numbers.
   (`$R drive close-dialogs`).
 - After the VM restarts: `up` again (seatd, sway and the touchscreen are not
   services).
+- `up` with another rig already running: seatd gives a seat to one compositor
+  at a time, so `up` starts one more seatd for this rig when sway is refused
+  the seat, and `down-rig` stops it again.

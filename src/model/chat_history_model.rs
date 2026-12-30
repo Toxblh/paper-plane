@@ -854,6 +854,10 @@ impl ChatHistoryModel {
         if messages.is_empty() {
             return;
         }
+        // The whole landing of a page: the model's own work and every handler
+        // of `items-changed` (the list realises or drops rows in there).
+        let _timer = crate::utils::stall_stats::scope("history.page.land");
+        crate::utils::stall_stats::count("history.page.rows", messages.len() as u64);
         let imp = self.imp();
         let mut items = group_messages(messages);
 

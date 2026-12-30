@@ -351,6 +351,7 @@ mod imp {
             self.parent_constructed();
             self.obj().setup_resizable_panels();
             self.obj().setup_adaptive_layout();
+            self.obj().setup_style_scopes();
             self.obj().setup_saved_messages_action();
             calls::setup(&self.obj());
             server_prompts::setup(&self.obj());
@@ -503,6 +504,24 @@ impl Session {
         self.connect_map(|obj| obj.apply_adaptive_layout());
         self.connect_unrealize(|obj| obj.set_window_touch_classes(false));
         self.apply_adaptive_layout();
+    }
+
+    /// Takes what is not on screen out of the style validation every touch
+    /// causes (see [`ui::style_scope`]): the closed emoji and sticker panel
+    /// always, and on the one-pane layout the page that is behind the other.
+    fn setup_style_scopes(&self) {
+        let imp = self.imp();
+        if let Some(pane) = imp.content_picker.parent() {
+            ui::style_scope::hide_while_unmapped(&pane, &*imp.content_picker);
+        }
+        for page in [imp.split_view.sidebar(), imp.split_view.content()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(child) = page.child() {
+                ui::style_scope::hide_while_unmapped(&page, &child);
+            }
+        }
     }
 
     fn apply_adaptive_layout(&self) {

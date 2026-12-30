@@ -9,7 +9,9 @@ impl World {
         let message_id = int("message_id");
         Some(match name {
             "getChatHistory" => {
-                messages_reply(self.history(chat_id, int("from_message_id"), int("offset"), int("limit")))
+                let messages = self.history(chat_id, int("from_message_id"), int("offset"), int("limit"));
+                self.schedule_late(&messages);
+                messages_reply(messages)
             }
             "getMessage" | "getMessageLocally" => match self.message(chat_id, message_id) {
                 Some(message) => Reply::new(json(enums::Message::Message(message.clone()))),

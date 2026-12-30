@@ -133,6 +133,7 @@ impl ChatHistoryRow {
         if self.item() == item {
             return;
         }
+        let _timer = crate::utils::stall_stats::scope("history.row.bind");
 
         if let Some(ref item) = item {
             if let Some(item) = item.downcast_ref::<model::ChatHistoryItem>() {

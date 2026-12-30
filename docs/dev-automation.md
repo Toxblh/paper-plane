@@ -259,6 +259,7 @@ More of the world, added for the visual tour (`src/demo/extras.rs`):
 | Farid Karimov | `8` | `pre` blocks with a language (Rust, Python) and without, three voice notes: transcription ready, pending, none |
 | Grace Okafor | `9` | six GIFs, two TGS stickers, a video |
 | Hugo Archive | `12` | 2000 text messages |
+| Lena Latecomer | `15` | 700 messages, some of which change height shortly after they were loaded: late link previews, photos and albums that change, reactions, edits (`src/demo/late.rs`; for the history list's position keeping) |
 | Emma Larsen (secret) | `-1999999992999` | ready secret chat, auto-delete 1 day, a self-destructing photo and an expired one |
 | Trail Builders | `-1000000000103` | forum supergroup: General, a pinned topic with unread, one more, a closed one |
 
