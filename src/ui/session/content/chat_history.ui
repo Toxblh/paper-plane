@@ -20,6 +20,10 @@
         <child>
           <object class="AdwToastOverlay" id="toast_overlay">
             <property name="child">
+          <!-- On the one-pane layout the emoji and sticker panel sits under
+               the chat: chat_history/bottom_panel.rs. -->
+          <object class="PaplBottomPanelBin" id="bottom_panel_bin">
+            <property name="child">
           <object class="AdwToolbarView" id="toolbar_view">
         <!-- The composer floats over the list; the newest row is padded by the
              bottom bar's height (see ChatHistory::update_bottom_inset). -->
@@ -648,6 +652,8 @@
             </property>
           </object>
         </child>
+          </object>
+            </property>
           </object>
             </property>
           </object>

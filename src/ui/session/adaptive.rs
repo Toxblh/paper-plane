@@ -32,6 +32,30 @@ pub(crate) fn wants_touch_density(collapsed: bool, has_touch: bool, has_pointer:
     collapsed || (has_touch && !has_pointer)
 }
 
+/// The height of the emoji and sticker panel under the chat on the one-pane
+/// layout, for a chat page `height` tall whose chat part (header, composer,
+/// the least of the history) needs `chat_min`.
+///
+/// It is a share of the page, as the on-screen keyboard it stands in for. A
+/// page too short to leave a readable piece of history beside it (the
+/// keyboard is up for the panel's search field: about 400 px) gives the
+/// history's room to the panel instead of keeping a strip of each.
+pub(crate) fn picker_panel_height(height: i32, chat_min: i32) -> i32 {
+    const SHARE: f64 = 0.45;
+    const MIN: i32 = 260;
+    const MAX: i32 = 440;
+    /// Less history than this (about two short messages) is not worth it.
+    const HISTORY_MIN: i32 = 96;
+
+    let room = (height - chat_min).max(0);
+    let wanted = ((f64::from(height) * SHARE) as i32).clamp(MIN, MAX);
+    if room - wanted < HISTORY_MIN {
+        room
+    } else {
+        wanted
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,5 +92,24 @@ mod tests {
         assert!(wants_touch_density(false, true, false));
         assert!(!wants_touch_density(false, true, true));
         assert!(!wants_touch_density(false, false, true));
+    }
+
+    #[test]
+    fn picker_panel_is_a_share_of_a_phone_screen() {
+        // PinePhone Pro and OnePlus 6T under Phosh; the chat part needs
+        // about 110 px (header and composer).
+        assert_eq!(picker_panel_height(673, 110), 302);
+        assert_eq!(picker_panel_height(889, 110), 400);
+        // A tall window does not give it more than a keyboard would take.
+        assert_eq!(picker_panel_height(1400, 110), 440);
+    }
+
+    #[test]
+    fn picker_panel_takes_the_history_room_under_the_keyboard() {
+        // 360x400: the on-screen keyboard is up for the panel's search field.
+        assert_eq!(picker_panel_height(400, 110), 290);
+        // Never more than the page has.
+        assert_eq!(picker_panel_height(200, 110), 90);
+        assert_eq!(picker_panel_height(100, 110), 0);
     }
 }

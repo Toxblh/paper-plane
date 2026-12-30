@@ -1881,6 +1881,15 @@ msgstr "Стикеры"
 msgid "GIFs"
 msgstr "GIF"
 
+msgid "Emoji and Stickers"
+msgstr "Эмодзи и стикеры"
+
+msgid "Keyboard"
+msgstr "Клавиатура"
+
+msgid "Close"
+msgstr "Закрыть"
+
 msgid "Add"
 msgstr "Добавить"
 

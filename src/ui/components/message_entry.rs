@@ -3,6 +3,7 @@ use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
+use gettextrs::gettext;
 use glib::clone;
 use glib::subclass::Signal;
 use gtk::CompositeTemplate;
@@ -805,6 +806,27 @@ impl MessageEntry {
         buffer.delete_selection(true, true);
         buffer.insert_at_cursor(text);
         buffer.end_user_action();
+    }
+
+    /// What the Backspace key does at the cursor (it need not have the
+    /// focus): for the delete button of the emoji panel.
+    pub(crate) fn backspace(&self) {
+        self.imp().text_view.emit_by_name::<()>("backspace", &[]);
+    }
+
+    /// Makes the emoji button the way back to the keyboard while the emoji
+    /// panel stands in for it.
+    pub(crate) fn set_emoji_button_shows_keyboard(&self, keyboard: bool) {
+        let imp = self.imp();
+        let (icon, label) = if keyboard {
+            ("input-keyboard-symbolic", gettext("Keyboard"))
+        } else {
+            ("emoji-people-symbolic", gettext("Emoji and Stickers"))
+        };
+        imp.emoji_icon.set_icon_name(Some(icon));
+        imp.emoji_button.set_tooltip_text(Some(&label));
+        imp.emoji_button
+            .update_property(&[gtk::accessible::Property::Label(&label)]);
     }
 
     pub(crate) fn insert_custom_emoji(&self, emoji: &str, custom_emoji_id: i64) {

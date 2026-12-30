@@ -120,6 +120,7 @@ pub(crate) struct MessageDragPayload {
     pub(crate) history: glib::WeakRef<ChatHistory>,
 }
 
+mod bottom_panel;
 mod chat_bars;
 mod geometry;
 mod history_list;
@@ -280,6 +281,8 @@ mod imp {
         #[template_child]
         pub(super) toolbar_view: TemplateChild<adw::ToolbarView>,
         #[template_child]
+        pub(super) bottom_panel_bin: TemplateChild<bottom_panel::BottomPanelBin>,
+        #[template_child]
         pub(super) scroll_down_revealer: TemplateChild<gtk::Revealer>,
         /// Height of the composer floating over the list. The newest row carries it as
         /// its bottom margin (see `ChatHistoryRow::apply_bottom_inset`).
@@ -406,6 +409,7 @@ mod imp {
             // Named in the template, registered nowhere else.
             SecretChatStateBar::ensure_type();
             viewport::HistoryViewport::ensure_type();
+            bottom_panel::BottomPanelBin::ensure_type();
             klass.bind_template();
 
             klass.install_action("chat-history.view-info", None, move |widget, _, _| {
@@ -987,6 +991,26 @@ impl ChatHistory {
         self.imp()
             .chat_action_bar
             .insert_custom_emoji(emoji, custom_emoji_id);
+    }
+
+    /// Puts the emoji and sticker picker under the chat (the one-pane
+    /// layout), or takes it out again. It shows while it is visible.
+    pub(crate) fn set_picker_panel(&self, panel: Option<&gtk::Widget>) {
+        self.imp().bottom_panel_bin.set_panel(panel);
+    }
+
+    /// The composer's side of an open picker panel: see
+    /// `ChatActionBar::set_picker_panel_open`.
+    pub(crate) fn set_picker_panel_open(&self, open: bool) {
+        self.imp().chat_action_bar.set_picker_panel_open(open);
+    }
+
+    pub(crate) fn focus_message_entry(&self) {
+        self.imp().chat_action_bar.focus_message_entry();
+    }
+
+    pub(crate) fn message_entry_backspace(&self) {
+        self.imp().chat_action_bar.message_entry_backspace();
     }
 
     pub(crate) fn chat(&self) -> Option<model::Chat> {

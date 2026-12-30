@@ -267,6 +267,22 @@ impl Content {
             .insert_custom_emoji(emoji, custom_emoji_id);
     }
 
+    pub(crate) fn set_picker_panel(&self, panel: Option<&gtk::Widget>) {
+        self.imp().chat_history.set_picker_panel(panel);
+    }
+
+    pub(crate) fn set_picker_panel_open(&self, open: bool) {
+        self.imp().chat_history.set_picker_panel_open(open);
+    }
+
+    pub(crate) fn focus_message_entry(&self) {
+        self.imp().chat_history.focus_message_entry();
+    }
+
+    pub(crate) fn message_entry_backspace(&self) {
+        self.imp().chat_history.message_entry_backspace();
+    }
+
     pub(crate) fn chat(&self) -> Option<model::Chat> {
         self.imp().chat.upgrade()
     }

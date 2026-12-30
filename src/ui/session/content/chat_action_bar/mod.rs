@@ -109,6 +109,8 @@ mod imp {
         pub(super) top_bar_message_label: TemplateChild<gtk::Inscription>,
         #[template_child]
         pub(super) message_entry: TemplateChild<ui::MessageEntry>,
+        /// The emoji panel is open under the composer (one-pane layout).
+        pub(super) picker_panel_open: Cell<bool>,
         #[template_child]
         pub(super) send_message_button: TemplateChild<gtk::Button>,
         #[template_child]
@@ -445,6 +447,21 @@ mod imp {
                     }
                 }
             ));
+            // The panel stands where the keyboard would be: the entry taking
+            // the focus (a tap on it, mostly) closes it.
+            let focus = gtk::EventControllerFocus::new();
+            focus.connect_enter(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    if obj.imp().picker_panel_open.get()
+                        && let Some(session) = utils::ancestor::<_, ui::Session>(&obj)
+                    {
+                        session.close_picker_panel();
+                    }
+                }
+            ));
+            self.message_entry.add_controller(focus);
             self.message_entry.connect_emoji_button_hover(clone!(
                 #[weak]
                 obj,
@@ -685,14 +702,39 @@ impl ChatActionBar {
 
     pub(crate) fn insert_emoji(&self, emoji: &str) {
         self.imp().message_entry.insert_at_cursor(emoji);
-        self.imp().message_entry.grab_focus();
+        self.focus_after_insertion();
     }
 
     pub(crate) fn insert_custom_emoji(&self, emoji: &str, custom_emoji_id: i64) {
         self.imp()
             .message_entry
             .insert_custom_emoji(emoji, custom_emoji_id);
+        self.focus_after_insertion();
+    }
+
+    /// The entry takes the focus back after an insertion from the picker,
+    /// except from the panel under the composer: focusing the entry there
+    /// would close the panel and bring the on-screen keyboard up.
+    fn focus_after_insertion(&self) {
+        if !self.imp().picker_panel_open.get() {
+            self.imp().message_entry.grab_focus();
+        }
+    }
+
+    /// Tells the composer that the emoji panel is open under it: the emoji
+    /// button then leads back to the keyboard.
+    pub(crate) fn set_picker_panel_open(&self, open: bool) {
+        let imp = self.imp();
+        imp.picker_panel_open.set(open);
+        imp.message_entry.set_emoji_button_shows_keyboard(open);
+    }
+
+    pub(crate) fn focus_message_entry(&self) {
         self.imp().message_entry.grab_focus();
+    }
+
+    pub(crate) fn message_entry_backspace(&self) {
+        self.imp().message_entry.backspace();
     }
 
     async fn delete_chat(&self) {

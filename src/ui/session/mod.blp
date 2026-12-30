@@ -56,12 +56,17 @@ template $Session : Adw.Bin {
               styles ["panel-resize-handle"]
             }
 
-            $PaplContentPicker content_picker {
+            // On the one-pane layout the picker leaves this pane for the
+            // chat page (`Session::move_content_picker`).
+            Adw.Bin picker_pane {
               hexpand: true;
-              width-request: 260;
-              show-window-controls: true;
-              session: bind template.model;
-              chat: bind content.chat;
+
+              child: $PaplContentPicker content_picker {
+                width-request: 260;
+                show-window-controls: true;
+                session: bind template.model;
+                chat: bind content.chat;
+              };
             }
           };
         };

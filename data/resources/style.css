@@ -145,7 +145,7 @@ chatfolderbar listview > row:selected:hover {
    what the row looks like at rest. Pressed (:active) stays: it is feedback
    for the finger. Rules of our own say `window:not(.touch) …:hover`. */
 window.touch chatfolderbar listview > row:hover:not(:selected):not(:active),
-window.touch chatlist listview.navigation-sidebar > row:hover:not(:selected):not(:active) {
+window.touch chatlist gridview.navigation-sidebar > child:hover:not(:selected):not(:active) {
   background-color: transparent;
 }
 
@@ -153,7 +153,7 @@ window.touch chatfolderbar listview > row:selected:hover:not(:active) {
   background-color: alpha(@accent_bg_color, 0.18);
 }
 
-window.touch chatlist listview.navigation-sidebar > row:selected:hover:not(:active) {
+window.touch chatlist gridview.navigation-sidebar > child:selected:hover:not(:active) {
   background-color: alpha(currentColor, 0.1);
 }
 
@@ -223,22 +223,55 @@ chatfolderrow:drop(active) {
   padding: 5px;
 }
 
-/* Chat list rows: inset 8px from the sidebar edges with 8px between rows. */
-chatlist listview.navigation-sidebar > row {
+/* Chat list rows: inset 8px from the sidebar edges with 8px between rows.
+   The list is a GtkGridView (see chat_list.blp), whose cells are `child`
+   nodes; libadwaita styles `.navigation-sidebar > row` only, so its look is
+   repeated here. */
+chatlist gridview.navigation-sidebar > child {
   margin: 4px 8px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background-color: transparent;
+  color: inherit;
 }
 
-chatlist row > widget {
+/* Room below the last chat: at the bottom edge of a phone a finger is on the
+   shell's home gesture, so the last rows must scroll up clear of it. */
+window.touch chatlist gridview.navigation-sidebar {
+  padding-bottom: 96px;
+}
+
+chatlist gridview.navigation-sidebar > child:hover {
+  background-color: alpha(currentColor, 0.07);
+}
+
+chatlist gridview.navigation-sidebar > child:active {
+  background-color: alpha(currentColor, 0.16);
+}
+
+chatlist gridview.navigation-sidebar > child:selected {
+  background-color: alpha(currentColor, 0.1);
+}
+
+chatlist gridview.navigation-sidebar > child:selected:hover {
+  background-color: alpha(currentColor, 0.13);
+}
+
+chatlist gridview.navigation-sidebar > child:selected:active {
+  background-color: alpha(currentColor, 0.19);
+}
+
+chatlist child > widget {
   padding: 6px 0;
 }
 
 /* Chat row swipe actions (sidebar/row/swipe.rs): coloured buttons uncovered
    beside the row's content, as in the mobile clients. */
-chatlist row .row-swipe-actions {
+chatlist child .row-swipe-actions {
   border-radius: 10px;
 }
 
-chatlist row button.row-swipe-action {
+chatlist child button.row-swipe-action {
   border-radius: 0;
   margin: 0;
   padding: 0 2px;
@@ -251,18 +284,18 @@ chatlist row button.row-swipe-action {
   transition: opacity 150ms ease-out;
 }
 
-chatlist row button.row-swipe-action.read { background-color: @blue_3; }
-chatlist row button.row-swipe-action.pin { background-color: @green_5; }
-chatlist row button.row-swipe-action.mute { background-color: @orange_4; }
-chatlist row button.row-swipe-action.delete { background-color: @red_3; }
-chatlist row button.row-swipe-action.archive { background-color: @dark_1; }
+chatlist child button.row-swipe-action.read { background-color: @blue_3; }
+chatlist child button.row-swipe-action.pin { background-color: @green_5; }
+chatlist child button.row-swipe-action.mute { background-color: @orange_4; }
+chatlist child button.row-swipe-action.delete { background-color: @red_3; }
+chatlist child button.row-swipe-action.archive { background-color: @dark_1; }
 
-chatlist row button.row-swipe-action:active {
+chatlist child button.row-swipe-action:active {
   filter: brightness(0.85);
 }
 
 /* Swiped far enough that letting go runs the outermost action. */
-chatlist row > widget.swipe-armed button.row-swipe-action:not(.outermost) {
+chatlist child > widget.swipe-armed button.row-swipe-action:not(.outermost) {
   opacity: 0.35;
 }
 
@@ -296,11 +329,11 @@ messagebubble .topic-chip-color-FB6F5F { background-color: alpha(#FB6F5F, 0.45);
   border-radius: 30%;
 }
 
-chatlist row .forum-chip {
+chatlist child .forum-chip {
   font-size: smaller;
 }
 
-chatlist row .forum-chip label {
+chatlist child .forum-chip label {
   color: alpha(currentcolor, 0.9);
 }
 
@@ -321,16 +354,16 @@ chatlist row .forum-chip label {
 .topic-icon-color-FB6F5F { background-color: #FB6F5F; }
 
 /* Highlight a chat while a dragged message selection hovers it (drop = forward). */
-chatlist row > widget:drop(active) {
+chatlist child > widget:drop(active) {
   background-color: alpha(@accent_bg_color, 0.12);
   border-radius: 6px;
 }
 
-chatlist row minithumbnail {
+chatlist child minithumbnail {
   border-radius: 3px;
 }
 
-chatlist row .unread-mention-count {
+chatlist child .unread-mention-count {
   color: @accent_fg_color;
   background-color: @accent_bg_color;
   font-size: smaller;
@@ -341,19 +374,19 @@ chatlist row .unread-mention-count {
 }
 
 /* Unread badge: an accent pill; muted chats get the same pill dimmed. */
-chatlist row .unread-count {
+chatlist child .unread-count {
   font-size: smaller;
   min-width: 10px;
   min-height: 20px;
   padding: 0 6px;
 }
 
-chatlist row .unread-count-unmuted {
+chatlist child .unread-count-unmuted {
   background-color: var(--accent-bg-color);
   color: var(--accent-fg-color);
 }
 
-chatlist row .unread-count-muted {
+chatlist child .unread-count-muted {
   background-color: alpha(currentColor, 0.15);
   color: inherit;
 }
@@ -1411,6 +1444,46 @@ splitbutton.small-pill:dir(ltr) > menubutton > button {
 
 contentpicker.content-picker {
   background: @window_bg_color;
+}
+
+/* The picker as the panel under the composer (one-pane layout): the tabs are
+   a pill floating over the lower edge of the content, the delete key beside
+   them; both need a surface of their own over whatever scrolls below. */
+contentpicker.bottom-panel .picker-panel-switcher,
+contentpicker.bottom-panel .picker-panel-backspace {
+  background-color: @popover_bg_color;
+  color: @popover_fg_color;
+  border-radius: 9999px;
+  box-shadow: 0 0 0 1px alpha(@window_fg_color, 0.08), 0 2px 6px rgba(0, 0, 0, 0.18);
+}
+
+contentpicker.bottom-panel .picker-panel-switcher > toggle-group {
+  background: none;
+}
+
+/* Finger-sized whatever the window's density: this layout is the phone's. */
+contentpicker.bottom-panel .picker-panel-switcher toggle {
+  min-height: 44px;
+  padding-left: 14px;
+  padding-right: 14px;
+}
+
+contentpicker.bottom-panel .emoji-picker-item {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+/* The cell is the button: no dead rim between two emoji. */
+contentpicker.bottom-panel .emoji-picker-list flowboxchild {
+  padding: 0;
+}
+
+contentpicker.bottom-panel .picker-panel-backspace,
+contentpicker.bottom-panel .picker-rail > button,
+contentpicker.bottom-panel .search-row > button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
 }
 
 /* In the right-click reaction picker the picker lives inside a popover, so it must

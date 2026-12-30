@@ -125,6 +125,14 @@ mod imp {
         #[template_child]
         pub(super) content_picker: TemplateChild<ui::ContentPicker>,
         #[template_child]
+        pub(super) picker_pane: TemplateChild<adw::Bin>,
+        /// The picker is the panel under the composer of the chat page (the
+        /// one-pane layout), not the end pane of the split view.
+        pub(super) picker_in_chat_page: Cell<bool>,
+        /// Whether the picker's pane was on show when the layout last had a
+        /// say in it (see `Session::track_picker_pane`).
+        pub(super) picker_pane_shown: Cell<bool>,
+        #[template_child]
         pub(super) content_picker_split: TemplateChild<adw::OverlaySplitView>,
         #[template_child]
         pub(super) sidebar_resize_handle: TemplateChild<gtk::Separator>,
@@ -489,7 +497,7 @@ impl Session {
     /// class on the window (finger-sized targets, see the "Mobile fixes" block
     /// of the stylesheet), `low-gfx` with it (a phone GPU draws the bubbles
     /// with a hairline instead of a blurred shadow), and a content picker that
-    /// takes the whole width instead of leaving a strip of the chat beside it.
+    /// is a panel under the composer instead of a pane beside the chat.
     fn setup_adaptive_layout(&self) {
         self.update_breakpoints();
         let imp = self.imp();
@@ -498,6 +506,32 @@ impl Session {
             self,
             move |_| obj.apply_adaptive_layout()
         ));
+        imp.content_picker_split.connect_show_sidebar_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| obj.track_picker_pane()
+        ));
+        // The panel belongs to the chat it was opened in: going back to the
+        // chat list or to another chat closes it.
+        imp.split_view.connect_show_content_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |split_view| {
+                if !split_view.shows_content() {
+                    obj.close_picker_panel();
+                }
+            }
+        ));
+        imp.content.connect_notify_local(
+            Some("chat"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.close_picker_panel();
+                }
+            ),
+        );
         // The window is only known once the view is in it; another account's
         // view leaving the window takes the classes with it, so re-apply
         // whenever this one comes on screen.
@@ -511,8 +545,8 @@ impl Session {
     /// always, and on the one-pane layout the page that is behind the other.
     fn setup_style_scopes(&self) {
         let imp = self.imp();
-        if let Some(pane) = imp.content_picker.parent() {
-            ui::style_scope::hide_while_unmapped(&pane, &*imp.content_picker);
+        if let Some(pane) = imp.picker_pane.parent() {
+            ui::style_scope::hide_while_unmapped(&pane, &*imp.picker_pane);
         }
         for page in [imp.split_view.sidebar(), imp.split_view.content()]
             .into_iter()
@@ -528,18 +562,7 @@ impl Session {
         let imp = self.imp();
         let collapsed = imp.split_view.is_collapsed();
 
-        let picker_split = imp.content_picker_split.get();
-        if collapsed {
-            // One pane: the picker is a page of its own, as wide as the window.
-            picker_split.set_min_sidebar_width(PICKER_MIN_WIDTH as f64);
-            picker_split.set_max_sidebar_width(f64::from(i16::MAX));
-            picker_split.set_sidebar_width_fraction(1.0);
-        } else {
-            let width = imp.picker_width.get() as f64;
-            picker_split.set_min_sidebar_width(width);
-            picker_split.set_max_sidebar_width(width);
-            picker_split.set_sidebar_width_fraction(0.35);
-        }
+        self.move_content_picker(collapsed);
         imp.picker_resize_handle.set_visible(!collapsed);
         // On one pane the handle would keep a strip at the screen edge that
         // swallows the start of an edge swipe on a chat row.
@@ -562,6 +585,109 @@ impl Session {
             has_touch,
             has_pointer,
         ));
+    }
+
+    /// Remembers whether the picker's pane is open, for the move into the
+    /// chat page. The split view cannot be asked then: it hides its pane by
+    /// itself as soon as it collapses, which is before the session hears
+    /// that the layout is down to one pane.
+    fn track_picker_pane(&self) {
+        let imp = self.imp();
+        let split = imp.content_picker_split.get();
+        if split.shows_sidebar() || !split.is_collapsed() {
+            imp.picker_pane_shown.set(split.shows_sidebar());
+            return;
+        }
+        // Hidden while collapsed: by that collapse on the way to one pane
+        // (the picker then carries on in the chat page), or for good, with
+        // two panes left. Which one shows once the breakpoint is through.
+        glib::idle_add_local_once(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move || {
+                let imp = obj.imp();
+                if !imp.split_view.is_collapsed() && !imp.content_picker_split.shows_sidebar() {
+                    imp.picker_pane_shown.set(false);
+                }
+            }
+        ));
+    }
+
+    /// Puts the content picker where the layout wants it: under the composer
+    /// of the chat page on one pane (a page of its own there would hide the
+    /// chat and the message being written), in the end pane otherwise. An
+    /// open picker stays open across the move.
+    fn move_content_picker(&self, into_chat_page: bool) {
+        let imp = self.imp();
+        if imp.picker_in_chat_page.get() == into_chat_page {
+            return;
+        }
+        let was_panel_open = self.close_picker_panel();
+        imp.picker_in_chat_page.set(into_chat_page);
+        let picker = imp.content_picker.get();
+        let split = imp.content_picker_split.get();
+        // The pane is empty on one pane: an edge swipe must not reveal it.
+        split.set_enable_show_gesture(!into_chat_page);
+        if into_chat_page {
+            let open = imp.picker_pane_shown.get();
+            split.set_show_sidebar(false);
+            imp.picker_pane.set_child(gtk::Widget::NONE);
+            picker.set_bottom_panel(true);
+            picker.set_visible(false);
+            imp.content.set_picker_panel(Some(picker.upcast_ref()));
+            if open {
+                self.open_picker_panel();
+            }
+        } else {
+            imp.content.set_picker_panel(None);
+            picker.set_bottom_panel(false);
+            picker.set_visible(true);
+            imp.picker_pane.set_child(Some(&picker));
+            split.set_show_sidebar(was_panel_open);
+            imp.picker_pane_shown.set(was_panel_open);
+        }
+    }
+
+    fn is_picker_panel_open(&self) -> bool {
+        let imp = self.imp();
+        imp.picker_in_chat_page.get() && imp.content_picker.is_visible()
+    }
+
+    /// Shows the picker under the composer. It stands in for the on-screen
+    /// keyboard, so the focus leaves the message entry (which is what makes
+    /// the shell hide the keyboard); the entry keeps its cursor for what the
+    /// picker inserts.
+    fn open_picker_panel(&self) {
+        let imp = self.imp();
+        if !imp.picker_in_chat_page.get() || imp.content.chat().is_none() {
+            return;
+        }
+        if !imp.content_picker.is_visible() {
+            imp.content.set_picker_panel_open(true);
+            imp.content_picker.set_visible(true);
+            imp.content_picker.refresh();
+        }
+        if !imp.content_picker.grab_panel_focus()
+            && let Some(root) = self.root()
+        {
+            root.set_focus(gtk::Widget::NONE);
+        }
+    }
+
+    /// Hides the picker panel of the one-pane layout; returns whether it
+    /// was open.
+    pub(crate) fn close_picker_panel(&self) -> bool {
+        let imp = self.imp();
+        if !self.is_picker_panel_open() {
+            return false;
+        }
+        imp.content_picker.set_visible(false);
+        imp.content.set_picker_panel_open(false);
+        true
+    }
+
+    pub(crate) fn message_entry_backspace(&self) {
+        self.imp().content.message_entry_backspace();
     }
 
     fn set_window_touch_classes(&self, touch: bool) {
@@ -888,11 +1014,32 @@ impl Session {
     /// Opens the content-picker sidebar on the sticker tab, showing a single sticker
     /// pack (triggered by "Show Sticker Pack" in a sticker message's menu).
     pub(crate) fn show_sticker_pack(&self, set_id: i64) {
-        self.imp().content_picker_split.set_show_sidebar(true);
+        if self.imp().picker_in_chat_page.get() {
+            // The message menu that asks for this gives the focus back to
+            // whatever had it when it closes; open after that, or a focused
+            // message entry would close the panel again.
+            glib::idle_add_local_once(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move || obj.open_picker_panel()
+            ));
+        } else {
+            self.imp().content_picker_split.set_show_sidebar(true);
+        }
         self.imp().content_picker.show_sticker_pack(set_id);
     }
 
     pub(crate) fn toggle_content_picker_sidebar(&self) {
+        if self.imp().picker_in_chat_page.get() {
+            // The emoji button is the keyboard button while the panel is
+            // open: closing by it goes back to typing.
+            if self.close_picker_panel() {
+                self.imp().content.focus_message_entry();
+            } else {
+                self.open_picker_panel();
+            }
+            return;
+        }
         let split = &self.imp().content_picker_split;
         let show = !split.shows_sidebar();
         split.set_show_sidebar(show);
@@ -904,7 +1051,9 @@ impl Session {
     pub(crate) fn show_content_picker_popup(&self, anchor: &gtk::Image) {
         // The hover popover is a stand-in for the picker sidebar; when that sidebar is
         // already visible (side-by-side or as its own overlay), don't stack a popover on it.
-        if self.imp().content_picker_split.shows_sidebar() {
+        // Nor on one pane, where the picker is the panel under the composer
+        // and a touch on the emoji button also counts as the pointer entering.
+        if self.imp().content_picker_split.shows_sidebar() || self.imp().picker_in_chat_page.get() {
             return;
         }
         self.cancel_content_picker_close();
@@ -1024,6 +1173,9 @@ impl Session {
     /// a closed chat on a collapsed layout returns to the chat list.
     pub(crate) fn handle_escape(&self) -> bool {
         let imp = self.imp();
+        if self.close_picker_panel() {
+            return true;
+        }
         let consumed = imp.content.handle_escape();
         if consumed && imp.content.chat().is_none() && imp.split_view.is_collapsed() {
             imp.split_view.set_show_content(false);

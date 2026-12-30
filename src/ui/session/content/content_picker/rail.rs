@@ -10,6 +10,9 @@ use super::EmojiRow;
 use super::StickerRow;
 
 const RAIL_SECTION_KEY: &str = "papl-rail-section";
+/// How long after a jump from the rail the rows on show may still be the
+/// old ones (a few frames).
+const RAIL_JUMP_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Debug)]
 pub(super) struct RailCover {
@@ -64,6 +67,14 @@ impl ContentPicker {
             .content_stack
             .visible_child()
             .is_some_and(|visible| &visible == page.upcast_ref::<gtk::Widget>())
+        {
+            return;
+        }
+        if self
+            .imp()
+            .rail_jumped_at
+            .get()
+            .is_some_and(|at| at.elapsed() < RAIL_JUMP_SETTLE)
         {
             return;
         }

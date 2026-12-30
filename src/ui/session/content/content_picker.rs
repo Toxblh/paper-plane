@@ -47,6 +47,9 @@ mod imp {
         /// Whether the picker's header bar should show the window close button. Set
         /// only when the picker is the window's end sidebar; kept off in popovers.
         pub(super) show_window_controls: Cell<bool>,
+        /// Whether the picker is the panel under the composer (the one-pane
+        /// layout) instead of a side pane or a popover.
+        pub(super) bottom_panel: Cell<bool>,
         pub(super) stickers_loaded: Cell<bool>,
         pub(super) gifs_loaded: Cell<bool>,
         /// Whether the emoji page's full content (standard + custom emoji) is built,
@@ -69,6 +72,9 @@ mod imp {
         pub(super) emoji_model: OnceCell<gio::ListStore>,
         pub(super) sticker_model: OnceCell<gio::ListStore>,
         pub(super) gif_model: OnceCell<gio::ListStore>,
+        /// What follows each list's own rows (see `with_footer`), in the
+        /// order emoji, stickers, GIFs.
+        pub(super) list_footers: RefCell<Vec<gio::ListStore>>,
         pub(super) rail_covers: RefCell<Vec<RailCover>>,
         /// Maps each content section's name to its rail button, so the rail can
         /// highlight the clicked section.
@@ -76,6 +82,8 @@ mod imp {
         /// The currently highlighted rail section, so the rail only re-scrolls when the
         /// active section actually changes; the animation keeps that scroll smooth.
         pub(super) active_rail: RefCell<Option<String>>,
+        /// When a tap on the rail last jumped to a section (see `scroll_to_top`).
+        pub(super) rail_jumped_at: Cell<Option<Instant>>,
         pub(super) rail_scroll_animation: RefCell<Option<adw::TimedAnimation>>,
         /// The loaded custom-emoji pack infos, kept so their rail covers can be re-added
         /// when the shared rail is rebuilt on a tab switch (the model rows persist).
@@ -86,7 +94,17 @@ mod imp {
         #[template_child]
         pub(super) tabs: TemplateChild<adw::ToggleGroup>,
         #[template_child]
+        pub(super) search_row: TemplateChild<gtk::Box>,
+        #[template_child]
         pub(super) search_entry: TemplateChild<gtk::SearchEntry>,
+        #[template_child]
+        pub(super) panel_close_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) panel_switcher: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub(super) panel_backspace_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) rail_separator: TemplateChild<gtk::Separator>,
         #[template_child]
         pub(super) content_stack: TemplateChild<gtk::Stack>,
         #[template_child]
@@ -176,7 +194,7 @@ mod imp {
             obj.setup_sticker_scrolling();
             obj.setup_gif_grid();
             obj.setup_rail_scrolling();
-            obj.build_emoji_page();
+            obj.setup_bottom_panel_controls();
             self.tabs.connect_active_name_notify(clone!(
                 #[weak]
                 obj,
@@ -225,6 +243,8 @@ mod imp {
             // template's layout manager; make sure the columns match the
             // panel at least whenever it comes on screen.
             self.obj().queue_reflow();
+            // Nothing is built for a picker that was never shown.
+            self.obj().ensure_emoji_page();
         }
     }
 }
@@ -318,7 +338,11 @@ impl ContentPicker {
 
     fn setup_emoji_list(&self) {
         let model = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let selection = gtk::NoSelection::new(Some(model.clone()));
+        let list = self.imp().emoji_list.get();
+        let footed = self.with_footer(&model, move || {
+            list.scroll_to(0, gtk::ListScrollFlags::NONE, None)
+        });
+        let selection = gtk::NoSelection::new(Some(footed));
         self.imp().emoji_list.set_model(Some(&selection));
         self.imp().emoji_model.set(model).unwrap();
 
@@ -335,7 +359,10 @@ impl ContentPicker {
             self,
             move |_, item| {
                 let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-                let row = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
+                let Some(row) = item.item().and_downcast::<glib::BoxedAnyObject>() else {
+                    item.set_child(Some(&list_footer()));
+                    return;
+                };
                 let child: gtk::Widget = match &*row.borrow::<EmojiRow>() {
                     EmojiRow::Header { title, .. } => section_title(title).upcast(),
                     EmojiRow::Emoji(emojis) => obj.build_emoji_row(emojis),
@@ -522,13 +549,47 @@ impl ContentPicker {
         .upcast()
     }
 
+    /// `model` followed by a footer that is empty until the picker becomes
+    /// the panel under the composer. There the tabs and the delete key float
+    /// over the lower edge of the list, right above the screen edge where
+    /// the shell takes swipes: the footer is the room that lets the last row
+    /// scroll up clear of both. Positions in `model` stay what they are.
+    ///
+    /// A list keeps the row it is anchored to in place, and when every row
+    /// was replaced that is the footer: new content would come up scrolled
+    /// to its end. `show_start` puts the first row back on top then.
+    fn with_footer(
+        &self,
+        model: &gio::ListStore,
+        show_start: impl Fn() + 'static,
+    ) -> gtk::FlattenListModel {
+        let footer = gio::ListStore::new::<gtk::StringObject>();
+        let parts = gio::ListStore::new::<gio::ListStore>();
+        parts.append(model);
+        parts.append(&footer);
+        self.imp().list_footers.borrow_mut().push(footer);
+        let footed = gtk::FlattenListModel::new(Some(parts));
+        // Connected after the flattened model, so that the list has taken
+        // the change in by the time this runs.
+        model.connect_items_changed(move |model, position, _, added| {
+            if position == 0 && added > 0 && model.n_items() == added {
+                show_start();
+            }
+        });
+        footed
+    }
+
     fn sticker_model(&self) -> &gio::ListStore {
         self.imp().sticker_model.get().unwrap()
     }
 
     fn setup_sticker_list(&self) {
         let model = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let selection = gtk::NoSelection::new(Some(model.clone()));
+        let list = self.imp().sticker_list.get();
+        let footed = self.with_footer(&model, move || {
+            list.scroll_to(0, gtk::ListScrollFlags::NONE, None)
+        });
+        let selection = gtk::NoSelection::new(Some(footed));
         self.imp().sticker_list.set_model(Some(&selection));
         self.imp().sticker_model.set(model).unwrap();
 
@@ -539,7 +600,10 @@ impl ContentPicker {
             self,
             move |_, item| {
                 let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-                let row = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
+                let Some(row) = item.item().and_downcast::<glib::BoxedAnyObject>() else {
+                    item.set_child(Some(&list_footer()));
+                    return;
+                };
                 log::debug!(
                     target: "strizh::content_picker",
                     "bind sticker row; position={}",
@@ -895,7 +959,11 @@ impl ContentPicker {
 
     fn setup_gif_grid(&self) {
         let model = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let selection = gtk::NoSelection::new(Some(model.clone()));
+        let list = self.imp().gif_grid.get();
+        let footed = self.with_footer(&model, move || {
+            list.scroll_to(0, gtk::ListScrollFlags::NONE, None)
+        });
+        let selection = gtk::NoSelection::new(Some(footed));
         self.imp().gif_grid.set_model(Some(&selection));
         self.imp().gif_model.set(model).unwrap();
 
@@ -946,7 +1014,11 @@ impl ContentPicker {
                 let Some(cell) = item.child().and_downcast::<ui::GifCell>() else {
                     return;
                 };
-                let Some(row) = item.item().and_downcast::<glib::BoxedAnyObject>() else {
+                // A footer item keeps its cell for the room it takes only.
+                let row = item.item().and_downcast::<glib::BoxedAnyObject>();
+                cell.set_opacity(if row.is_some() { 1.0 } else { 0.0 });
+                cell.set_can_target(row.is_some());
+                let Some(row) = row else {
                     return;
                 };
                 let Some(session) = obj.imp().session.upgrade() else {
@@ -1058,17 +1130,31 @@ impl ContentPicker {
     pub(crate) fn refresh(&self) {
         // Refresh the Recently Used emoji section on each open, without paying for a
         // full rebuild (and custom-emoji re-download) on every open.
-        if self.active_tab().as_deref() == Some("emoji") && !self.imp().emoji_search_active.get() {
-            if self.imp().emoji_built.get() {
-                self.refresh_recent_emoji();
-            } else {
-                self.build_emoji_page();
-            }
+        if self.imp().emoji_built.get()
+            && self.active_tab().as_deref() == Some("emoji")
+            && !self.imp().emoji_search_active.get()
+        {
+            self.refresh_recent_emoji();
+        } else {
+            self.ensure_emoji_page();
         }
         log::info!(
             target: "strizh::content_picker",
             "picker ready; sticker and GIF content remains lazy"
         );
+    }
+
+    /// Builds the emoji page the first time it is on show: the picker is
+    /// made with the session view, long before anyone opens it, and the page
+    /// asks TDLib for every custom emoji pack.
+    fn ensure_emoji_page(&self) {
+        let imp = self.imp();
+        if !imp.emoji_built.get()
+            && !imp.emoji_search_active.get()
+            && self.active_tab().as_deref() == Some("emoji")
+        {
+            self.build_emoji_page();
+        }
     }
 
     fn show_page(&self, page: PickerPage) {
@@ -1085,7 +1171,7 @@ impl ContentPicker {
         self.apply_reflow();
         self.rebuild_rail(page);
         match page {
-            PickerPage::Emoji => {}
+            PickerPage::Emoji => self.ensure_emoji_page(),
             PickerPage::Stickers if !imp.stickers_loaded.replace(true) => {
                 self.load_sticker_content();
             }
@@ -1326,9 +1412,13 @@ impl ContentPicker {
             };
             if matches!(&*item.borrow::<EmojiRow>(), EmojiRow::Header { name: n, .. } if n == name)
             {
-                self.imp()
-                    .emoji_list
-                    .scroll_to(position, gtk::ListScrollFlags::FOCUS, None);
+                let imp = self.imp();
+                scroll_to_top(
+                    &imp.emoji_page,
+                    &imp.emoji_list,
+                    position,
+                    &imp.rail_jumped_at,
+                );
                 break;
             }
         }
@@ -1670,9 +1760,13 @@ impl ContentPicker {
                 _ => false,
             };
             if matches {
-                self.imp()
-                    .sticker_list
-                    .scroll_to(position, gtk::ListScrollFlags::FOCUS, None);
+                let imp = self.imp();
+                scroll_to_top(
+                    &imp.sticker_page,
+                    &imp.sticker_list,
+                    position,
+                    &imp.rail_jumped_at,
+                );
                 return;
             }
         }
@@ -2403,6 +2497,35 @@ fn status_row(title: &str, message: &str, retry: Option<Box<dyn Fn()>>) -> gtk::
     row.upcast()
 }
 
+/// Scrolls the list of `page` so that the row at `position` is the first
+/// one on show. `scroll_to` moves no further than it takes to show the row,
+/// which for a section below leaves its header on the lower edge (behind the
+/// floating tabs of the panel); asked from the end of the list, it stops with
+/// the row on top. The list is not laid out in between, so the end is never
+/// on screen.
+///
+/// The jump is recorded in `jumped_at`: until the list is laid out at the new
+/// place, the rows on show are those of the old one, and the rail highlight
+/// derived from them would undo the one the tap on the rail has just set.
+fn scroll_to_top(
+    page: &gtk::ScrolledWindow,
+    list: &gtk::ListView,
+    position: u32,
+    jumped_at: &Cell<Option<Instant>>,
+) {
+    jumped_at.set(Some(Instant::now()));
+    let adjustment = page.vadjustment();
+    adjustment.set_value(adjustment.upper() - adjustment.page_size());
+    list.scroll_to(position, gtk::ListScrollFlags::FOCUS, None);
+}
+
+/// The row a list ends with in the panel under the composer (see
+/// `ContentPicker::with_footer`): the floating tabs (44 px and their margin)
+/// and a finger's clearance from the screen edge.
+fn list_footer() -> gtk::Box {
+    gtk::Box::builder().height_request(72).build()
+}
+
 /// Factory setup that makes a list item non-selectable and non-activatable, so the
 /// `ListView` draws no row hover/selection background under the emoji/sticker cells.
 fn setup_unselectable_item(_: &gtk::SignalListItemFactory, item: &glib::Object) {
@@ -2455,7 +2578,6 @@ impl ContentPicker {
     /// of the row for the search entry.
     pub(crate) fn add_reaction_back_button<F: Fn() + 'static>(&self, callback: F) {
         let imp = self.imp();
-        let search = imp.search_entry.get();
 
         let back = gtk::Button::from_icon_name("go-previous-symbolic");
         back.add_css_class("flat");
@@ -2463,18 +2585,83 @@ impl ContentPicker {
         back.set_tooltip_text(Some(&gettext("Back")));
         back.connect_clicked(move |_| callback());
 
-        // Wrap the back button and the existing search entry in a horizontal row, in place
-        // of the standalone search entry.
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let row = imp.search_row.get();
         row.set_margin_start(6);
         row.set_margin_end(6);
-        row.insert_before(self, Some(&search));
-        search.unparent();
-        search.set_hexpand(true);
-        search.set_margin_start(0);
-        search.set_margin_end(0);
-        row.append(&back);
-        row.append(&search);
+        row.prepend(&back);
+    }
+
+    /// Wires the controls only the panel under the composer shows.
+    fn setup_bottom_panel_controls(&self) {
+        let imp = self.imp();
+        imp.panel_close_button.connect_clicked(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                if let Some(session) = utils::ancestor::<_, ui::Session>(&obj) {
+                    session.close_picker_panel();
+                }
+            }
+        ));
+        imp.panel_backspace_button.connect_clicked(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                if let Some(session) = utils::ancestor::<_, ui::Session>(&obj) {
+                    session.message_entry_backspace();
+                }
+            }
+        ));
+    }
+
+    /// Takes the keyboard focus to a control of the panel that is no text
+    /// field. A window left without a focus widget hands it to the message
+    /// entry as soon as a dialog over it (the message menu) closes, and a
+    /// focused entry closes the panel.
+    pub(crate) fn grab_panel_focus(&self) -> bool {
+        self.imp().panel_close_button.grab_focus()
+    }
+
+    /// Lays the picker out as the panel under the composer, as the phone
+    /// apps have it: the section rail on top, then the search, then the
+    /// content with the tabs floating over its lower edge. `false` restores
+    /// the side pane layout (tabs in a header bar, the rail at the bottom).
+    pub(crate) fn set_bottom_panel(&self, bottom_panel: bool) {
+        let imp = self.imp();
+        if imp.bottom_panel.replace(bottom_panel) == bottom_panel {
+            return;
+        }
+        let tabs = imp.tabs.get();
+        let rail = imp.navigation_rail_scroll.get();
+        if bottom_panel {
+            imp.header_bar.set_title_widget(gtk::Widget::NONE);
+            imp.panel_switcher.append(&tabs);
+            rail.insert_before(self, Some(&*imp.search_row));
+            self.add_css_class("bottom-panel");
+            tabs.add_css_class("round");
+        } else {
+            imp.panel_switcher.remove(&tabs);
+            imp.header_bar.set_title_widget(Some(&tabs));
+            rail.insert_after(self, Some(&*imp.rail_separator));
+            self.remove_css_class("bottom-panel");
+            tabs.remove_css_class("round");
+        }
+        imp.header_bar.set_visible(!bottom_panel);
+        imp.rail_separator.set_visible(!bottom_panel);
+        imp.panel_close_button.set_visible(bottom_panel);
+        imp.panel_switcher.set_visible(bottom_panel);
+        imp.panel_backspace_button.set_visible(bottom_panel);
+        // The grid lays its footer out in cells: a whole row of them is
+        // sure to add a row of room.
+        let footers = imp.list_footers.borrow().clone();
+        for (footer, items) in footers.iter().zip([1, 1, 3]) {
+            footer.remove_all();
+            if bottom_panel {
+                for _ in 0..items {
+                    footer.append(&gtk::StringObject::new(""));
+                }
+            }
+        }
     }
 
     pub(crate) fn connect_reaction_picked<F: Fn(&Self, model::BoxedReactionType) + 'static>(

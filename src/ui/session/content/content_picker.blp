@@ -32,65 +32,112 @@ template $PaplContentPicker : Widget {
     };
   }
 
-  SearchEntry search_entry {
-    placeholder-text: _("Search");
+  Box search_row {
+    styles ["search-row"]
+
+    spacing: 6;
     margin-start: 12;
     margin-end: 12;
     margin-top: 6;
     margin-bottom: 6;
+
+    SearchEntry search_entry {
+      hexpand: true;
+      placeholder-text: _("Search");
+    }
+
+    // The panel under the composer: the way out that does not depend on
+    // the composer (a chat one cannot write to has no emoji button).
+    Button panel_close_button {
+      visible: false;
+      valign: center;
+      icon-name: "go-down-symbolic";
+      tooltip-text: _("Close");
+
+      styles ["flat"]
+    }
   }
 
-  Stack content_stack {
+  Overlay {
     vexpand: true;
-    transition-type: crossfade;
 
-    ScrolledWindow emoji_page {
-      hscrollbar-policy: never;
+    Stack content_stack {
+      transition-type: crossfade;
 
-      ListView emoji_list {
-        single-click-activate: false;
-        styles ["emoji-picker-list"]
-      }
-    }
-
-    ScrolledWindow sticker_page {
-      hscrollbar-policy: never;
-
-      ListView sticker_list {
-        single-click-activate: false;
-        styles ["sticker-picker-list"]
-      }
-    }
-
-    Overlay gif_overlay {
-      ScrolledWindow gif_page {
+      ScrolledWindow emoji_page {
         hscrollbar-policy: never;
 
-        GridView gif_grid {
-          single-click-activate: true;
-          min-columns: 2;
-          max-columns: 3;
-          margin-start: 12;
-          margin-end: 12;
-          margin-top: 6;
-          margin-bottom: 12;
-          styles ["gif-picker-grid"]
+        ListView emoji_list {
+          single-click-activate: false;
+          styles ["emoji-picker-list"]
         }
       }
 
-      // Shown while there are no saved GIFs to offer.
-      [overlay]
-      Adw.StatusPage gif_empty {
-        visible: false;
-        icon-name: "image-x-generic-symbolic";
-        title: _("No Saved GIFs");
-        description: _("GIFs you save from chats appear here");
-        styles ["compact"]
+      ScrolledWindow sticker_page {
+        hscrollbar-policy: never;
+
+        ListView sticker_list {
+          single-click-activate: false;
+          styles ["sticker-picker-list"]
+        }
       }
+
+      Overlay gif_overlay {
+        ScrolledWindow gif_page {
+          hscrollbar-policy: never;
+
+          GridView gif_grid {
+            single-click-activate: true;
+            min-columns: 2;
+            max-columns: 3;
+            margin-start: 12;
+            margin-end: 12;
+            margin-top: 6;
+            margin-bottom: 12;
+            styles ["gif-picker-grid"]
+          }
+        }
+
+        // Shown while there are no saved GIFs to offer.
+        [overlay]
+        Adw.StatusPage gif_empty {
+          visible: false;
+          icon-name: "image-x-generic-symbolic";
+          title: _("No Saved GIFs");
+          description: _("GIFs you save from chats appear here");
+          styles ["compact"]
+        }
+      }
+    }
+
+    // As the panel under the composer, the tabs float here (see
+    // `ContentPicker::set_bottom_panel`), with the key that deletes in the
+    // message entry beside them.
+    [overlay]
+    Box panel_switcher {
+      visible: false;
+      halign: center;
+      valign: end;
+      margin-bottom: 8;
+
+      styles ["picker-panel-switcher"]
+    }
+
+    [overlay]
+    Button panel_backspace_button {
+      visible: false;
+      halign: end;
+      valign: end;
+      margin-end: 12;
+      margin-bottom: 8;
+      icon-name: "edit-clear-symbolic";
+      tooltip-text: _("Delete");
+
+      styles ["circular", "picker-panel-backspace"]
     }
   }
 
-  Separator {}
+  Separator rail_separator {}
 
   ScrolledWindow navigation_rail_scroll {
     height-request: 44;
@@ -98,6 +145,8 @@ template $PaplContentPicker : Widget {
     hscrollbar-policy: automatic;
 
     Box navigation_rail {
+      styles ["picker-rail"]
+
       spacing: 2;
       margin-start: 6;
       margin-end: 6;

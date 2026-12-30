@@ -18,7 +18,13 @@ template $PaplSidebarChatList: Widget {
         vexpand: true;
         hscrollbar-policy: never;
 
-        ListView {
+        /* A one-column GtkGridView, not a GtkListView: the list view keeps
+           200 row widgets alive whatever its height, the grid view 30 per
+           column. Building a row costs about 3 ms on a phone, and every
+           folder switch builds them all. */
+        GridView {
+          min-columns: 1;
+          max-columns: 1;
           single-click-activate: true;
 
           activate => $list_activate() swapped;
