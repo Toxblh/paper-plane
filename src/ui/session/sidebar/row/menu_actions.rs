@@ -11,12 +11,17 @@ use gtk::gio;
 use gtk::glib;
 use gtk::subclass::prelude::*;
 
-use crate::i18n::gettext_f;
 use crate::model;
+use crate::ui::session::chat_actions;
+use crate::ui::session::chat_menu_items::ListFacts;
+use crate::ui::session::chat_menu_items::ListItem;
+use crate::ui::session::chat_menu_items::list_groups;
 use crate::utils;
 
-/// `mute_for` value TDLib treats as "muted forever" (anything above a year).
-pub(super) const MUTE_FOREVER: i32 = i32::MAX;
+pub(super) use crate::ui::session::chat_actions::MUTE_FOREVER;
+
+/// Telegram's service notifications account.
+const SERVICE_USER_ID: i64 = 777000;
 
 /// Parses the menu's mute target: a number of seconds or `forever`.
 pub(super) fn parse_mute_target(target: &str) -> Option<i32> {
@@ -152,6 +157,15 @@ pub(super) fn install(klass: &mut <super::imp::Row as ObjectSubclass>::Class) {
             widget.delete_history(false).await;
         },
     );
+    // The menu's single "Delete": a conversation is deleted, a group or a
+    // channel is left.
+    klass.install_action_async("sidebar-row.delete", None, |widget, _, _| async move {
+        if let Some(chat) = widget.item().map(|item| item.chat_()) {
+            chat_actions::remove_chat(&widget, &chat).await;
+        }
+    });
+    // Never activated: enabled while the "Mute" submenu is to be shown.
+    klass.install_action("sidebar-row.mute-menu", None, |_, _, _| {});
     klass.install_action_async("sidebar-row.delete-chat", None, |widget, _, _| async move {
         widget.delete_history(true).await;
     });
@@ -175,18 +189,54 @@ impl super::Row {
             return;
         };
         let chat = item.chat_();
-        let own = chat.is_own_chat();
+        let kind = chat_actions::kind(&chat);
+        let user = chat.chat_type().user();
+        let folders = chat.session_().chat_folder_list();
+        let facts = ListFacts {
+            kind,
+            is_public: chat_actions::is_public(&chat),
+            pinned: item.is_pinned(),
+            muted: chat.is_muted(),
+            archived: matches!(item.chat_list_type().0, tdlib::enums::ChatList::Archive),
+            unread: super::updates::effective_unread(&chat) > 0 || chat.is_marked_as_unread(),
+            is_service: chat.is_replies_chat()
+                || user.as_ref().is_some_and(|user| {
+                    user.id() == SERVICE_USER_ID
+                        || !matches!(
+                            user.user_type().0,
+                            tdlib::enums::UserType::Regular | tdlib::enums::UserType::Bot(_)
+                        )
+                }),
+            is_support: user.as_ref().is_some_and(|user| user.is_support()),
+            is_blocked: chat.is_blocked(),
+            in_folder: item.chat_list_type().chat_folder_id().is_some(),
+            has_folders: folders.n_items() > 0,
+            has_history: chat.last_message().is_some(),
+        };
+        let shown = list_groups(&facts).concat();
+        for (action, entry) in [
+            ("sidebar-row.pin", ListItem::Pin),
+            ("sidebar-row.unpin", ListItem::Unpin),
+            ("sidebar-row.mute-menu", ListItem::Mute),
+            ("sidebar-row.unmute", ListItem::Unmute),
+            ("sidebar-row.archive", ListItem::Archive),
+            ("sidebar-row.unarchive", ListItem::Unarchive),
+            ("sidebar-row.mark-as-read", ListItem::MarkAsRead),
+            ("sidebar-row.mark-as-unread", ListItem::MarkAsUnread),
+            ("sidebar-row.clear-history", ListItem::ClearHistory),
+            ("sidebar-row.block-user", ListItem::BlockUser),
+            ("sidebar-row.unblock-user", ListItem::UnblockUser),
+        ] {
+            self.action_set_enabled(action, shown.contains(&entry));
+        }
 
-        self.action_set_enabled("sidebar-row.mute", !own);
-        self.action_set_enabled("sidebar-row.unmute", !own && chat.is_muted());
-
-        let blockable = !own
-            && !chat.is_replies_chat()
-            && matches!(chat.chat_type(), model::ChatType::Private(_));
-        self.action_set_enabled("sidebar-row.block-user", blockable && !chat.is_blocked());
-        self.action_set_enabled("sidebar-row.unblock-user", blockable && chat.is_blocked());
-
-        let callable = self.callable_user().is_some();
+        // What only this application has here; a pointer convenience, so
+        // the phone layout leaves it out as the mobile clients do.
+        let touch = self
+            .root()
+            .is_some_and(|root| root.has_css_class("narrow"));
+        self.action_set_enabled("sidebar-row.open-in-window", !touch);
+        let callable = !touch && self.callable_user().is_some();
         self.action_set_enabled("sidebar-row.call", callable);
         self.action_set_enabled("sidebar-row.video-call", callable);
         self.action_set_enabled("sidebar-row.secret-chat", callable);
@@ -198,16 +248,8 @@ impl super::Row {
                 .is_some_and(|active| active.story_count() > 0),
         );
 
+        // The swipe's delete action goes by the same rule as before.
         let removal = removal_for(&chat);
-        // Channels have no per-user history to clear; everything else does.
-        let is_channel = matches!(
-            chat.chat_type(),
-            model::ChatType::Supergroup(group) if group.is_channel()
-        );
-        self.action_set_enabled(
-            "sidebar-row.clear-history",
-            !is_channel && chat.last_message().is_some(),
-        );
         self.action_set_enabled(
             "sidebar-row.delete-chat",
             matches!(removal, Removal::Delete | Removal::DeleteLeft),
@@ -351,226 +393,20 @@ impl super::Row {
     }
 
     async fn block_user(&self, block: bool) {
-        let Some(chat) = self.item().map(|item| item.chat_()) else {
-            return;
-        };
-        let model::ChatType::Private(user) = chat.chat_type() else {
-            return;
-        };
-        if block {
-            let dialog = crate::ui::destructive_confirmation_dialog(
-                &gettext("Block User?"),
-                &gettext_f(
-                    "{name} will no longer be able to message or call you.",
-                    &[("name", &chat.title())],
-                ),
-                ("cancel", &gettext("_Cancel")),
-                ("block", &gettext("_Block")),
-            );
-            if dialog.choose_future(Some(self)).await != "block" {
-                return;
-            }
-        }
-        let sender =
-            tdlib::enums::MessageSender::User(tdlib::types::MessageSenderUser { user_id: user.id() });
-        let block_list = block.then_some(tdlib::enums::BlockList::Main);
-        match tdlib::functions::set_message_sender_block_list(
-            sender,
-            block_list,
-            chat.session_().client_().id(),
-        )
-        .await
-        {
-            Ok(()) => utils::show_toast(
-                self,
-                if block {
-                    gettext("User blocked")
-                } else {
-                    gettext("User unblocked")
-                },
-            ),
-            Err(e) => utils::show_toast(self, e.message),
+        if let Some(chat) = self.item().map(|item| item.chat_()) {
+            chat_actions::block_user(self, &chat, block).await;
         }
     }
 
-    /// Clears the history (`remove_from_chat_list` false) or deletes the whole
-    /// chat, offering "also for the other side" when TDLib allows a revoke.
     async fn delete_history(&self, remove_from_chat_list: bool) {
-        let Some(chat) = self.item().map(|item| item.chat_()) else {
-            return;
-        };
-        let client_id = chat.session_().client_().id();
-        let chat_id = chat.id();
-
-        // The revoke capability lives on the TDLib chat object only.
-        let td_chat = match tdlib::functions::get_chat(chat_id, client_id).await {
-            Ok(tdlib::enums::Chat::Chat(td_chat)) => td_chat,
-            Err(e) => {
-                utils::show_toast(self, e.message);
-                return;
-            }
-        };
-        let is_group = matches!(
-            chat.chat_type(),
-            model::ChatType::BasicGroup(_) | model::ChatType::Supergroup(_)
-        );
-        if !td_chat.can_be_deleted_only_for_self && !td_chat.can_be_deleted_for_all_users {
-            utils::show_toast(self, gettext("This chat's history can't be deleted"));
-            return;
-        }
-
-        let title = if chat.is_own_chat() {
-            gettext("Saved Messages")
-        } else {
-            chat.title()
-        };
-        let (heading, body, confirm) = if remove_from_chat_list {
-            (
-                gettext("Delete Chat?"),
-                gettext_f(
-                    "The chat with {name} and all its messages will be deleted.",
-                    &[("name", &title)],
-                ),
-                gettext("_Delete"),
-            )
-        } else {
-            (
-                gettext("Clear History?"),
-                gettext_f(
-                    "All messages in the chat with {name} will be deleted.",
-                    &[("name", &title)],
-                ),
-                gettext("_Clear"),
-            )
-        };
-        let dialog = crate::ui::destructive_confirmation_dialog(
-            &heading,
-            &body,
-            ("cancel", &gettext("_Cancel")),
-            ("confirm", &confirm),
-        );
-
-        // Revoking is a choice only when both modes are possible; when the
-        // chat can only be deleted for everyone the dialog says so instead.
-        let revoke_check = (td_chat.can_be_deleted_for_all_users
-            && td_chat.can_be_deleted_only_for_self
-            && !chat.is_own_chat())
-        .then(|| {
-            let label = if is_group {
-                gettext("Also delete for all members")
-            } else {
-                gettext_f("Also delete for {name}", &[("name", &title)])
-            };
-            let check = gtk::CheckButton::with_label(&label);
-            dialog.set_extra_child(Some(&check));
-            check
-        });
-        if dialog.choose_future(Some(self)).await != "confirm" {
-            return;
-        }
-        let revoke = match &revoke_check {
-            Some(check) => check.is_active(),
-            None => !td_chat.can_be_deleted_only_for_self,
-        };
-
-        // A secret chat is closed first, the way the official clients do, so
-        // the other side learns the conversation ended.
-        if remove_from_chat_list
-            && let model::ChatType::Secret(secret) = chat.chat_type()
-            && let Err(e) = tdlib::functions::close_secret_chat(secret.id(), client_id).await
-        {
-            log::warn!("Failed to close the secret chat: {e:?}");
-        }
-
-        // Deleting a whole group for everyone is `deleteChat`; everything
-        // else is a history delete with or without revoke.
-        let result = if remove_from_chat_list && revoke && is_group {
-            tdlib::functions::delete_chat(chat_id, client_id).await
-        } else {
-            tdlib::functions::delete_chat_history(
-                chat_id,
-                remove_from_chat_list,
-                revoke,
-                client_id,
-            )
-            .await
-        };
-        if let Err(e) = result {
-            utils::show_toast(self, e.message);
+        if let Some(chat) = self.item().map(|item| item.chat_()) {
+            chat_actions::delete_history(self, &chat, remove_from_chat_list).await;
         }
     }
 
     async fn leave_chat(&self) {
-        let Some(chat) = self.item().map(|item| item.chat_()) else {
-            return;
-        };
-        let client_id = chat.session_().client_().id();
-        let chat_id = chat.id();
-        let is_channel = removal_for(&chat) == Removal::LeaveChannel;
-
-        // An owner may delete the chat for everyone instead of just leaving.
-        let can_delete_for_all = match tdlib::functions::get_chat(chat_id, client_id).await {
-            Ok(tdlib::enums::Chat::Chat(td_chat)) => td_chat.can_be_deleted_for_all_users,
-            Err(e) => {
-                log::warn!("Failed to read the chat before leaving: {e:?}");
-                false
-            }
-        };
-
-        let (heading, body) = if is_channel {
-            (
-                gettext("Leave Channel?"),
-                gettext_f(
-                    "Do you want to leave the channel {name}?",
-                    &[("name", &chat.title())],
-                ),
-            )
-        } else {
-            (
-                gettext("Leave Group?"),
-                gettext_f(
-                    "Do you want to leave the group {name}?",
-                    &[("name", &chat.title())],
-                ),
-            )
-        };
-        let dialog = crate::ui::destructive_confirmation_dialog(
-            &heading,
-            &body,
-            ("cancel", &gettext("_Cancel")),
-            ("leave", &gettext("_Leave")),
-        );
-        let delete_check = can_delete_for_all.then(|| {
-            let check = gtk::CheckButton::with_label(&if is_channel {
-                gettext("Delete the channel for all subscribers")
-            } else {
-                gettext("Delete the group for all members")
-            });
-            dialog.set_extra_child(Some(&check));
-            check
-        });
-        if dialog.choose_future(Some(self)).await != "leave" {
-            return;
-        }
-
-        if delete_check.is_some_and(|check| check.is_active()) {
-            if let Err(e) = tdlib::functions::delete_chat(chat_id, client_id).await {
-                utils::show_toast(self, e.message);
-            }
-            return;
-        }
-
-        if let Err(e) = tdlib::functions::leave_chat(chat_id, client_id).await {
-            utils::show_toast(self, e.message);
-            return;
-        }
-        // A left basic group stays in the chat list until its history is
-        // removed; supergroups and channels disappear on their own.
-        if matches!(chat.chat_type(), model::ChatType::BasicGroup(_))
-            && let Err(e) =
-                tdlib::functions::delete_chat_history(chat_id, true, false, client_id).await
-        {
-            log::warn!("Failed to remove the left group from the chat list: {e:?}");
+        if let Some(chat) = self.item().map(|item| item.chat_()) {
+            chat_actions::leave_chat(self, &chat).await;
         }
     }
 }

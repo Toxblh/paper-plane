@@ -27,7 +27,7 @@ use crate::utils;
 
 /// Header menu actions and the `session.*` action each one activates for
 /// the current chat.
-const HEADER_SESSION_ACTIONS: [(&str, &str); 8] = [
+const HEADER_SESSION_ACTIONS: [(&str, &str); 7] = [
     ("chat-history.call", "session.call-user"),
     ("chat-history.video-call", "session.video-call-user"),
     ("chat-history.start-video-chat", "session.start-video-chat"),
@@ -38,64 +38,7 @@ const HEADER_SESSION_ACTIONS: [(&str, &str); 8] = [
         "session.set-self-destruct-timer",
     ),
     ("chat-history.close-secret-chat", "session.close-secret-chat"),
-    ("chat-history.delete-secret-chat", "session.delete-secret-chat"),
 ];
-
-/// Which chat-dependent items the header menu offers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct HeaderMenuFlags {
-    /// A private chat with a person other than the user.
-    can_call: bool,
-    /// A group or channel the user may manage video chats in.
-    can_start_video_chat: bool,
-    /// A channel: its boost status can be shown.
-    has_boosts: bool,
-    has_scheduled: bool,
-    is_secret: bool,
-    /// A secret chat that is not closed yet.
-    secret_open: bool,
-    /// A secret chat whose key exchange has finished.
-    secret_ready: bool,
-}
-
-/// Whether a member of this status may start a video chat
-/// (`can_manage_video_chats`).
-fn can_manage_video_chats(status: &tdlib::enums::ChatMemberStatus) -> bool {
-    use tdlib::enums::ChatMemberStatus::*;
-
-    match status {
-        Creator(data) => data.is_member,
-        Administrator(data) => data.rights.can_manage_video_chats,
-        Member(_) | Restricted(_) | Left | Banned(_) => false,
-    }
-}
-
-fn header_menu_flags(chat: &model::Chat) -> HeaderMenuFlags {
-    let mut flags = HeaderMenuFlags {
-        has_scheduled: chat.has_scheduled_messages(),
-        ..Default::default()
-    };
-    match chat.chat_type() {
-        model::ChatType::Private(user) => {
-            flags.can_call = !chat.is_own_chat()
-                && matches!(user.user_type().0, tdlib::enums::UserType::Regular);
-        }
-        model::ChatType::BasicGroup(group) => {
-            flags.can_start_video_chat = can_manage_video_chats(&group.status().0);
-        }
-        model::ChatType::Supergroup(group) => {
-            flags.can_start_video_chat = can_manage_video_chats(&group.status().0);
-            flags.has_boosts = group.is_channel();
-        }
-        model::ChatType::Secret(secret) => {
-            let state = secret.state();
-            flags.is_secret = true;
-            flags.secret_open = state != model::SecretChatState::Closed;
-            flags.secret_ready = state == model::SecretChatState::Ready;
-        }
-    }
-    flags
-}
 
 /// Whether the gesture's current event came from a touchscreen. Selection dragging is
 /// mouse-only so touch input keeps kinetic-scrolling the list.
@@ -123,6 +66,7 @@ pub(crate) struct MessageDragPayload {
 mod bottom_panel;
 mod chat_bars;
 mod geometry;
+mod header_menu;
 mod history_list;
 mod jump_buttons;
 mod search;
@@ -256,6 +200,10 @@ mod imp {
         pub(super) selection_delete_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub(super) header_chat_title: TemplateChild<ui::ChatTitle>,
+        #[template_child]
+        pub(super) header_title_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub(super) header_menu_button: TemplateChild<gtk::MenuButton>,
         #[template_child]
         pub(super) back_button: TemplateChild<gtk::Button>,
         #[template_child]
@@ -451,13 +399,7 @@ mod imp {
                     widget.imp().chat_action_bar.edit_message_id(message_id);
                 },
             );
-            klass.install_action_async(
-                "chat-history.leave-chat",
-                None,
-                |widget, _, _| async move {
-                    widget.show_leave_chat_dialog().await;
-                },
-            );
+            header_menu::install_actions(klass);
 
             klass.install_action("chat-history.unpin-shown", None, |widget, _, _| {
                 widget.unpin_message();
@@ -615,6 +557,18 @@ mod imp {
 
             // No chat yet: none of the chat-dependent menu items apply.
             obj.update_header_actions();
+
+            // The title opens the profile, as in the mobile clients.
+            let title_click = gtk::GestureClick::new();
+            title_click.connect_released(clone!(
+                #[weak]
+                obj,
+                move |gesture, _, _, _| {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    obj.open_info_dialog();
+                }
+            ));
+            self.header_title_box.add_controller(title_click);
 
             // A pending or closed secret chat cannot be written to.
             self.secret_chat_state_bar
@@ -906,40 +860,6 @@ impl ChatHistory {
         }
     }
 
-    async fn show_leave_chat_dialog(&self) {
-        if let Some(chat) = self.chat() {
-            let generation = self.imp().generation.get();
-            let chat_id = chat.id();
-            let dialog = ui::destructive_confirmation_dialog(
-                &gettext("Leave chat?"),
-                &gettext("Do you want to leave this chat?"),
-                ("no", &gettext("_No")),
-                ("yes", &gettext("_Yes")),
-            );
-            dialog.set_close_response("no");
-
-            let response = dialog.choose_future(Some(self)).await;
-            if !self.is_current_chat(generation, chat_id) {
-                return;
-            }
-            if response == "yes" {
-                match tdlib::functions::leave_chat(chat.id(), chat.session_().client_().id()).await
-                {
-                    Ok(_) => {
-                        if !self.is_current_chat(generation, chat_id) {
-                            return;
-                        }
-                        // Unselect recently left chat
-                        if let Some(sidebar) = utils::ancestor::<_, ui::Sidebar>(self) {
-                            sidebar.set_selected_chat(Option::<model::Chat>::None);
-                        }
-                    }
-                    Err(e) => log::warn!("Failed to leave chat: {e:?}"),
-                }
-            }
-        }
-    }
-
     fn parent_window(&self) -> Option<gtk::Window> {
         self.root()?.downcast().ok()
     }
@@ -1119,18 +1039,6 @@ impl ChatHistory {
             }
             self.fetch_pinned_message(chat);
 
-            self.action_set_enabled(
-                "chat-history.leave-chat",
-                match chat.chat_type() {
-                    model::ChatType::BasicGroup(data) => {
-                        data.status().0 != tdlib::enums::ChatMemberStatus::Left
-                    }
-                    model::ChatType::Supergroup(data) => {
-                        data.status().0 != tdlib::enums::ChatMemberStatus::Left
-                    }
-                    _ => false,
-                },
-            );
             // "View as Topics" only makes sense for a forum in unified mode.
             self.action_set_enabled(
                 "chat-history.view-as-topics",
@@ -1526,7 +1434,10 @@ impl ChatHistory {
                 chat.connect_action_bar_notify(clone!(
                     #[weak(rename_to = obj)]
                     self,
-                    move |_| obj.update_new_chat_bar()
+                    move |_| {
+                        obj.update_new_chat_bar();
+                        obj.update_header_actions();
+                    }
                 )),
             ));
             watch.push((
@@ -1545,6 +1456,46 @@ impl ChatHistory {
                     move |_| obj.update_jump_buttons()
                 )),
             ));
+            // What the menu reads besides the membership: the mute state,
+            // the forum view, a bot's commands, and for a person whether
+            // they can be called and are a contact.
+            watch.push((
+                chat.clone().upcast(),
+                chat.connect_notification_settings_notify({
+                    let refresh = refresh.clone();
+                    move |_| refresh()
+                }),
+            ));
+            watch.push((
+                chat.clone().upcast(),
+                chat.connect_view_as_topics_notify({
+                    let refresh = refresh.clone();
+                    move |_| refresh()
+                }),
+            ));
+            watch.push((
+                chat.clone().upcast(),
+                chat.connect_bot_commands_notify({
+                    let refresh = refresh.clone();
+                    move |_| refresh()
+                }),
+            ));
+            if let Some(user) = chat.chat_type().user() {
+                watch.push((
+                    user.clone().upcast(),
+                    user.connect_full_info_notify({
+                        let refresh = refresh.clone();
+                        move |_| refresh()
+                    }),
+                ));
+                watch.push((
+                    user.clone().upcast(),
+                    user.connect_is_contact_notify({
+                        let refresh = refresh.clone();
+                        move |_| refresh()
+                    }),
+                ));
+            }
             match chat.chat_type() {
                 model::ChatType::BasicGroup(group) => watch.push((
                     group.clone().upcast(),
@@ -1566,28 +1517,9 @@ impl ChatHistory {
         self.update_header_actions();
     }
 
-    /// Enables the header menu items that apply to the current chat; the
-    /// menu hides the disabled ones.
+    /// Rebuilds the header menu for the current chat and its present state.
     fn update_header_actions(&self) {
-        let chat = self.chat();
-        let flags = chat
-            .as_ref()
-            .map(header_menu_flags)
-            .unwrap_or_default();
-
-        for action in ["chat-history.call", "chat-history.video-call"] {
-            self.action_set_enabled(action, flags.can_call);
-        }
-        self.action_set_enabled("chat-history.start-video-chat", flags.can_start_video_chat);
-        self.action_set_enabled("chat-history.show-boosts", flags.has_boosts);
-        self.action_set_enabled("chat-history.show-scheduled", flags.has_scheduled);
-        self.action_set_enabled("chat-history.show-encryption-key", flags.secret_ready);
-        self.action_set_enabled(
-            "chat-history.set-self-destruct-timer",
-            flags.secret_ready,
-        );
-        self.action_set_enabled("chat-history.close-secret-chat", flags.secret_open);
-        self.action_set_enabled("chat-history.delete-secret-chat", flags.is_secret);
+        self.rebuild_header_menu();
     }
 
     /// The chat history data model backing the list, if a chat is loaded.
@@ -1806,6 +1738,12 @@ impl ChatHistory {
                 utils::spawn(async move {
                     let _ = tdlib::functions::get_basic_group_full_info(basic_group_id, client_id)
                         .await;
+                });
+            }
+            // Whether the person can be called decides the header menu.
+            model::ChatType::Private(user) if !chat.is_own_chat() => {
+                utils::spawn(async move {
+                    let _ = user.load_full_info().await;
                 });
             }
             _ => {}
@@ -3975,6 +3913,7 @@ impl ChatHistory {
         imp.hidden_pinned_chats.borrow_mut().insert(chat.id());
         imp.pinned_message_bar.set_visible(false);
         self.action_set_enabled("chat-history.show-pinned", true);
+        self.update_header_actions();
 
         let toast = adw::Toast::builder()
             .title(gettext("Pinned panel was hidden"))
@@ -3998,6 +3937,7 @@ impl ChatHistory {
             .borrow_mut()
             .remove(&chat.id());
         self.action_set_enabled("chat-history.show-pinned", false);
+        self.update_header_actions();
         self.update_pinned_bar();
     }
 

@@ -131,11 +131,12 @@ mod imp {
             klass.bind_template();
             klass.bind_template_callbacks();
 
+            // Explicit directions: a folder's list archives too, as on Android.
             klass.install_action("sidebar-row.archive", None, move |widget, _, _| {
-                widget.toggle_chat_is_archived()
+                widget.set_chat_archived(true)
             });
             klass.install_action("sidebar-row.unarchive", None, move |widget, _, _| {
-                widget.toggle_chat_is_archived()
+                widget.set_chat_archived(false)
             });
             klass.install_action("sidebar-row.pin", None, move |widget, _, _| {
                 widget.toggle_chat_is_pinned()
@@ -439,31 +440,6 @@ impl Row {
             return;
         };
         app.open_chat_in_window(&client, chat.id(), &window);
-    }
-
-    pub(crate) fn toggle_chat_is_archived(&self) {
-        if let Some(item) = self.item() {
-            let chat = item.chat_();
-            utils::spawn(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                async move {
-                    if let Err(e) = tdlib::functions::add_chat_to_list(
-                        chat.id(),
-                        match item.chat_list_type().0 {
-                            tdlib::enums::ChatList::Main => tdlib::enums::ChatList::Archive,
-                            tdlib::enums::ChatList::Archive => tdlib::enums::ChatList::Main,
-                            _ => return,
-                        },
-                        chat.session_().client_().id(),
-                    )
-                    .await
-                    {
-                        utils::show_toast(&obj, e.message);
-                    }
-                }
-            ));
-        }
     }
 
     /// Moves the chat into the archive or back to the main list.

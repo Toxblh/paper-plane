@@ -1,6 +1,8 @@
 mod adaptive;
 pub(crate) mod calls;
 pub(crate) mod business;
+mod chat_actions;
+mod chat_menu_items;
 mod contacts_window;
 mod content;
 mod forum;

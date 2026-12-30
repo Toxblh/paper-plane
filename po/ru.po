@@ -2528,6 +2528,114 @@ msgstr "Сохранить в GIF"
 msgid "Stop Poll"
 msgstr "Остановить опрос"
 
+msgid "View as Chats"
+msgstr "Показать как чаты"
+
+msgid "Boost Channel"
+msgstr "Проголосовать за канал"
+
+msgid "Boost Group"
+msgstr "Проголосовать за группу"
+
+msgid "Add to contacts"
+msgstr "Добавить в контакты"
+
+msgid "Share my contact"
+msgstr "Поделиться моим контактом"
+
+msgid "Set self-destruct timer"
+msgstr "Установить таймер самоуничтожения"
+
+msgid "View as topics"
+msgstr "Показать как темы"
+
+msgid "Clear history"
+msgstr "Очистить историю"
+
+msgid "Leave Group"
+msgstr "Покинуть группу"
+
+msgid "Leave channel"
+msgstr "Покинуть канал"
+
+msgid "Delete and leave group"
+msgstr "Удалить и покинуть группу"
+
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "Help"
+msgstr "Помощь"
+
+msgid "Delete and Block"
+msgstr "Удалить и заблокировать"
+
+msgid "Disable sound"
+msgstr "Отключить звук"
+
+msgid "Enable sound"
+msgstr "Включить звук"
+
+msgid "Mute for 1 hour"
+msgstr "Отключить на 1 час"
+
+msgid "Mute for…"
+msgstr "Отключить на…"
+
+msgid "Mute forever"
+msgstr "Отключить навсегда"
+
+msgid "More"
+msgstr "Ещё"
+
+msgid "Period"
+msgstr "Срок"
+
+msgid "Delete and Block?"
+msgstr "Удалить и заблокировать?"
+
+msgid "The chat with {name} will be deleted and the bot blocked."
+msgstr "Чат с ботом {name} будет удалён, а бот заблокирован."
+
+msgid "_Delete and Block"
+msgstr "_Удалить и заблокировать"
+
+msgid "Start"
+msgstr "Запустить"
+
+msgid "Restart bot"
+msgstr "Перезапустить бота"
+
+msgid "Set a _Reminder"
+msgstr "Задать _напоминание"
+
+msgid "Show _General Topic"
+msgstr "Показать _общую тему"
+
+msgid "Discuss"
+msgstr "Обсудить"
+
+msgid "Leave"
+msgstr "Покинуть"
+
+msgid "Stop"
+msgstr "Остановить"
+
+msgid "Restart"
+msgstr "Перезапустить"
+
+msgid "Video Call"
+msgstr "Видеозвонок"
+
+msgid "Start Video Chat"
+msgstr "Начать видеочат"
+
+msgid "Scheduled Messages"
+msgstr "Отложенные сообщения"
+
+msgid "Close Secret Chat"
+msgstr "Закрыть секретный чат"
+
 #~ msgid ""
 #~ "Added registered categories to te desktop file to fix a build error on "
 #~ "Flathub."

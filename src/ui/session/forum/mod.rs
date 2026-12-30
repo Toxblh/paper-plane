@@ -13,24 +13,6 @@ use crate::utils;
 /// The six icon colors TDLib allows for forum topics (api.tl, createForumTopic).
 const TOPIC_COLORS: [i32; 6] = [0x6FB9F0, 0xFFD67E, 0xCB86DB, 0x8EEE98, 0xFF93B2, 0xFB6F5F];
 
-/// Whether `topic` may be renamed/reconfigured by the current user: its
-/// creator, or a holder of the manage-topics right (Creator has all rights).
-pub(crate) fn can_manage_topic(chat: &model::Chat, topic: &model::Topic) -> bool {
-    let me = chat.session_().me_();
-    if matches!(topic.creator(),
-        Some(tdlib::enums::MessageSender::User(user)) if user.user_id == me.id())
-    {
-        return true;
-    }
-    match chat.chat_type().supergroup().map(|s| s.status().0) {
-        Some(tdlib::enums::ChatMemberStatus::Creator(_)) => true,
-        Some(tdlib::enums::ChatMemberStatus::Administrator(admin)) => {
-            admin.rights.can_manage_topics
-        }
-        _ => false,
-    }
-}
-
 /// Opens the create/edit topic dialog: a name field, the six TDLib colors and
 /// the default icon row.
 /// shortcut: only the default icon grid (no "any custom emoji" for Premium),

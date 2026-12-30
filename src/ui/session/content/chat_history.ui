@@ -58,7 +58,7 @@
                   </object>
                 </child>
                 <child type="title">
-                  <object class="GtkBox">
+                  <object class="GtkBox" id="header_title_box">
                     <property name="orientation">vertical</property>
                     <property name="valign">center</property>
                     <child>
@@ -119,9 +119,9 @@
                   </object>
                 </child>
                 <child type="end">
-                  <object class="GtkMenuButton">
+                  <object class="GtkMenuButton" id="header_menu_button">
                     <property name="icon-name">view-more-symbolic</property>
-                    <property name="menu-model">chat-menu-model</property>
+                    <property name="tooltip-text" translatable="yes">More</property>
                   </object>
                 </child>
                 <child type="end">
@@ -680,79 +680,4 @@
       </object>
     </child>
   </template>
-  <menu id="chat-menu-model">
-    <section>
-      <item>
-        <attribute name="label" translatable="yes">View Info</attribute>
-        <attribute name="action">chat-history.view-info</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Call</attribute>
-        <attribute name="action">chat-history.call</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Video Call</attribute>
-        <attribute name="action">chat-history.video-call</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Start Video Chat</attribute>
-        <attribute name="action">chat-history.start-video-chat</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Scheduled Messages</attribute>
-        <attribute name="action">chat-history.show-scheduled</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Boosts</attribute>
-        <attribute name="action">chat-history.show-boosts</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">View as Topics</attribute>
-        <attribute name="action">chat-history.view-as-topics</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">View Saved Topics</attribute>
-        <attribute name="action">session.show-saved-topics</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Show Pinned Panel</attribute>
-        <attribute name="action">chat-history.show-pinned</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Leave Chat</attribute>
-        <attribute name="action">chat-history.leave-chat</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-    </section>
-    <section>
-      <item>
-        <attribute name="label" translatable="yes">Encryption Key</attribute>
-        <attribute name="action">chat-history.show-encryption-key</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Set Self-Destruct Timer</attribute>
-        <attribute name="action">chat-history.set-self-destruct-timer</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Close Secret Chat</attribute>
-        <attribute name="action">chat-history.close-secret-chat</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Delete Secret Chat</attribute>
-        <attribute name="action">chat-history.delete-secret-chat</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-    </section>
-  </menu>
 </interface>

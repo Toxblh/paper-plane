@@ -15,6 +15,9 @@ use super::row::timestamp_text;
 use crate::model;
 use crate::strings;
 use crate::ui;
+use crate::ui::session::chat_menu_items::TopicFacts;
+use crate::ui::session::chat_menu_items::TopicItem;
+use crate::ui::session::chat_menu_items::topic_groups;
 use crate::utils;
 
 /// Texture target for the topic icon emoji (26 CSS px at up to 2x scale).
@@ -97,7 +100,13 @@ mod imp {
                 row.confirm_delete();
             });
             klass.install_action("topic-row.hide-general", None, move |row, _, _| {
-                row.hide_general();
+                row.set_general_hidden(true);
+            });
+            klass.install_action("topic-row.show-general", None, move |row, _, _| {
+                row.set_general_hidden(false);
+            });
+            klass.install_action("topic-row.mark-read", None, move |row, _, _| {
+                row.mark_read();
             });
         }
 
@@ -271,21 +280,75 @@ impl TopicRow {
             imp.unread_label.set_label(&unread.to_string());
         }
 
-        self.action_set_enabled("topic-row.mute", !topic.is_muted());
-        self.action_set_enabled("topic-row.unmute", topic.is_muted());
-        let can_manage = imp
-            .chat
-            .borrow()
+        self.update_menu_actions(&topic);
+    }
+
+    /// Enables the menu entries `chat_menu_items::topic_groups` gives for
+    /// the topic and the user's rights; the menu hides the rest.
+    fn update_menu_actions(&self, topic: &model::Topic) {
+        use tdlib::enums::ChatMemberStatus;
+
+        let chat = self.imp().chat.borrow().clone();
+        let me = chat.as_ref().map(|chat| chat.session_().me_().id());
+        let status = chat
             .as_ref()
-            .is_some_and(|chat| crate::ui::session::forum::can_manage_topic(chat, &topic));
-        self.action_set_enabled("topic-row.edit", can_manage);
-        self.action_set_enabled("topic-row.close", can_manage && !topic.is_closed());
-        self.action_set_enabled("topic-row.reopen", can_manage && topic.is_closed());
-        self.action_set_enabled("topic-row.pin", can_manage && !topic.is_pinned());
-        self.action_set_enabled("topic-row.unpin", can_manage && topic.is_pinned());
-        self.action_set_enabled("topic-row.delete", can_manage);
-        // Hiding General is a per-user view option, open to any member.
-        self.action_set_enabled("topic-row.hide-general", topic.is_general());
+            .and_then(|chat| chat.chat_type().supergroup().map(|group| group.status().0));
+        let (can_manage_topics, can_delete_messages) = match status {
+            Some(ChatMemberStatus::Creator(_)) => (true, true),
+            Some(ChatMemberStatus::Administrator(admin)) => (
+                admin.rights.can_manage_topics,
+                admin.rights.can_delete_messages,
+            ),
+            _ => (false, false),
+        };
+        let facts = TopicFacts {
+            can_manage_topics,
+            can_delete_messages,
+            is_mine: matches!(
+                topic.creator(),
+                Some(tdlib::enums::MessageSender::User(user)) if Some(user.user_id) == me
+            ),
+            is_general: topic.is_general(),
+            is_hidden: topic.is_hidden(),
+            is_closed: topic.is_closed(),
+            is_pinned: topic.is_pinned(),
+            is_muted: topic.is_muted(),
+            unread: topic.unread_count() > 0,
+        };
+        let shown = topic_groups(&facts).concat();
+        for (action, entry) in [
+            ("topic-row.pin", TopicItem::Pin),
+            ("topic-row.unpin", TopicItem::Unpin),
+            ("topic-row.mute", TopicItem::Mute),
+            ("topic-row.unmute", TopicItem::Unmute),
+            ("topic-row.mark-read", TopicItem::MarkAsRead),
+            ("topic-row.close", TopicItem::Close),
+            ("topic-row.reopen", TopicItem::Reopen),
+            ("topic-row.edit", TopicItem::Edit),
+            ("topic-row.hide-general", TopicItem::HideGeneral),
+            ("topic-row.show-general", TopicItem::ShowGeneral),
+            ("topic-row.delete", TopicItem::Delete),
+        ] {
+            self.action_set_enabled(action, shown.contains(&entry));
+        }
+    }
+
+    /// Marks everything in the topic as read.
+    fn mark_read(&self) {
+        let Some((topic, chat)) = self.bound() else {
+            return;
+        };
+        let Some(last) = topic.last_message() else {
+            return;
+        };
+        let client_id = chat.session_().client_().id();
+        self.run_manage(tdlib::functions::view_messages(
+            chat.id(),
+            vec![last.id()],
+            Some(tdlib::enums::MessageSource::ForumTopicHistory),
+            true,
+            client_id,
+        ));
     }
 
     /// Shared runner for the topic management calls: log failures as toasts.
@@ -332,14 +395,14 @@ impl TopicRow {
         ));
     }
 
-    fn hide_general(&self) {
+    fn set_general_hidden(&self, is_hidden: bool) {
         let Some((_, chat)) = self.bound() else {
             return;
         };
         let client_id = chat.session_().client_().id();
         self.run_manage(tdlib::functions::toggle_general_forum_topic_is_hidden(
             chat.id(),
-            true,
+            is_hidden,
             client_id,
         ));
     }

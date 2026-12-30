@@ -1,7 +1,20 @@
 using Gtk 4.0;
 
+// Which entries apply is decided in `chat_menu_items::topic_groups`.
 menu model {
   section {
+    item {
+      label: _("_Pin");
+      action: "topic-row.pin";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Unpin");
+      action: "topic-row.unpin";
+      hidden-when: "action-disabled";
+    }
+
     item {
       label: _("_Mute");
       action: "topic-row.mute";
@@ -13,9 +26,13 @@ menu model {
       action: "topic-row.unmute";
       hidden-when: "action-disabled";
     }
-  }
 
-  section {
+    item {
+      label: _("Mark as _Read");
+      action: "topic-row.mark-read";
+      hidden-when: "action-disabled";
+    }
+
     item {
       label: _("_Close Topic");
       action: "topic-row.close";
@@ -29,18 +46,6 @@ menu model {
     }
 
     item {
-      label: _("_Pin in List");
-      action: "topic-row.pin";
-      hidden-when: "action-disabled";
-    }
-
-    item {
-      label: _("_Unpin from List");
-      action: "topic-row.unpin";
-      hidden-when: "action-disabled";
-    }
-
-    item {
       label: _("_Edit Topic");
       action: "topic-row.edit";
       hidden-when: "action-disabled";
@@ -49,6 +54,12 @@ menu model {
     item {
       label: _("Hide _General Topic");
       action: "topic-row.hide-general";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("Show _General Topic");
+      action: "topic-row.show-general";
       hidden-when: "action-disabled";
     }
   }

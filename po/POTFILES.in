@@ -128,8 +128,10 @@ src/ui/session/content/chat_action_bar/inline_bots.rs
 src/ui/session/content/chat_action_bar/recording.rs
 src/ui/session/content/chat_action_bar/sending.rs
 src/ui/session/content/chat_action_bar/state.rs
+src/ui/session/chat_actions.rs
 src/ui/session/content/chat_history.rs
 src/ui/session/content/chat_history/chat_bars.rs
+src/ui/session/content/chat_history/header_menu.rs
 src/ui/session/content/chat_history/jump_buttons.rs
 src/ui/session/content/chat_history/search.rs
 src/ui/session/content/chat_history.ui

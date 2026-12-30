@@ -52,6 +52,8 @@ mod imp {
         /// Whether the user has Telegram Premium.
         #[property(get)]
         pub(super) is_premium: Cell<bool>,
+        /// A Telegram support account: it can be neither reported nor blocked.
+        pub(super) is_support: Cell<bool>,
         /// Custom emoji shown as the user's emoji status (for an upgraded-gift
         /// status, the gift model's emoji); 0 if none.
         #[property(get)]
@@ -118,6 +120,7 @@ impl User {
         imp.profile_accent_color_id
             .set(td_user.profile_accent_color_id);
         imp.is_premium.set(td_user.is_premium);
+        imp.is_support.set(td_user.is_support);
         imp.emoji_status_custom_emoji_id
             .set(emoji_status_custom_emoji_id(td_user.emoji_status.as_ref()));
         imp.emoji_status_expiration_date.set(
@@ -238,6 +241,7 @@ impl User {
                 .set(td_user.profile_accent_color_id);
             self.notify_profile_accent_color_id();
         }
+        self.imp().is_support.set(td_user.is_support);
         if self.is_premium() != td_user.is_premium {
             self.imp().is_premium.set(td_user.is_premium);
             self.notify_is_premium();
@@ -259,6 +263,10 @@ impl User {
 
     /// Caches the full info delivered by `getUserFullInfo` or
     /// `updateUserFullInfo`.
+    pub(crate) fn is_support(&self) -> bool {
+        self.imp().is_support.get()
+    }
+
     pub(crate) fn set_full_info(&self, full_info: tdlib::types::UserFullInfo) {
         let full_info = Some(model::BoxedUserFullInfo(full_info));
         if *self.imp().full_info.borrow() == full_info {
