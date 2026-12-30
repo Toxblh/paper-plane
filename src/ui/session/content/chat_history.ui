@@ -585,6 +585,10 @@
                   <object class="GtkScrolledWindow" id="scrolled_window">
                     <property name="hscrollbar-policy">never</property>
                     <property name="child">
+                      <!-- Keeps the scrolled window's value still when the list
+                           grows above the viewport: chat_history/viewport.rs. -->
+                      <object class="PaplHistoryViewport">
+                        <property name="child">
                       <object class="AdwClampScrollable">
                         <property name="maximum-size">560</property>
                         <property name="tightening-threshold">560</property>
@@ -617,6 +621,8 @@
                               </object>
                             </property>
                           </object>
+                        </property>
+                      </object>
                         </property>
                       </object>
                     </property>

@@ -96,6 +96,10 @@ mod imp {
 
             // A click on an avatar with unread stories opens them (the
             // official clients); anything else falls through to the row.
+            // The touch is taken only when it ends as a click on the
+            // avatar: taking it at the press would deny it to the gestures
+            // above, and a row swipe or a folder swipe that happens to
+            // start on the avatar would open the stories instead.
             let click = gtk::GestureClick::new();
             click.set_button(gtk::gdk::BUTTON_PRIMARY);
             click.connect_pressed(clone!(
@@ -103,9 +107,7 @@ mod imp {
                 self,
                 move |gesture, _, _, _| {
                     let (total, read, _) = imp.stories.get();
-                    if imp.stories_clickable.get() && total > read {
-                        gesture.set_state(gtk::EventSequenceState::Claimed);
-                    } else {
+                    if !(imp.stories_clickable.get() && total > read) {
                         gesture.set_state(gtk::EventSequenceState::Denied);
                     }
                 }
@@ -113,15 +115,18 @@ mod imp {
             click.connect_released(clone!(
                 #[weak(rename_to = imp)]
                 self,
-                move |_, _, _, _| {
+                move |gesture, _, x, y| {
+                    let obj = imp.obj();
                     let chat_id = imp.story_chat_id.get();
-                    if chat_id != 0
-                        && let Err(e) = WidgetExt::activate_action(
-                            &*imp.obj(),
-                            "session.open-chat-stories",
-                            Some(&chat_id.to_variant()),
-                        )
-                    {
+                    if chat_id == 0 || !obj.contains(x, y) {
+                        return;
+                    }
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    if let Err(e) = WidgetExt::activate_action(
+                        &*obj,
+                        "session.open-chat-stories",
+                        Some(&chat_id.to_variant()),
+                    ) {
                         log::warn!("Failed to open the stories: {e}");
                     }
                 }

@@ -303,6 +303,7 @@ src/ui/session/sidebar/mod.rs
 src/ui/session/sidebar/row.blp
 src/ui/session/sidebar/row/mod.rs
 src/ui/session/sidebar/row/menu_actions.rs
+src/ui/session/sidebar/row/swipe.rs
 src/ui/session/sidebar/row_menu.blp
 src/ui/session/sidebar/search/item_row.blp
 src/ui/session/sidebar/search/item_row.rs

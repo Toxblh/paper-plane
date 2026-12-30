@@ -127,6 +127,35 @@ chatfolderbar .navigation-tabbar row chatfolderrow {
   padding: 6px;
 }
 
+/* The active folder tab must be unmistakable: an accent-tinted pill with
+   accent-coloured icon and caption, plus the accent line (`.folder-indicator`,
+   placed by chat_folder/bar.rs) that travels to the next tab with a swipe. */
+chatfolderbar listview > row:selected {
+  background-color: alpha(@accent_bg_color, 0.18);
+  color: @accent_color;
+}
+
+chatfolderbar listview > row:selected:hover {
+  background-color: alpha(@accent_bg_color, 0.26);
+}
+
+chatfolderbar listview > row:selected chatfolderrow label.caption {
+  font-weight: bold;
+}
+
+chatfolderbar .folder-indicator {
+  background-color: @accent_bg_color;
+  border-radius: 3px 3px 0 0;
+}
+
+chatfolderbar.vertical .folder-indicator {
+  border-radius: 0 3px 3px 0;
+}
+
+chatfolderbar.vertical .folder-indicator:dir(rtl) {
+  border-radius: 3px 0 0 3px;
+}
+
 /* Drag-to-reorder: show a thin accent "insert here" line on the tab's leading edge
    instead of highlighting the whole tab. A left line in the horizontal strip, a top
    line in the vertical rail. */
@@ -183,6 +212,40 @@ chatlist listview.navigation-sidebar > row {
 
 chatlist row > widget {
   padding: 6px 0;
+}
+
+/* Chat row swipe actions (sidebar/row/swipe.rs): coloured buttons uncovered
+   beside the row's content, as in the mobile clients. */
+chatlist row .row-swipe-actions {
+  border-radius: 10px;
+}
+
+chatlist row button.row-swipe-action {
+  border-radius: 0;
+  margin: 0;
+  padding: 0 2px;
+  min-width: 0;
+  min-height: 0;
+  box-shadow: none;
+  outline: none;
+  color: white;
+  font-weight: normal;
+  transition: opacity 150ms ease-out;
+}
+
+chatlist row button.row-swipe-action.read { background-color: @blue_3; }
+chatlist row button.row-swipe-action.pin { background-color: @green_5; }
+chatlist row button.row-swipe-action.mute { background-color: @orange_4; }
+chatlist row button.row-swipe-action.delete { background-color: @red_3; }
+chatlist row button.row-swipe-action.archive { background-color: @dark_1; }
+
+chatlist row button.row-swipe-action:active {
+  filter: brightness(0.85);
+}
+
+/* Swiped far enough that letting go runs the outermost action. */
+chatlist row > widget.swipe-armed button.row-swipe-action:not(.outermost) {
+  opacity: 0.35;
 }
 
 /* Forum topic icons: TDLib restricts topic colors to this fixed pastel six. */

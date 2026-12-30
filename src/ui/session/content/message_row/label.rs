@@ -212,7 +212,14 @@ mod imp {
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
-            self.parent_snapshot(snapshot);
+            // Without the empty text-sized cairo node GtkLabel adds for each
+            // shape attribute (the indicator gutter, custom emoji), which the
+            // GPU renderers would upload again in every frame.
+            let own = gtk::Snapshot::new();
+            self.parent_snapshot(&own);
+            if let Some(node) = own.to_node().and_then(utils::render_node::without_empty_cairo_nodes) {
+                snapshot.append_node(node);
+            }
             self.obj().snapshot_rich(snapshot);
         }
 
@@ -256,6 +263,11 @@ fn set_label_selectable(label: &gtk::Label, selectable: bool) {
         label.select_region(0, 0);
     }
     label.set_selectable(selectable);
+    // See `label.blp`: message text takes the pointer only while it is
+    // selectable.
+    if label.parent().is_some_and(|parent| parent.is::<MessageLabel>()) {
+        label.set_can_target(selectable);
+    }
 }
 
 /// The labels under `root` that carry message text: the label of every
@@ -310,21 +322,125 @@ pub(crate) fn tree_has_text(root: &gtk::Widget) -> bool {
         .any(|label| !label.text().trim().is_empty())
 }
 
+/// Whether label markup has a link in it.
+fn markup_has_links(markup: &str) -> bool {
+    markup.contains("<a ")
+}
+
+/// The target of the `<a href>` that covers byte `index` of the text which
+/// `markup` renders to (the index space of the label's Pango layout). Only
+/// what `utils::convert_to_markup` and GtkLabel's markup can contain is
+/// understood: tags, the five named entities and numeric ones.
+fn markup_link_at(markup: &str, index: usize) -> Option<String> {
+    fn entity(body: &str) -> Option<char> {
+        match body {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => {
+                let number = body.strip_prefix('#')?;
+                let code = match number.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                    None => number.parse().ok()?,
+                };
+                char::from_u32(code)
+            }
+        }
+    }
+    fn unescape(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = rest.find('&') {
+            out.push_str(&rest[..start]);
+            rest = &rest[start..];
+            match rest.find(';').and_then(|end| Some((end, entity(&rest[1..end])?))) {
+                Some((end, c)) => {
+                    out.push(c);
+                    rest = &rest[end + 1..];
+                }
+                None => {
+                    out.push('&');
+                    rest = &rest[1..];
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+    fn href(tag: &str) -> Option<String> {
+        let rest = &tag[tag.find("href=")? + 5..];
+        let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+        let rest = &rest[1..];
+        Some(unescape(&rest[..rest.find(quote)?]))
+    }
+
+    let mut rendered = 0usize;
+    let mut open: Option<String> = None;
+    let mut rest = markup;
+    while let Some(c) = rest.chars().next() {
+        match c {
+            '<' => {
+                let end = rest.find('>')?;
+                let tag = &rest[1..end];
+                if tag == "/a" {
+                    open = None;
+                } else if tag == "a" || tag.starts_with("a ") {
+                    open = href(tag);
+                }
+                rest = &rest[end + 1..];
+            }
+            '&' => {
+                let decoded = rest.find(';').and_then(|end| Some((end, entity(&rest[1..end])?)));
+                let (advance, len) = match decoded {
+                    Some((end, c)) => (end + 1, c.len_utf8()),
+                    None => (1, 1),
+                };
+                if (rendered..rendered + len).contains(&index) {
+                    return open;
+                }
+                rendered += len;
+                rest = &rest[advance..];
+            }
+            c => {
+                let len = c.len_utf8();
+                if (rendered..rendered + len).contains(&index) {
+                    return open;
+                }
+                rendered += len;
+                rest = &rest[len..];
+            }
+        }
+        if rendered > index {
+            return None;
+        }
+    }
+    None
+}
+
 impl MessageLabel {
     pub(crate) fn new() -> Self {
         glib::Object::new()
     }
 
-    /// Spoiler reveal and inline-code copy need a click gesture; plain text —
-    /// nearly every message — does not, and carries none. Capture phase so a
-    /// selectable label's own caret handling doesn't swallow the press.
+    /// Spoiler reveal, inline-code copy and links need a click gesture; plain
+    /// text — nearly every message — does not, and carries none.
+    ///
+    /// Everything happens on release and nothing is claimed before it: a
+    /// touch that goes down on a link or a spoiler and then moves is a scroll
+    /// and must stay one. A sequence claimed on press is denied to the
+    /// scrolled window for good, which is why the label itself is not
+    /// targetable either (GtkLabel claims every press on a label that has
+    /// links, wherever it lands).
     fn update_click_gesture(&self) {
         let imp = self.imp();
         let needed = imp
             .rich
             .borrow()
             .as_ref()
-            .is_some_and(|rich| !rich.spoilers.is_empty() || !rich.codes.is_empty());
+            .is_some_and(|rich| !rich.spoilers.is_empty() || !rich.codes.is_empty())
+            || markup_has_links(&imp.text.borrow());
         if needed == imp.click.borrow().is_some() {
             return;
         }
@@ -336,12 +452,18 @@ impl MessageLabel {
         }
 
         let click = gtk::GestureClick::new();
+        // Capture phase, so that while the text is selectable ("Select
+        // Text") the press on a spoiler gets here before the label's caret
+        // handling takes it.
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
         click.connect_pressed(clone!(
             #[weak(rename_to = obj)]
             self,
             move |gesture, _, x, y| {
-                if obj.reveal_spoiler_at(x, y) {
+                // Only in that mode: the label claims the press there, so a
+                // release would never arrive, and nothing scrolls from a
+                // selectable text anyway.
+                if obj.imp().label.is_selectable() && obj.reveal_spoiler_at(x, y) {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
                 }
             }
@@ -350,13 +472,36 @@ impl MessageLabel {
             #[weak(rename_to = obj)]
             self,
             move |gesture, n_press, x, y| {
-                if n_press == 1 && obj.copy_code_at(x, y) {
+                if n_press == 1
+                    && (obj.reveal_spoiler_at(x, y)
+                        || obj.copy_code_at(x, y)
+                        || obj.activate_link_at(x, y))
+                {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
                 }
             }
         ));
         self.add_controller(click.clone());
         imp.click.replace(Some(click));
+    }
+
+    /// Activates the link under `(x, y)` the way the label would: through
+    /// its `activate-link` signal, so the in-app schemes and the default
+    /// handler both apply. Returns whether there was a link. Does nothing
+    /// while the label is selectable; it handles its links itself then.
+    fn activate_link_at(&self, x: f64, y: f64) -> bool {
+        let imp = self.imp();
+        if imp.label.is_selectable() {
+            return false;
+        }
+        let Some(index) = self.index_at(x, y) else {
+            return false;
+        };
+        let Some(uri) = markup_link_at(&imp.text.borrow(), index) else {
+            return false;
+        };
+        imp.label.emit_by_name::<bool>("activate-link", &[&uri]);
+        true
     }
 
     fn update_label_attributes(&self, indicators_size: &gtk::Requisition) {
@@ -454,9 +599,9 @@ impl MessageLabel {
         imp.emoji_generation.set(imp.emoji_generation.get() + 1);
         imp.emoji_textures.borrow_mut().clear();
         self.update_spoiler_ticker();
-        self.update_click_gesture();
 
         let old = imp.text.replace(label);
+        self.update_click_gesture();
         if old != *imp.text.borrow() {
             self.update_label();
             self.notify("label");
@@ -490,9 +635,9 @@ impl MessageLabel {
 
         let markup = inline.markup.clone();
         imp.rich.replace(Some(inline));
-        self.update_click_gesture();
 
         let old = imp.text.replace(markup);
+        self.update_click_gesture();
         if old != *imp.text.borrow() {
             self.notify("label");
         }
@@ -1078,6 +1223,27 @@ mod tests {
         assert_eq!(spoiler_work(true, true, true), (true, false));
         // Played out: nothing is left running.
         assert_eq!(spoiler_work(true, false, false), (false, false));
+    }
+
+    #[test]
+    fn link_under_a_text_index_is_found_through_tags_and_entities() {
+        let markup = "a &amp; <b>b</b> <a href='https://x.org/?a=1&amp;b=2'>li&lt;nk</a> é <a href=\"tag:#t\">#t</a>.";
+        // Rendered: "a & b li<nk é #t."
+        let rendered = "a & b li<nk é #t.";
+        let link = rendered.find("li<nk").unwrap();
+        assert_eq!(markup_link_at(markup, 0), None);
+        assert_eq!(markup_link_at(markup, link - 1), None);
+        for i in link..link + 5 {
+            assert_eq!(markup_link_at(markup, i).as_deref(), Some("https://x.org/?a=1&b=2"));
+        }
+        assert_eq!(markup_link_at(markup, link + 5), None);
+        let tag = rendered.find("#t").unwrap();
+        assert_eq!(markup_link_at(markup, tag).as_deref(), Some("tag:#t"));
+        assert_eq!(markup_link_at(markup, tag + 1).as_deref(), Some("tag:#t"));
+        assert_eq!(markup_link_at(markup, tag + 2), None);
+        assert_eq!(markup_link_at(markup, 500), None);
+        assert!(markup_has_links(markup));
+        assert!(!markup_has_links("a <b>b</b>"));
     }
 
     #[test]

@@ -663,12 +663,19 @@ impl MessageIndicators {
             let draw_icon = |name: &'static str, color: &gdk::RGBA| {
                 snapshot.save();
                 snapshot.translate(&graphene::Point::new(x, y));
-                self.icon(name, place.width).snapshot_symbolic(
-                    snapshot,
-                    place.width as f64,
-                    place.height as f64,
-                    &[*color],
-                );
+                let icon = self.icon(name, place.width);
+                // As a picture: in a translucent colour GTK draws overlapping
+                // paths (the double check) off-screen in every frame.
+                let (size, scale) = (place.width, self.scale_factor());
+                let texture = (size == place.height)
+                    .then(|| crate::utils::render_node::symbolic_texture(&icon, size, scale, color))
+                    .flatten();
+                if let Some(texture) = texture {
+                    let bounds = graphene::Rect::new(0.0, 0.0, size as f32, size as f32);
+                    snapshot.append_texture(&texture, &bounds);
+                } else {
+                    icon.snapshot_symbolic(snapshot, size as f64, place.height as f64, &[*color]);
+                }
                 snapshot.restore();
             };
             let draw_text = |layout: Option<&pango::Layout>| {

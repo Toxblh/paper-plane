@@ -5,13 +5,47 @@ use gettextrs::gettext;
 use glib::Properties;
 use glib::clone;
 use gtk::CompositeTemplate;
+use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
+use super::swipe;
 use crate::model;
 use crate::ui;
 use crate::utils;
+
+/// How far in from the list's side a row is looked for when the touch began
+/// in the margin beside the rows.
+const ROW_PICK_INSET: f64 = 24.0;
+
+/// What the touch in progress is doing to the rows.
+#[derive(Debug, Default)]
+enum RowTouch {
+    /// Nothing (yet): it may still become a row swipe.
+    #[default]
+    Watching,
+    /// The touch is taken and does nothing more: it began outside an open
+    /// row (which closes, as on iOS), or it moved sideways where nothing
+    /// swipes.
+    Swallowed,
+    /// A sideways drag that the folder pager is expected to take. Should it
+    /// not (it gave the touch up before this), the drag is swallowed once it
+    /// is long enough to leave no doubt.
+    Yielded,
+    /// It began on the content of the open row: a tap closes it, a
+    /// horizontal drag moves it.
+    OnOpenRow,
+    /// It is dragging a row.
+    Dragging {
+        row: ui::SidebarRow,
+        /// The row's offset when the drag took hold, less the finger's
+        /// travel up to then.
+        base: f64,
+        /// (time in µs, finger travel in px) for the release velocity.
+        samples: Vec<(i64, f64)>,
+    },
+}
 
 mod imp {
     use super::*;
@@ -30,10 +64,16 @@ mod imp {
         pub(super) placeholder_handlers: RefCell<Vec<(model::ChatList, glib::SignalHandlerId)>>,
         #[property(get, set = Self::set_selected_chat, nullable, explicit_notify)]
         pub(super) selected_chat: glib::WeakRef<model::Chat>,
-        #[property(get, set)]
+        #[property(get, set, nullable)]
         pub(super) chat_list: glib::WeakRef<model::ChatList>,
         #[property(get, set)]
         pub(super) compact: Cell<bool>,
+        /// The row whose swipe actions are uncovered, if any.
+        pub(super) open_row: glib::WeakRef<ui::SidebarRow>,
+        pub(super) row_touch: RefCell<RowTouch>,
+        /// Where the touch in progress began, and whether folders can be
+        /// paged from there (`swipe.rs`).
+        pub(super) press: Cell<(f64, f64, bool)>,
         #[template_child]
         pub(super) selection: TemplateChild<ui::SidebarSelection>,
         #[template_child]
@@ -81,6 +121,7 @@ mod imp {
             // so pick the initial page here: while the session and folder list
             // are still attaching there is nothing bound to show yet.
             self.update_placeholder();
+            self.setup_row_swipe();
         }
 
         fn dispose(&self) {
@@ -96,6 +137,215 @@ mod imp {
     }
 
     impl WidgetImpl for ChatList {}
+
+    /// Row swipes: one touch gesture for the whole list, ahead of the
+    /// scrolling and of the rows' own gestures. It takes a touch over only
+    /// once it has moved clearly sideways from a place where rows swipe;
+    /// until then, and for every other touch, the list scrolls as before.
+    impl ChatList {
+        fn setup_row_swipe(&self) {
+            let obj = &*self.obj();
+
+            let drag = gtk::GestureDrag::new();
+            drag.set_touch_only(true);
+            drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+            drag.connect_drag_begin(clone!(
+                #[weak]
+                obj,
+                move |gesture, x, y| obj.imp().row_touch_began(gesture, x, y)
+            ));
+            drag.connect_drag_update(clone!(
+                #[weak]
+                obj,
+                move |gesture, dx, dy| obj.imp().row_touch_moved(gesture, dx, dy)
+            ));
+            drag.connect_drag_end(clone!(
+                #[weak]
+                obj,
+                move |_, _, _| obj.imp().row_touch_ended(false)
+            ));
+            drag.connect_cancel(clone!(
+                #[weak]
+                obj,
+                move |_, _| obj.imp().row_touch_ended(true)
+            ));
+            obj.add_controller(drag);
+
+            // The overlay scrollbar lies over the right edge zone and takes
+            // any press on it, shown or not, so a finger that lands at the
+            // very edge would drag the slider instead of the row. It is a
+            // pointer's tool: fingers scroll the list itself. So it stops
+            // being a target once a touch is seen, and is one again when a
+            // pointer moves.
+            self.scroller.vscrollbar().set_can_target(false);
+            let devices = gtk::EventControllerLegacy::new();
+            devices.set_propagation_phase(gtk::PropagationPhase::Capture);
+            devices.connect_event(clone!(
+                #[weak(rename_to = scrollbar)]
+                self.scroller.vscrollbar(),
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |_, event| {
+                    match event.event_type() {
+                        gdk::EventType::TouchBegin => scrollbar.set_can_target(false),
+                        gdk::EventType::MotionNotify => scrollbar.set_can_target(true),
+                        _ => {}
+                    }
+                    glib::Propagation::Proceed
+                }
+            ));
+            obj.add_controller(devices);
+
+            // Scrolling leaves an open row behind.
+            self.scroller.vadjustment().connect_value_changed(clone!(
+                #[weak]
+                obj,
+                move |_| obj.close_open_row()
+            ));
+            obj.connect_unmap(|obj| obj.close_open_row());
+        }
+
+        /// The chat row at a point of this widget.
+        fn row_at(&self, x: f64, y: f64) -> Option<ui::SidebarRow> {
+            let obj = self.obj();
+            let row_at = |x: f64| {
+                let picked = obj.pick(x, y, gtk::PickFlags::DEFAULT)?;
+                utils::ancestor::<_, ui::SidebarRow>(&picked).or_else(|| {
+                    // The list item's own padding around the row.
+                    picked.first_child().and_downcast::<ui::SidebarRow>()
+                })
+            };
+            // A finger at the very edge of the screen is beside the rows, in
+            // the list's margin: it means the row level with it.
+            let width = f64::from(obj.width());
+            row_at(x).or_else(|| row_at(x.clamp(ROW_PICK_INSET, (width - ROW_PICK_INSET).max(ROW_PICK_INSET))))
+        }
+
+        fn row_touch_began(&self, gesture: &gtk::GestureDrag, x: f64, y: f64) {
+            let obj = &*self.obj();
+            let paging = utils::ancestor::<_, super::super::FolderPager>(obj)
+                .is_some_and(|pager| pager.can_page());
+            self.press.set((x, y, paging));
+
+            let open_row = self.open_row.upgrade().filter(|row| row.is_swipe_open());
+            let touch = match open_row {
+                None => RowTouch::Watching,
+                Some(row) => {
+                    let picked = obj.pick(x, y, gtk::PickFlags::DEFAULT);
+                    let on_row = picked.as_ref().is_some_and(|picked| picked.is_ancestor(&row));
+                    let on_button = picked.is_some_and(|picked| {
+                        picked.ancestor(gtk::Button::static_type()).is_some()
+                    });
+                    if on_row && on_button {
+                        // The action buttons take their own taps.
+                        gesture.set_state(gtk::EventSequenceState::Denied);
+                        RowTouch::Watching
+                    } else {
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+                        if on_row {
+                            RowTouch::OnOpenRow
+                        } else {
+                            row.close_swipe(true);
+                            RowTouch::Swallowed
+                        }
+                    }
+                }
+            };
+            self.row_touch.replace(touch);
+        }
+
+        fn row_touch_moved(&self, gesture: &gtk::GestureDrag, dx: f64, dy: f64) {
+            let obj = &*self.obj();
+            let (x, y, paging) = self.press.get();
+
+            let mut touch = self.row_touch.borrow_mut();
+            let on_open_row = match &mut *touch {
+                RowTouch::Dragging { row, base, samples } => {
+                    samples.push((glib::monotonic_time(), dx));
+                    let (row, offset) = (row.clone(), *base + dx);
+                    drop(touch);
+                    row.drag_swipe(offset);
+                    return;
+                }
+                RowTouch::Swallowed => return,
+                RowTouch::Yielded => {
+                    if dx.abs() >= 2.0 * swipe::DRAG_SLOP {
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+                        *touch = RowTouch::Swallowed;
+                    }
+                    return;
+                }
+                RowTouch::Watching => false,
+                RowTouch::OnOpenRow => true,
+            };
+            drop(touch);
+
+            match swipe::drag_intent(dx, dy, swipe::DRAG_SLOP) {
+                swipe::Intent::Undecided => {}
+                swipe::Intent::Vertical => {
+                    if on_open_row {
+                        obj.close_open_row();
+                        self.row_touch.replace(RowTouch::Swallowed);
+                    } else {
+                        gesture.set_state(gtk::EventSequenceState::Denied);
+                    }
+                }
+                swipe::Intent::Horizontal => {
+                    let row = if on_open_row {
+                        // Any horizontal drag moves a row that is open.
+                        self.open_row.upgrade()
+                    } else {
+                        swipe::row_swipe_side(x, f64::from(obj.width()), paging, dx).and_then(
+                            |side| self.row_at(x, y).filter(|row| row.begin_swipe(side)),
+                        )
+                    };
+                    let Some(row) = row else {
+                        // A sideways drag that swipes no row. If it pages
+                        // folders, it is left to the pager: its tracker
+                        // listens in the bubble phase, after this gesture,
+                        // and a claim here would deny it. If not (the first
+                        // or last folder, an edge zone outwards), it must
+                        // still not end as a tap on the row under it: the
+                        // list's click gesture does not mind the travel.
+                        let pages = utils::ancestor::<_, super::super::FolderPager>(obj)
+                            .is_some_and(|pager| pager.takes_drag(dx));
+                        if pages {
+                            self.row_touch.replace(RowTouch::Yielded);
+                        } else {
+                            gesture.set_state(gtk::EventSequenceState::Claimed);
+                            self.row_touch.replace(RowTouch::Swallowed);
+                        }
+                        return;
+                    };
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    self.open_row.set(Some(&row));
+                    // The row picks up from where it is, not from where the
+                    // finger went down.
+                    let base = row.swipe_offset() - dx;
+                    self.row_touch.replace(RowTouch::Dragging {
+                        row,
+                        base,
+                        samples: vec![(glib::monotonic_time(), dx)],
+                    });
+                }
+            }
+        }
+
+        fn row_touch_ended(&self, cancelled: bool) {
+            match self.row_touch.take() {
+                RowTouch::Dragging { row, samples, .. } => {
+                    if cancelled {
+                        row.close_swipe(true);
+                    } else {
+                        row.end_swipe(swipe::fling_velocity(&samples));
+                    }
+                }
+                // A tap on the open row's content closes it.
+                RowTouch::OnOpenRow => self.obj().close_open_row(),
+                RowTouch::Watching | RowTouch::Swallowed | RowTouch::Yielded => {}
+            }
+        }
+    }
 
     #[gtk::template_callbacks]
     impl ChatList {
@@ -209,6 +459,7 @@ mod imp {
             });
 
             self.disconnect_placeholder_handlers();
+            obj.close_open_row();
 
             // Lazily load the chats of whichever list just became visible. `fetch`
             // is idempotent (it loads each list only once), so switching folders
@@ -285,4 +536,46 @@ glib::wrapper! {
     pub(crate) struct ChatList(ObjectSubclass<imp::ChatList>)
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl Default for ChatList {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChatList {
+    pub(crate) fn new() -> Self {
+        glib::Object::new()
+    }
+
+    /// Whether a row has its swipe actions uncovered.
+    pub(crate) fn has_open_row(&self) -> bool {
+        self.imp()
+            .open_row
+            .upgrade()
+            .is_some_and(|row| row.is_swipe_open())
+    }
+
+    /// Returns the swiped row, if any, to rest.
+    pub(crate) fn close_open_row(&self) {
+        let imp = self.imp();
+        // Not the row under the finger.
+        if matches!(&*imp.row_touch.borrow(), RowTouch::Dragging { .. }) {
+            return;
+        }
+        if let Some(row) = imp.open_row.upgrade() {
+            row.close_swipe(true);
+        }
+    }
+
+    /// `row` uncovered its actions by other means than a touch here; only
+    /// one row is open at a time.
+    pub(crate) fn note_open_row(&self, row: &ui::SidebarRow) {
+        let imp = self.imp();
+        if let Some(open) = imp.open_row.upgrade().filter(|open| open != row) {
+            open.close_swipe(true);
+        }
+        imp.open_row.set(Some(row));
+    }
 }

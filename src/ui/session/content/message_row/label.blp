@@ -10,7 +10,12 @@ template $PaplMessageLabel {
     // Never selectable by itself: a selectable label has a drag gesture that
     // takes a touch away from the list, so a finger on the text would select
     // instead of scroll. "Select Text" in the message menu turns it on for
-    // one message (`Row::select_text`). Links work without it.
+    // one message (`Row::select_text`).
     selectable: false;
+    // Not a pointer target until then either. A GtkLabel with a link in it
+    // claims every press that lands anywhere on the label, and a claimed
+    // touch can no longer scroll the list: a wall of text with one link in
+    // it could not be dragged. `MessageLabel` opens links itself, on release.
+    can-target: false;
   }
 }

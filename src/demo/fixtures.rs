@@ -1172,12 +1172,25 @@ impl World {
         let people = enums::ChatList::Folder(types::ChatListFolder {
             chat_folder_id: FOLDER_PEOPLE,
         });
+        let folder = |chat_folder_id| {
+            enums::ChatList::Folder(types::ChatListFolder { chat_folder_id })
+        };
+        let (work, news, groups, bots) = (
+            folder(FOLDER_WORK),
+            folder(FOLDER_NEWS),
+            folder(FOLDER_GROUPS),
+            folder(FOLDER_BOTS),
+        );
         for chat in self.chats.values_mut() {
             let order = chat.positions[0].order;
             let lists: &[&enums::ChatList] = match chat.id {
-                GROUP_CHAT | CHANNEL_CHAT => &[&hiking],
+                GROUP_CHAT => &[&hiking, &groups],
+                CHANNEL_CHAT => &[&hiking, &news],
+                BASIC_GROUP_CHAT => &[&groups, &work],
                 ALICE | DARIA => &[&hiking, &people],
-                id if id > 0 && id != BOT && id != ME => &[&people],
+                BORIS | CHEN => &[&people, &work],
+                BOT => &[&bots],
+                id if id > 0 && id != ME => &[&people],
                 _ => &[],
             };
             for list in lists {

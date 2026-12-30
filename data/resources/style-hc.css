@@ -31,3 +31,8 @@ messagesticker > overlay > messageindicators {
 .scroll-to-bottom {
   box-shadow: 0 0 0 1px @borders;
 }
+
+/* The active folder tab gets an outline on top of its tint. */
+chatfolderbar listview > row:selected {
+  box-shadow: inset 0 0 0 2px @accent_color;
+}

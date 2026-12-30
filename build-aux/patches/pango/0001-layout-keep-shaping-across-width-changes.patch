@@ -1,0 +1,157 @@
+--- a/pango/pango-layout-private.h
++++ b/pango/pango-layout-private.h
+@@ -83,6 +83,12 @@
+   PangoLogAttr *log_attrs;	/* Logical attributes for layout's text */
+   GSList *lines;
+   guint line_count;		/* Number of lines in @lines. 0 if lines is %NULL */
++
++  /* pango_shape_item() results, kept while only the width changes (see
++   * pango_layout_set_width()); dropped by every other change. */
++  GHashTable *shape_cache;
++  guint shape_cache_glyphs;	/* glyphs held, bounded relative to the text */
++  guint shape_cache_on : 1;	/* the width changed since the last other change */
+ };
+ 
+ typedef struct _Extents Extents;
+--- a/pango/pango-layout.c
++++ b/pango/pango-layout.c
+@@ -176,6 +176,7 @@
+ static void layout_changed  (PangoLayout *layout);
+ 
+ static void pango_layout_clear_lines (PangoLayout *layout);
++static void shape_cache_clear (PangoLayout *layout);
+ static void pango_layout_check_lines (PangoLayout *layout);
+ 
+ static PangoAttrList *pango_layout_get_effective_attributes (PangoLayout *layout);
+@@ -254,6 +255,7 @@
+   layout = PANGO_LAYOUT (object);
+ 
+   pango_layout_clear_lines (layout);
++  shape_cache_clear (layout);
+   g_free (layout->log_attrs);
+ 
+   if (layout->context)
+@@ -374,8 +376,15 @@
+ 
+   if (width != layout->width)
+     {
++      gboolean had_lines = layout->lines != NULL;
++
+       layout->width = width;
+-      layout_changed (layout);
++      layout->serial++;
++      if (layout->serial == 0)
++        layout->serial++;
++      pango_layout_clear_lines (layout);
++      /* Keep shaping results; start caching once lines were actually re-wrapped. */
++      layout->shape_cache_on |= had_lines;
+     }
+ }
+ 
+@@ -1486,6 +1495,55 @@
+     layout->serial++;
+ 
+   pango_layout_clear_lines (layout);
++  shape_cache_clear (layout);
++}
++
++/* Shaping does not depend on the width. While only the width changes (e.g. an
++ * interactive resize), each re-wrap would reshape every item, trial prefix at a
++ * break and remainder again; cache those results instead. Entries are keyed by
++ * the item's position and flags, which together with the unchanged text,
++ * attributes and context determine the result. */
++typedef struct {
++  int offset;
++  int length;
++  guint item_flags;
++  guint shape_flags;
++  PangoGlyphString *glyphs;
++} ShapeCacheEntry;
++
++static guint
++shape_cache_hash (gconstpointer data)
++{
++  const ShapeCacheEntry *e = data;
++
++  return (guint) e->offset * 31u + (guint) e->length * 17u + e->item_flags * 7u + e->shape_flags;
++}
++
++static gboolean
++shape_cache_equal (gconstpointer a,
++                   gconstpointer b)
++{
++  const ShapeCacheEntry *x = a, *y = b;
++
++  return x->offset == y->offset && x->length == y->length &&
++         x->item_flags == y->item_flags && x->shape_flags == y->shape_flags;
++}
++
++static void
++shape_cache_entry_free (gpointer data)
++{
++  ShapeCacheEntry *e = data;
++
++  pango_glyph_string_free (e->glyphs);
++  g_free (e);
++}
++
++static void
++shape_cache_clear (PangoLayout *layout)
++{
++  g_clear_pointer (&layout->shape_cache, g_hash_table_unref);
++  layout->shape_cache_glyphs = 0;
++  layout->shape_cache_on = FALSE;
+ }
+ 
+ /**
+@@ -3720,11 +3778,45 @@
+                             state->properties.shape_ink_rect, state->properties.shape_logical_rect,
+                             glyphs);
+       else
+-        pango_shape_item (item,
+-                          layout->text, layout->length,
+-                          layout->log_attrs + state->start_offset,
+-                          glyphs,
+-                          shape_flags);
++        {
++          ShapeCacheEntry key = { item->offset, item->length, item->analysis.flags, shape_flags, NULL };
++          ShapeCacheEntry *entry = NULL;
++
++          if (layout->shape_cache)
++            entry = g_hash_table_lookup (layout->shape_cache, &key);
++
++          if (entry)
++            {
++              pango_glyph_string_free (glyphs);
++              glyphs = pango_glyph_string_copy (entry->glyphs);
++            }
++          else
++            {
++              pango_shape_item (item,
++                                layout->text, layout->length,
++                                layout->log_attrs + state->start_offset,
++                                glyphs,
++                                shape_flags);
++
++              if (layout->shape_cache_on)
++                {
++                  /* Bound memory relative to the text: a layout whose width keeps
++                   * changing adds prefixes at new break points. */
++                  if (layout->shape_cache_glyphs + glyphs->num_glyphs > 4u * layout->length + 1024u)
++                    {
++                      g_clear_pointer (&layout->shape_cache, g_hash_table_unref);
++                      layout->shape_cache_glyphs = 0;
++                    }
++                  if (!layout->shape_cache)
++                    layout->shape_cache = g_hash_table_new_full (shape_cache_hash, shape_cache_equal,
++                                                                 shape_cache_entry_free, NULL);
++                  entry = g_memdup2 (&key, sizeof key);
++                  entry->glyphs = pango_glyph_string_copy (glyphs);
++                  g_hash_table_add (layout->shape_cache, entry);
++                  layout->shape_cache_glyphs += glyphs->num_glyphs;
++                }
++            }
++        }
+ 
+       if (state->properties.letter_spacing)
+         {

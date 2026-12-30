@@ -14,6 +14,7 @@ use crate::ui;
 use crate::utils;
 
 mod menu_actions;
+mod swipe;
 mod updates;
 
 pub(crate) use self::updates::timestamp_text;
@@ -47,6 +48,11 @@ mod imp {
         pub(super) forum_emoji_loaded_for: [std::cell::Cell<i64>; 2],
         /// Whether chip emoji work is still demanded (row mapped).
         pub(super) forum_demand: std::rc::Rc<std::cell::Cell<bool>>,
+        /// The actions uncovered by swiping the row sideways (`swipe.rs`).
+        pub(super) swipe: swipe::RowSwipe,
+        /// Everything the row shows; it moves as one when the row is swiped.
+        #[template_child]
+        pub(super) content: TemplateChild<gtk::Box>,
         #[template_child]
         pub(super) sidebar_avatar: TemplateChild<ui::SidebarAvatar>,
         #[template_child]
@@ -125,6 +131,17 @@ mod imp {
                 widget.open_in_separate_window()
             });
             menu_actions::install(klass);
+            // Uncovers the swipe actions without a finger: "left", "right",
+            // anything else closes them.
+            klass.install_action(
+                "sidebar-row.swipe",
+                Some(glib::VariantTy::STRING),
+                |widget, _, target| {
+                    if let Some(side) = target.and_then(|target| target.str().map(str::to_owned)) {
+                        widget.show_swipe_actions(&side);
+                    }
+                },
+            );
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -313,7 +330,10 @@ mod imp {
             // The topic list fetch is per-row work: start it when the row is
             // mapped, never on bind (AGENTS.md); the list dedupes refreshes.
             obj.connect_map(|row| row.on_map_forum());
-            obj.connect_unmap(|row| row.imp().forum_demand.set(false));
+            obj.connect_unmap(|row| {
+                row.imp().forum_demand.set(false);
+                row.close_swipe(false);
+            });
         }
 
         fn dispose(&self) {
@@ -332,7 +352,27 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for Row {}
+    impl WidgetImpl for Row {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            self.content.request_mode()
+        }
+
+        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            self.content.measure(orientation, for_size)
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            // At rest the content fills the row; a swipe moves it sideways
+            // and uncovers the action buttons beside it.
+            let offset = self.swipe.offset().round();
+            let transform = (offset != 0.0).then(|| {
+                gtk::gsk::Transform::new()
+                    .translate(&gtk::graphene::Point::new(offset as f32, 0.0))
+            });
+            self.content.allocate(width, height, baseline, transform);
+            self.obj().allocate_swipe(width, height, offset);
+        }
+    }
 }
 
 glib::wrapper! {
@@ -393,6 +433,30 @@ impl Row {
                 }
             ));
         }
+    }
+
+    /// Moves the chat into the archive or back to the main list.
+    fn set_chat_archived(&self, archived: bool) {
+        let Some(chat) = self.item().map(|item| item.chat_()) else {
+            return;
+        };
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let list = if archived {
+                    tdlib::enums::ChatList::Archive
+                } else {
+                    tdlib::enums::ChatList::Main
+                };
+                if let Err(e) =
+                    tdlib::functions::add_chat_to_list(chat.id(), list, chat.session_().client_().id())
+                        .await
+                {
+                    utils::show_toast(&obj, e.message);
+                }
+            }
+        ));
     }
 
     fn toggle_chat_is_pinned(&self) {
@@ -649,6 +713,9 @@ impl Row {
         }
 
         let imp = self.imp();
+
+        // A recycled row starts at rest.
+        self.close_swipe(false);
 
         imp.item_signal_group.get().unwrap().set_target(item);
         imp.chat_signal_group

@@ -16,7 +16,7 @@ use crate::model;
 use crate::utils;
 
 /// `mute_for` value TDLib treats as "muted forever" (anything above a year).
-const MUTE_FOREVER: i32 = i32::MAX;
+pub(super) const MUTE_FOREVER: i32 = i32::MAX;
 
 /// Parses the menu's mute target: a number of seconds or `forever`.
 pub(super) fn parse_mute_target(target: &str) -> Option<i32> {
@@ -48,7 +48,7 @@ pub(super) fn folder_without_chat(
 
 /// What kind of "get rid of this chat" entries the menu offers.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Removal {
+pub(super) enum Removal {
     /// Private, secret and Saved Messages chats: delete the conversation.
     Delete,
     /// Groups the user is a member of.
@@ -59,7 +59,7 @@ enum Removal {
     DeleteLeft,
 }
 
-fn removal_for(chat: &model::Chat) -> Removal {
+pub(super) fn removal_for(chat: &model::Chat) -> Removal {
     use tdlib::enums::ChatMemberStatus;
     match chat.chat_type() {
         model::ChatType::Private(_) | model::ChatType::Secret(_) => Removal::Delete,
@@ -288,7 +288,7 @@ impl super::Row {
         }
     }
 
-    fn set_mute_for(&self, seconds: i32) {
+    pub(super) fn set_mute_for(&self, seconds: i32) {
         let Some(chat) = self.item().map(|item| item.chat_()) else {
             return;
         };

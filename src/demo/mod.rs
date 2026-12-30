@@ -31,6 +31,7 @@ mod search;
 mod settings;
 mod stickers;
 mod stories;
+mod walls;
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -67,6 +68,10 @@ const BASIC_GROUP_CHAT: i64 = -200;
 
 const FOLDER_HIKING: i32 = 2;
 const FOLDER_PEOPLE: i32 = 3;
+const FOLDER_WORK: i32 = 4;
+const FOLDER_NEWS: i32 = 5;
+const FOLDER_GROUPS: i32 = 6;
+const FOLDER_BOTS: i32 = 7;
 
 /// Server message ids are multiples of 2^20.
 const ID_STEP: i64 = 1 << 20;
@@ -329,6 +334,7 @@ impl World {
         world.populate_media_chat();
         world.populate_stories();
         world.populate_extras();
+        world.populate_walls();
         world.finish_fixtures();
         world
     }
@@ -519,6 +525,7 @@ impl World {
         }));
         updates.push(obj("updateBasicGroup", j!({ "basic_group": self.basic_group() })));
         updates.push(self.chat_folders_update());
+        updates.extend(self.unread_chat_count_updates());
         updates.extend(self.settings_updates());
         updates.extend(self.extras_updates());
         for chat in self.chats.values() {

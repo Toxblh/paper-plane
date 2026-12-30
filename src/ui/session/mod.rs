@@ -522,6 +522,9 @@ impl Session {
             picker_split.set_sidebar_width_fraction(0.35);
         }
         imp.picker_resize_handle.set_visible(!collapsed);
+        // On one pane the handle would keep a strip at the screen edge that
+        // swallows the start of an edge swipe on a chat row.
+        imp.sidebar_resize_handle.set_visible(!collapsed);
         imp.content_picker.reflow_now();
 
         let (has_touch, has_pointer) = self

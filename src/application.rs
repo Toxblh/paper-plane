@@ -301,6 +301,9 @@ mod imp {
             // can see them, with the animation frame rate cap and cache budget.
             ui::activity::init();
 
+            // Frame statistics in the log, when asked for (off: nothing runs).
+            utils::frame_stats::init(&*obj);
+
             // Set icons for shell
             gtk::Window::set_default_icon_name(config::APP_ID);
 

@@ -1,0 +1,130 @@
+--- a/gtk/gtklabel.c
++++ b/gtk/gtklabel.c
+@@ -1273,21 +1273,124 @@
+   return min * PANGO_SCALE;
+ }
+ 
++/* The minimum width of a word-wrapping label is the width of its layout at width
++ * 0: its widest word. Laying text out at width 0 breaks after every word and
++ * reshapes at every break, which dominates measuring new labels. For plain word
++ * wrapping the same value is read off the unwrapped layout in one logical-order
++ * pass: character widths summed between line-break opportunities. Whitespace stays
++ * with the word before it; like Pango, the last whitespace character before a
++ * wrap does not count, at the end of a paragraph it does. Where a break falls
++ * between two visible characters (after '-', between ideographs) kerning across
++ * it can differ, so one pixel of slack is added.
++ *
++ * Returns -1 where this would not match Pango: other wrap modes (character
++ * breaks insert hyphens), breaks that insert or remove hyphens, tabs (their width
++ * depends on the position in the line), letter spacing and single-paragraph mode. */
++static int
++get_min_wrap_width (PangoLayout   *layout,
++                    PangoWrapMode  wrap)
++{
++  const PangoLogAttr *attrs;
++  const char *text;
++  int n_attrs, n_chars, widest, segment, last_white;
++  gboolean kerning_break = FALSE;
++  int *widths;
++
++  if (wrap != PANGO_WRAP_WORD || pango_layout_get_single_paragraph_mode (layout))
++    return -1;
++
++  text = pango_layout_get_text (layout);
++  if (strchr (text, '\t'))
++    return -1;
++
++  /* Letter spacing is added per run edge when laid out, not per character */
++  if (pango_layout_get_attributes (layout))
++    {
++      PangoAttrIterator *it = pango_attr_list_get_iterator (pango_layout_get_attributes (layout));
++      gboolean spaced = FALSE;
++
++      do
++        spaced |= pango_attr_iterator_get (it, PANGO_ATTR_LETTER_SPACING) != NULL;
++      while (!spaced && pango_attr_iterator_next (it));
++      pango_attr_iterator_destroy (it);
++      if (spaced)
++        return -1;
++    }
++
++  attrs = pango_layout_get_log_attrs_readonly (layout, &n_attrs);
++  n_chars = n_attrs - 1;
++  for (int i = 0; i < n_attrs; i++)
++    if (attrs[i].is_line_break &&
++        (attrs[i].break_inserts_hyphen || attrs[i].break_removes_preceding))
++      return -1;
++  if (n_chars <= 0)
++    return 0;
++
++  /* Logical widths per character, placed by each run's offset (runs of a line
++   * are in visual order) */
++  widths = g_new0 (int, n_chars);
++  for (GSList *l = pango_layout_get_lines_readonly (layout); l; l = l->next)
++    {
++      PangoLayoutLine *line = l->data;
++
++      for (GSList *r = line->runs; r; r = r->next)
++        {
++          PangoGlyphItem *run = r->data;
++          int start = g_utf8_pointer_to_offset (text, text + run->item->offset);
++
++          if (start + run->item->num_chars <= n_chars)
++            pango_glyph_item_get_logical_widths (run, text, widths + start);
++        }
++    }
++
++  widest = segment = last_white = 0;
++  for (int i = 0; i < n_chars; i++)
++    {
++      if (i > 0 && attrs[i].is_mandatory_break)
++        {
++          widest = MAX (widest, segment);           /* paragraph end: counts */
++          segment = last_white = 0;
++        }
++      else if (i > 0 && attrs[i].is_line_break && !attrs[i].is_white)
++        {
++          widest = MAX (widest, segment - last_white);   /* wrap: drops it */
++          kerning_break |= !attrs[i - 1].is_white;
++          segment = last_white = 0;
++        }
++
++      segment += widths[i];
++      last_white = attrs[i].is_white ? widths[i] : 0;
++    }
++
++  g_free (widths);
++
++  return MAX (widest, segment) + (kerning_break ? PANGO_SCALE : 0);
++}
++
+ static void
+ get_width_for_height (GtkLabel *self,
+                       int       height,
+                       int      *minimum_width,
+                       int      *natural_width)
+ {
+-  PangoLayout *layout;
++  PangoLayout *layout = NULL;
+   int minimum_default, natural_default;
+ 
+   get_default_widths (self, &minimum_default, &natural_default);
+ 
+-  if (height < 0)
++  if (height < 0 && minimum_default < 0 && natural_default < 0 &&
++      self->ellipsize == PANGO_ELLIPSIZE_NONE &&
++      (layout = gtk_label_get_measuring_layout (self, NULL, -1)) &&
++      (*minimum_width = get_min_wrap_width (layout, self->wrap_mode)) >= 0)
++    {
++      /* Both widths come from the unwrapped layout, see get_min_wrap_width() */
++      pango_layout_get_size (layout, natural_width, NULL);
++      *minimum_width = MIN (*minimum_width, *natural_width);
++    }
++  else if (height < 0)
+     {
+       /* Minimum width is as many line breaks as possible */
+-      layout = gtk_label_get_measuring_layout (self, NULL, MAX (minimum_default, 0));
++      layout = gtk_label_get_measuring_layout (self, layout, MAX (minimum_default, 0));
+       pango_layout_get_size (layout, minimum_width, NULL);
+       *minimum_width = MAX (*minimum_width, minimum_default);
+ 

@@ -123,6 +123,24 @@ pub(crate) struct MessageDragPayload {
 mod chat_bars;
 mod jump_buttons;
 mod search;
+mod viewport;
+
+/// `PAPER_PLANE_HISTORY_LEGACY=1` scrolls the history the way it did before
+/// the touch fixes (the list's value mirrored into the scrolled window, older
+/// pages asked for two screens from the top), to compare both on the touch
+/// rig (docs/dev-touch-rig.md).
+fn legacy_scrolling() -> bool {
+    static LEGACY: OnceLock<bool> = OnceLock::new();
+    *LEGACY.get_or_init(|| {
+        std::env::var_os("PAPER_PLANE_HISTORY_LEGACY").is_some_and(|value| value != "0" && !value.is_empty())
+    })
+}
+
+/// Older messages are asked for when less than this many screens of loaded
+/// history are left above the viewport. A fling covers a screen in a fraction
+/// of a second and must not reach the edge of what is loaded before the
+/// answer is there: at the edge it stops dead.
+const LOAD_AHEAD_SCREENS: f64 = 4.0;
 
 mod imp {
     use super::*;
@@ -365,6 +383,7 @@ mod imp {
         fn class_init(klass: &mut Self::Class) {
             // Named in the template, registered nowhere else.
             SecretChatStateBar::ensure_type();
+            viewport::HistoryViewport::ensure_type();
             klass.bind_template();
 
             klass.install_action("chat-history.view-info", None, move |widget, _, _| {
@@ -523,6 +542,7 @@ mod imp {
             let obj = self.obj();
 
             obj.setup_expressions();
+            obj.setup_scroll_log();
 
             self.unpin_button.connect_clicked(clone!(
                 #[weak]
@@ -989,6 +1009,11 @@ impl ChatHistory {
         imp.is_loading_messages.set(false);
         imp.reloading_to_newest.set(false);
         imp.scrolled_window.vscrollbar().set_visible(true);
+        // A fling of the previous chat must not carry on in this one.
+        if imp.scrolled_window.is_kinetic_scrolling() {
+            imp.scrolled_window.set_kinetic_scrolling(false);
+            imp.scrolled_window.set_kinetic_scrolling(true);
+        }
 
         // A ghost from the previous chat must not float over the new one.
         self.cancel_send_animation();
@@ -2217,9 +2242,8 @@ impl ChatHistory {
                 return;
             }
 
-            if adj.value() >= adj.page_size() * 2.0
-                && adj.upper() > adj.page_size() * 2.0
-            {
+            let ahead = if legacy_scrolling() { 2.0 } else { LOAD_AHEAD_SCREENS };
+            if adj.value() >= adj.page_size() * ahead && adj.upper() > adj.page_size() * ahead {
                 return;
             }
 
@@ -2237,17 +2261,19 @@ impl ChatHistory {
                     adj.set_value(value);
                 }
 
-                // Enough rows for about two viewports per request.
-                // This used to ask for 2 messages at a time, a
-                // leftover of the 2023 "load until the scrollbar
-                // appears" loop that shared the constant: not a
-                // scroll workaround. The list view keeps its
-                // anchor row in place whatever the amount that is
-                // inserted above it.
+                // Enough rows for a viewport and a half per request
+                // (see `older_page_size` for why not more). This
+                // used to ask for 2 messages at a time, a leftover of
+                // the 2023 "load until the scrollbar appears" loop
+                // that shared the constant: not a scroll workaround.
+                // The list view keeps its anchor row in place whatever
+                // the amount that is inserted above it, and the
+                // viewport keeps the scrolled window's value still.
                 let limit = older_page_size(
                     adj.page_size(),
                     adj.upper() - adj.lower(),
                     imp.list_view.model().map_or(0, |model| model.n_items()),
+                    legacy_scrolling(),
                 );
 
                 utils::spawn(clone!(
@@ -2758,6 +2784,106 @@ impl ChatHistory {
         self.find_row(|row| {
             f(row);
             false
+        });
+    }
+
+    /// `PAPER_PLANE_SCROLL_LOG=FILE`: one line per frame while the history is
+    /// on screen, for the touch rig (docs/dev-touch-rig.md):
+    /// `t_us value lower upper page n_items anchor_id anchor_y frame_gap_us
+    /// prev_dy list_value`. `value`, `lower` and `upper` are those of the
+    /// scrolled window's adjustment (what a drag or a fling writes),
+    /// `list_value` is the list's own. The anchor is the first message row
+    /// that crosses the top third of the viewport; `prev_dy` is how far the
+    /// anchor of the previous frame moved on screen since then (`nan` when it
+    /// is no longer there): that must be the finger's or the fling's
+    /// movement and nothing else.
+    fn setup_scroll_log(&self) {
+        use std::io::Write;
+
+        let Some(path) = std::env::var_os("PAPER_PLANE_SCROLL_LOG").filter(|path| !path.is_empty())
+        else {
+            return;
+        };
+        let file = match std::fs::File::create(&path) {
+            Ok(file) => RefCell::new(std::io::BufWriter::new(file)),
+            Err(e) => {
+                log::warn!("PAPER_PLANE_SCROLL_LOG: {e}");
+                return;
+            }
+        };
+        let last = Cell::new(0i64);
+        let previous = Cell::new((0i64, 0.0f64));
+        // After the frame is laid out and drawn: the value and the rows'
+        // positions then belong to the same frame. (A tick callback runs
+        // before the layout and would see this frame's value with the last
+        // frame's rows.) It also does not keep the frame clock running.
+        let log_frame = move |obj: &Self, clock: &gdk::FrameClock| {
+            let imp = obj.imp();
+            if !obj.is_mapped() {
+                return;
+            }
+            let (Some(list_adj), adj) =
+                (imp.list_view.vadjustment(), imp.scrolled_window.vadjustment())
+            else {
+                return;
+            };
+            let now = clock.frame_time();
+            let gap = if last.get() == 0 { 0 } else { now - last.get() };
+            last.set(now);
+            let probe = adj.page_size() / 3.0;
+            let scrolled = &*imp.scrolled_window;
+            let (previous_id, previous_y) = previous.get();
+            let mut anchor = (0i64, 0.0f64);
+            let mut previous_dy = f64::NAN;
+            obj.for_each_row(|row| {
+                if !row.is_mapped() {
+                    return;
+                }
+                let Some(bounds) = row.compute_bounds(scrolled) else {
+                    return;
+                };
+                let Some(id) = row
+                    .item()
+                    .and_downcast::<model::ChatHistoryItem>()
+                    .and_then(|item| item.messages().first().map(|message| message.id()))
+                else {
+                    return;
+                };
+                let (top, bottom) = (f64::from(bounds.y()), f64::from(bounds.y() + bounds.height()));
+                if id == previous_id && previous_id != 0 {
+                    previous_dy = top - previous_y;
+                }
+                if anchor.0 == 0 && top <= probe && bottom > probe {
+                    anchor = (id, top);
+                }
+            });
+            previous.set(anchor);
+            let mut file = file.borrow_mut();
+            let _ = writeln!(
+                file,
+                "{now} {:.1} {:.1} {:.1} {:.0} {} {} {:.1} {gap} {previous_dy:.1} {:.1}",
+                adj.value(),
+                adj.lower(),
+                adj.upper(),
+                adj.page_size(),
+                imp.list_view.model().map_or(0, |model| model.n_items()),
+                anchor.0,
+                anchor.1,
+                list_adj.value(),
+            );
+            let _ = file.flush();
+        };
+        let log_frame = Rc::new(log_frame);
+        self.connect_realize(move |obj| {
+            let Some(clock) = obj.frame_clock() else {
+                return;
+            };
+            let log_frame = log_frame.clone();
+            clock.connect_after_paint(clone!(
+                #[weak]
+                obj,
+                move |clock| log_frame(&obj, clock)
+            ));
         });
     }
 
@@ -4612,23 +4738,31 @@ fn row_counts_as_seen(top: f64, height: f64, viewport: f64) -> bool {
 }
 
 /// How many older messages to request when the view nears the top of the
-/// loaded window: enough rows to fill about two viewports at the average row
-/// height seen so far, within 20..=50. The trigger fires two viewports from
-/// the top, so one request restores the margin; tall rows (media) need fewer
-/// messages, a dense text chat more. Without a layout yet: 30.
-fn older_page_size(page_height: f64, content_height: f64, loaded_items: u32) -> i32 {
+/// loaded window: enough rows to fill about a viewport and a half at the
+/// average row height seen so far, within 20..=40; tall rows (media) need
+/// fewer messages, a dense text chat more. Without a layout yet: 30.
+///
+/// Small on purpose. Putting a page into the model costs 0.15–0.25 ms per
+/// message on the main thread (measured on the touch rig: 30 messages 7 ms,
+/// 48 messages 11 ms, 74 messages 17 ms), in the frame the page lands in, so
+/// a page of 50 drops a frame of a fling and one of 30 does not. The margin
+/// of [`LOAD_AHEAD_SCREENS`] is restored by asking again right after a page
+/// has landed (`recheck_edges_later`), a few frames apart.
+///
+/// `legacy` is the amount used before (two viewports, at most 50).
+fn older_page_size(page_height: f64, content_height: f64, loaded_items: u32, legacy: bool) -> i32 {
     const MIN: i32 = 20;
-    const MAX: i32 = 50;
     const DEFAULT: i32 = 30;
+    let (screens, max) = if legacy { (2.0, 50) } else { (1.5, 40) };
 
     let usable = |length: f64| length.is_finite() && length > 0.0;
     if !usable(page_height) || !usable(content_height) || loaded_items == 0 {
         return DEFAULT;
     }
     let row_height = content_height / f64::from(loaded_items);
-    let rows = (2.0 * page_height / row_height).ceil();
+    let rows = (screens * page_height / row_height).ceil();
     if rows.is_finite() {
-        (rows as i64).clamp(i64::from(MIN), i64::from(MAX)) as i32
+        (rows as i64).clamp(i64::from(MIN), i64::from(max)) as i32
     } else {
         DEFAULT
     }
@@ -4764,30 +4898,33 @@ mod tests {
     use super::scroll_flush_wait;
 
     #[test]
-    fn older_page_fills_two_viewports() {
-        // A phone: 660 px of viewport, 31 loaded rows of 60 px on average
-        // → 22 rows cover two viewports.
-        assert_eq!(older_page_size(660.0, 31.0 * 60.0, 31), 22);
+    fn older_page_fills_a_viewport_and_a_half() {
+        // A phone: 660 px of viewport, 31 loaded rows of 44 px on average
+        // → 23 rows cover a viewport and a half.
+        assert_eq!(older_page_size(660.0, 31.0 * 44.0, 31, false), 23);
         // Dense one-line messages: more rows, capped.
-        assert_eq!(older_page_size(1200.0, 100.0 * 40.0, 100), 50);
+        assert_eq!(older_page_size(1200.0, 100.0 * 40.0, 100, false), 40);
         // A media channel with tall rows: never below a useful page.
-        assert_eq!(older_page_size(660.0, 30.0 * 400.0, 30), 20);
+        assert_eq!(older_page_size(660.0, 30.0 * 400.0, 30, false), 20);
         // No layout yet, or nonsense from the adjustment.
-        assert_eq!(older_page_size(0.0, 0.0, 0), 30);
-        assert_eq!(older_page_size(660.0, 1800.0, 0), 30);
-        assert_eq!(older_page_size(f64::NAN, 1800.0, 30), 30);
-        assert_eq!(older_page_size(660.0, -5.0, 30), 30);
+        assert_eq!(older_page_size(0.0, 0.0, 0, false), 30);
+        assert_eq!(older_page_size(660.0, 1800.0, 0, false), 30);
+        assert_eq!(older_page_size(f64::NAN, 1800.0, 30, false), 30);
+        assert_eq!(older_page_size(660.0, -5.0, 30, false), 30);
+        // The amount used before: two viewports, at most 50.
+        assert_eq!(older_page_size(660.0, 31.0 * 60.0, 31, true), 22);
+        assert_eq!(older_page_size(1200.0, 100.0 * 40.0, 100, true), 50);
     }
 
     #[test]
     fn older_page_is_a_real_page() {
         // Whatever the geometry, a request is never the old 2 messages and
-        // never more than TDLib serves well at once.
+        // never so many that putting them into the model drops a frame.
         for page in [1.0, 300.0, 660.0, 2000.0] {
             for content in [1.0, 500.0, 5000.0, 500_000.0] {
                 for items in [1, 5, 31, 400] {
-                    let size = older_page_size(page, content, items);
-                    assert!((20..=50).contains(&size), "{page} {content} {items}");
+                    let size = older_page_size(page, content, items, false);
+                    assert!((20..=40).contains(&size), "{page} {content} {items}");
                 }
             }
         }

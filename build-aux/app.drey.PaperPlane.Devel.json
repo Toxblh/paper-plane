@@ -66,30 +66,6 @@
             ]
         },
         {
-            "name": "gtk",
-            "buildsystem": "meson",
-            "config-opts": [
-                "-Dvulkan=disabled",
-                "-Dintrospection=disabled",
-                "-Dbroadway-backend=true",
-                "-Dbuild-demos=false",
-                "-Dbuild-testsuite=false",
-                "-Dbuild-examples=false",
-                "-Dbuild-tests=false"
-            ],
-            "sources": [
-                {
-                    "type": "git",
-                    "url": "https://gitlab.gnome.org/GNOME/gtk.git",
-                    "tag": "4.22.4"
-                },
-                {
-                    "type": "patch",
-                    "path": "gtk-reversed-list.patch"
-                }
-            ]
-        },
-        {
             "name": "tdlib",
             "buildsystem": "cmake-ninja",
             "builddir": true,
@@ -118,6 +94,39 @@
                     "type": "archive",
                     "url": "https://github.com/protobuf-c/protobuf-c/releases/download/v1.5.2/protobuf-c-1.5.2.tar.gz",
                     "sha256": "e2c86271873a79c92b58fef7ebf8de1aa0df4738347a8bd5d4e65a80a16d0d24"
+                }
+            ]
+        },
+        {
+            "name": "gtk",
+            "buildsystem": "meson",
+            "config-opts": [
+                "-Dvulkan=disabled",
+                "-Dintrospection=disabled",
+                "-Dbroadway-backend=true",
+                "-Dbuild-demos=false",
+                "-Dbuild-testsuite=false",
+                "-Dbuild-examples=false",
+                "-Dbuild-tests=false"
+            ],
+            "sources": [
+                {
+                    "type": "git",
+                    "url": "https://gitlab.gnome.org/GNOME/gtk.git",
+                    "tag": "4.22.4"
+                },
+                {
+                    "type": "patch",
+                    "path": "gtk-reversed-list.patch"
+                },
+                {
+                    "type": "patch",
+                    "paths": [
+                        "patches/gtk/0001-vulkan-cache-present-mode.patch",
+                        "patches/gtk/0002-gpu-no-readback-of-instance-color.patch",
+                        "patches/gtk/0003-vulkan-reuse-swapchain-on-resize.patch",
+                        "patches/gtk/0004-label-cheap-minimum-wrap-width.patch"
+                    ]
                 }
             ]
         },

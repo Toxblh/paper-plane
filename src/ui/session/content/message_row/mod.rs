@@ -579,6 +579,10 @@ impl Row {
             return;
         }
         self.imp().menu_from_touch.set(true);
+        // The touch is used up: without the claim, lifting the finger would
+        // still be a click on what is under it (a link would open behind
+        // the menu).
+        gesture.set_state(gtk::EventSequenceState::Claimed);
         content.show_message_menu(content_x as i32, content_y as i32);
     }
 

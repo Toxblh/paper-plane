@@ -1,5 +1,6 @@
 mod async_runtime;
 pub(crate) mod compose;
+pub(crate) mod frame_stats;
 pub(crate) mod freeform_gradient;
 mod image_decode;
 mod markup;
@@ -11,6 +12,7 @@ pub(crate) mod playlist;
 // later tasks use the individual names, which keeps unused re-exports
 // out of the crate (clippy -D warnings).
 pub(crate) mod proxy_link;
+pub(crate) mod render_node;
 mod settings;
 pub(crate) mod swipe_reply;
 pub(crate) mod syntax_highlight;

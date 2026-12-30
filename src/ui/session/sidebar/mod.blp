@@ -351,8 +351,11 @@ template $PaplSidebar: Widget {
             StackPage chats_page {
               name: "chats";
 
-              child: $PaplSidebarChatList chat_list {
-                chat-list: bind folder_bar.selected-chat-list;
+              // The chat list of the selected folder; a swipe over its
+              // centre pages to the next or previous folder.
+              child: $PaplSidebarFolderPager folder_pager {
+                chat-folder-list: bind template.session as <$ClientStateSession>.chat-folder-list;
+                selected-chat-list: bind folder_bar.selected-chat-list bidirectional;
                 selected-chat: bind template.selected-chat bidirectional;
                 compact: bind template.compact;
               };

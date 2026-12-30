@@ -3,7 +3,16 @@
 use super::*;
 
 /// (id, name, icon) of the chat folders the account starts with.
-const FOLDERS: &[(i32, &str, &str)] = &[(FOLDER_HIKING, "Hiking", "Travel"), (FOLDER_PEOPLE, "People", "Private")];
+const FOLDERS: &[(i32, &str, &str)] = &[
+    (FOLDER_HIKING, "Hiking", "Travel"),
+    (FOLDER_PEOPLE, "People", "Private"),
+    // More tabs than a phone is wide: the strip scrolls, a swipe has
+    // somewhere to go.
+    (FOLDER_WORK, "Work", "Work"),
+    (FOLDER_NEWS, "News", "Channels"),
+    (FOLDER_GROUPS, "Groups", "Groups"),
+    (FOLDER_BOTS, "Bots", "Bots"),
+];
 
 fn folder_name(name: &str) -> Value {
     obj("chatFolderName", j!({ "text": ftext(name), "animate_custom_emoji": true }))
@@ -283,6 +292,33 @@ impl World {
             })
             .collect();
         obj("updateChatFolders", j!({ "chat_folders": folders, "main_chat_list_position": 0 }))
+    }
+
+    /// `updateUnreadChatCount` for the main list and every folder: the
+    /// counters on the folder tabs.
+    pub(super) fn unread_chat_count_updates(&self) -> Vec<Value> {
+        let main = (enums::ChatList::Main, obj("chatListMain", j!({})));
+        let folders = FOLDERS.iter().map(|(id, ..)| {
+            (
+                enums::ChatList::Folder(types::ChatListFolder { chat_folder_id: *id }),
+                obj("chatListFolder", j!({ "chat_folder_id": id })),
+            )
+        });
+        std::iter::once(main)
+            .chain(folders)
+            .map(|(list, json)| {
+                let chats = || self.chats.values().filter(|c| c.chat_lists.contains(&list));
+                let unread = chats().filter(|c| c.unread_count > 0).count();
+                obj(
+                    "updateUnreadChatCount",
+                    j!({
+                        "chat_list": json, "total_count": chats().count(),
+                        "unread_count": unread, "unread_unmuted_count": unread,
+                        "marked_as_unread_count": 0, "marked_as_unread_unmuted_count": 0,
+                    }),
+                )
+            })
+            .collect()
     }
 
     /// The account-wide settings TDLib announces at start-up.

@@ -2,10 +2,12 @@ mod avatar;
 mod banners;
 mod chat_folder;
 mod chat_list;
+mod folder_pager;
 mod mini_thumbnail;
 mod row;
 mod search;
 mod selection;
+mod swipe;
 mod topic_list;
 mod topic_row;
 
@@ -29,6 +31,7 @@ pub(crate) use self::chat_folder::Icon as ChatFolderIcon;
 pub(crate) use self::chat_folder::Row as ChatFolderRow;
 pub(crate) use self::chat_folder::Selection as ChatFolderSelection;
 pub(crate) use self::chat_list::ChatList;
+pub(crate) use self::folder_pager::FolderPager;
 pub(crate) use self::mini_thumbnail::MiniThumbnail;
 pub(crate) use self::row::Row;
 pub(crate) use self::row::timestamp_text;
@@ -113,6 +116,8 @@ mod imp {
         #[template_child]
         pub(super) folder_bar: TemplateChild<ui::SidebarChatFolderBar>,
         #[template_child]
+        pub(super) folder_pager: TemplateChild<FolderPager>,
+        #[template_child]
         pub(super) folder_rail: TemplateChild<gtk::Box>,
         #[template_child]
         pub(super) topic_stack: TemplateChild<gtk::Stack>,
@@ -133,6 +138,7 @@ mod imp {
         fn class_init(klass: &mut Self::Class) {
             // The template instantiates the stories strip by type name.
             crate::ui::session::stories::StoriesStrip::ensure_type();
+            FolderPager::ensure_type();
             klass.bind_template();
             klass.bind_template_callbacks();
 
@@ -480,6 +486,22 @@ mod imp {
                 ),
             );
             self.update_loading_shimmer();
+
+            // The tab indicator travels with a folder swipe.
+            let folder_bar = self.folder_bar.get();
+            for property in ["peek-chat-list", "peek-progress"] {
+                self.folder_pager.connect_notify_local(
+                    Some(property),
+                    clone!(
+                        #[weak]
+                        folder_bar,
+                        move |pager, _| {
+                            folder_bar
+                                .set_peek(pager.peek_chat_list().as_ref(), pager.peek_progress());
+                        }
+                    ),
+                );
+            }
         }
 
         fn dispose(&self) {

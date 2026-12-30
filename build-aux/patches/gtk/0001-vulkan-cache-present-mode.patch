@@ -1,0 +1,29 @@
+--- a/gdk/gdkvulkancontext.c
++++ b/gdk/gdkvulkancontext.c
+@@ -95,6 +95,8 @@
+   GdkMemoryDepth current_depth;
+ 
+   VkSwapchainKHR swapchain;
++  /* Depends on the VkSurface only; on Wayland the query is a roundtrip. */
++  VkPresentModeKHR present_mode;
+ 
+   guint n_images;
+   VkImage *images;
+@@ -460,7 +462,7 @@
+       composite_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+     }
+ 
+-  present_mode = find_best_surface_present_mode (context);
++  present_mode = priv->present_mode;
+ 
+   GDK_DEBUG (VULKAN, "Using surface present mode %s",
+              surface_present_mode_to_string (present_mode));
+@@ -1057,6 +1059,8 @@
+       VkDevice vk_device;
+       uint32_t n_formats;
+ 
++      priv->present_mode = find_best_surface_present_mode (self);
++
+       GDK_VK_CHECK (vkGetPhysicalDeviceSurfaceFormatsKHR, gdk_vulkan_context_get_physical_device (self),
+                                                           priv->surface,
+                                                           &n_formats, NULL);
