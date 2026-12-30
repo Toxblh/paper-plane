@@ -1,0 +1,1357 @@
+//! The chat history's own list: a bounded window of row widgets over the
+//! history model, in a plain `GtkScrolledWindow` (input, kinetic scrolling
+//! and the scrollbar stay GTK's).
+//!
+//! A Rust port of the owner's WindowedList prototype, with its geometry in
+//! `geometry.rs`. What this file adds to that:
+//!
+//! - Rows are realised (created or taken from the pool, bound, measured) one
+//!   at a time, nearest to the viewport first, for at most [`budget`] of
+//!   work per frame, in a tick callback. Only the rows the viewport itself
+//!   needs are realised at once, whatever they cost. The range that can be
+//!   scrolled is the realised rows, so a view cannot be scrolled into rows
+//!   that are not there: it rests at the edge until they are.
+//! - A row is allocated (laid out) when it first comes on screen, and is not
+//!   child-visible while it is off screen: an off-screen row is unmapped and
+//!   does no work.
+//! - Rows far behind the viewport are dropped a few per frame and wait in a
+//!   pool by kind (message bubble, event line); a new row of that kind
+//!   rebinds a waiting one. A waiting row stays a child of the list, not
+//!   child-visible, and a new widget is always added as the last child,
+//!   whatever its place in the model: GTK walks the style nodes of every
+//!   later sibling of a child that is added or removed (85 µs per row on the
+//!   touch rig, 8–10 ms a frame with a hundred rows when each new row was
+//!   put in front of the others), so the order of the children is left
+//!   alone and only `rows` knows the order of the model.
+//! - A new width keeps the rows on screen only; the rest come back at the
+//!   new width within the budget.
+//!
+//! The history's code was written against `GtkListView`'s adjustment, which
+//! is zero-based and covers the whole model with estimates. [`HistoryList::
+//! adjustment`] is such an adjustment: the scrolled window's value from its
+//! lower bound, plus the mean row height for every item of the model that
+//! is not realised. Paging decisions use it; the geometry never does.
+
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::sync::OnceLock;
+
+use glib::clone;
+use gtk::gio;
+use gtk::glib;
+use gtk::graphene;
+use gtk::gsk;
+use gtk::prelude::*;
+use gtk::subclass::prelude::*;
+
+use super::super::chat_history_row::RowKind;
+use super::geometry::Side;
+use super::geometry::Window;
+use crate::ui;
+
+/// The message lane: as wide as the list, up to this (the `AdwClampScrollable`
+/// of the list view path).
+const LANE_WIDTH: i32 = 560;
+/// Rows dropped per frame, at most. Taking a row off the list costs a
+/// fraction of a millisecond; a page of them at once is a long frame.
+const TRIM_PER_FRAME: usize = 6;
+/// New items between two realised rows are realised at once up to this
+/// many (a date divider, a message that arrived out of order).
+const INLINE_MAX: u32 = 8;
+/// Rows of one kind that wait for reuse as they are, at most: what scrolling
+/// drops at one end and takes at the other.
+const POOL_WARM: usize = 24;
+/// Message rows that wait for reuse hidden, at most. A row that was used
+/// before costs a quarter of a new one (GTK works out the style of every
+/// node of a new row and tells every widget in it about it, in the frame
+/// after), so the list also makes spare ones while nothing else is going
+/// on: see `spare_wanted`.
+const POOL_MESSAGES: usize = 160;
+/// Rows of the other pooled kinds that wait for reuse hidden, at most.
+const POOL_OTHERS: usize = 24;
+/// How long the pool outlives a list that is no longer shown.
+const POOL_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long the view has to rest before spare rows are made, in µs.
+const SPARE_REST_US: i64 = 250_000;
+
+fn env_number(name: &str) -> Option<f64> {
+    std::env::var(name).ok()?.trim().parse().ok().filter(|value: &f64| value.is_finite())
+}
+
+/// Time a frame may spend realising rows that are not on screen, in µs
+/// (`PAPER_PLANE_HISTORY_BUDGET_US`). The row that is being realised when it
+/// runs out is finished, so one frame can go over by one row.
+fn budget() -> i64 {
+    static BUDGET: OnceLock<i64> = OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        env_number("PAPER_PLANE_HISTORY_BUDGET_US").map_or(4000, |value| value.max(0.0) as i64)
+    })
+}
+
+/// How much is realised on each side of the viewport, in viewport heights
+/// (`PAPER_PLANE_HISTORY_AHEAD`).
+fn ahead_screens() -> f64 {
+    static AHEAD: OnceLock<f64> = OnceLock::new();
+    *AHEAD.get_or_init(|| env_number("PAPER_PLANE_HISTORY_AHEAD").map_or(4.0, |value| value.max(0.5)))
+}
+
+/// Where [`HistoryList::scroll_to`] puts an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Align {
+    /// On screen with the least movement, as `GtkListView::scroll_to`
+    /// without flags: nothing when it is there, else its top on the top
+    /// edge or its bottom on the bottom edge, whichever is nearer.
+    Nearest,
+    /// Its top on the top edge.
+    Start,
+    /// In the middle.
+    Centre,
+}
+
+/// What realising one row cost, by step.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RowCost {
+    pub(crate) kind: Option<RowKind>,
+    pub(crate) pooled: bool,
+    pub(crate) create_us: i64,
+    pub(crate) bind_us: i64,
+    pub(crate) measure_us: i64,
+}
+
+/// Counters since the last [`HistoryList::take_frame_stats`], for the scroll
+/// log.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FrameStats {
+    /// Rows realised within the budget, and the time that took.
+    pub(crate) realised: u32,
+    pub(crate) realise_us: i64,
+    /// Rows realised at once because the viewport needed them.
+    pub(crate) urgent: u32,
+    pub(crate) urgent_us: i64,
+    pub(crate) trimmed: u32,
+    /// Rows laid out for the first time (or again after a change), and the
+    /// time of the whole allocation.
+    pub(crate) allocated: u32,
+    pub(crate) allocate_us: i64,
+    /// Rows measured again because something in them asked for it.
+    pub(crate) remeasure_us: i64,
+    /// Time spent following the scroll value, with the history's handlers
+    /// of the list-view-like adjustment (read receipts, paging decisions).
+    pub(crate) scroll_us: i64,
+    /// Time of the tick callback as a whole.
+    pub(crate) tick_us: i64,
+    /// Spare rows made while the view was at rest.
+    pub(crate) spares: u32,
+    pub(crate) spare_us: i64,
+}
+
+/// The receiver of [`RowCost`]s.
+pub(crate) struct CostLog(Box<dyn Fn(&RowCost)>);
+
+impl std::fmt::Debug for CostLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CostLog")
+    }
+}
+
+mod item_imp {
+    use super::*;
+
+    /// The list's child for one item: the `row` node of the stylesheet
+    /// (`listview.chat-history > row`), as `GtkListItemWidget` is in a list
+    /// view, around the `ChatHistoryRow`.
+    #[derive(Debug, Default)]
+    pub(crate) struct HistoryListItem {
+        pub(super) row: ui::ChatHistoryRow,
+        /// The size it was last laid out at; `None` when it must be laid
+        /// out again (never was, or it asked for a resize).
+        pub(super) laid_out: Cell<Option<(i32, i32)>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for HistoryListItem {
+        const NAME: &'static str = "PaplHistoryListItem";
+        type Type = super::HistoryListItem;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_css_name("row");
+            klass.set_layout_manager_type::<gtk::BinLayout>();
+            klass.set_accessible_role(gtk::AccessibleRole::ListItem);
+        }
+    }
+
+    impl ObjectImpl for HistoryListItem {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.row.set_parent(&*self.obj());
+        }
+
+        fn dispose(&self) {
+            self.row.unparent();
+        }
+    }
+
+    impl WidgetImpl for HistoryListItem {}
+}
+
+glib::wrapper! {
+    pub(crate) struct HistoryListItem(ObjectSubclass<item_imp::HistoryListItem>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl HistoryListItem {
+    fn new() -> Self {
+        glib::Object::new()
+    }
+
+    pub(crate) fn row(&self) -> &ui::ChatHistoryRow {
+        &self.imp().row
+    }
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Debug)]
+    pub(crate) struct HistoryList {
+        pub(super) model: RefCell<Option<(gio::ListModel, glib::SignalHandlerId)>>,
+        /// The realised rows, in model order; `window` has their heights.
+        pub(super) rows: RefCell<Vec<HistoryListItem>>,
+        pub(super) window: RefCell<Window>,
+        /// The scrolled window's adjustments.
+        pub(super) vadjustment: RefCell<Option<(gtk::Adjustment, glib::SignalHandlerId)>>,
+        pub(super) hadjustment: RefCell<Option<gtk::Adjustment>>,
+        /// The list-view-like adjustment the history works with.
+        pub(super) facade: gtk::Adjustment,
+        /// `facade.value` minus the scrolled window's value, as last synced.
+        pub(super) facade_offset: Cell<f64>,
+        /// Set while this object writes to an adjustment.
+        pub(super) configuring: Cell<bool>,
+        pub(super) syncing_facade: Cell<bool>,
+        /// The facade was to be synced while it was being synced.
+        pub(super) facade_stale: Cell<bool>,
+        /// The width rows are measured for (the lane), 0 before the first
+        /// allocation.
+        pub(super) lane: Cell<i32>,
+        /// A row asked for a resize: measure them again.
+        pub(super) remeasure: Cell<bool>,
+        /// A `scroll_to` waiting for the next allocation.
+        pub(super) pending_scroll: Cell<Option<(u32, Align)>>,
+        pub(super) tick: RefCell<Option<gtk::TickCallbackId>>,
+        pub(super) pool: RefCell<HashMap<RowKind, Vec<HistoryListItem>>>,
+        /// Rows that wait for reuse hidden, so that GTK leaves their style
+        /// nodes alone when a state changes above them (every touch does
+        /// that to the whole window). They are the last children, in this
+        /// order: showing the first one disturbs no row that is in use.
+        pub(super) resting: RefCell<HashMap<RowKind, VecDeque<HistoryListItem>>>,
+        /// Spare rows made in the last frame. GTK has to see them once
+        /// before they are hidden, or they would still be new when used.
+        pub(super) fresh: RefCell<Vec<HistoryListItem>>,
+        pub(super) pool_timer: RefCell<Option<glib::SourceId>>,
+        /// When the view last moved (monotonic, µs).
+        pub(super) moved_at: Cell<i64>,
+        pub(super) frame_stats: Cell<FrameStats>,
+        pub(super) cost_log: RefCell<Option<CostLog>>,
+        /// Frames in which the view rested on an edge of the realised rows
+        /// with more of the model behind it.
+        pub(super) edge_frames: Cell<u32>,
+    }
+
+    impl Default for HistoryList {
+        fn default() -> Self {
+            Self {
+                model: Default::default(),
+                rows: Default::default(),
+                window: Default::default(),
+                vadjustment: Default::default(),
+                hadjustment: Default::default(),
+                facade: gtk::Adjustment::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+                facade_offset: Default::default(),
+                configuring: Default::default(),
+                syncing_facade: Default::default(),
+                facade_stale: Default::default(),
+                lane: Default::default(),
+                remeasure: Default::default(),
+                pending_scroll: Default::default(),
+                tick: Default::default(),
+                pool: Default::default(),
+                resting: Default::default(),
+                fresh: Default::default(),
+                pool_timer: Default::default(),
+                moved_at: Default::default(),
+                frame_stats: Default::default(),
+                cost_log: Default::default(),
+                edge_frames: Default::default(),
+            }
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for HistoryList {
+        const NAME: &'static str = "PaplHistoryList";
+        type Type = super::HistoryList;
+        type ParentType = gtk::Widget;
+        type Interfaces = (gtk::Scrollable,);
+
+        fn class_init(klass: &mut Self::Class) {
+            // The stylesheet's rules for the history are written for the
+            // list view (`listview.chat-history > row`).
+            klass.set_css_name("listview");
+            klass.set_accessible_role(gtk::AccessibleRole::List);
+        }
+    }
+
+    impl ObjectImpl for HistoryList {
+        fn properties() -> &'static [glib::ParamSpec] {
+            static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
+            PROPERTIES.get_or_init(|| {
+                vec![
+                    glib::ParamSpecOverride::for_interface::<gtk::Scrollable>("hadjustment"),
+                    glib::ParamSpecOverride::for_interface::<gtk::Scrollable>("vadjustment"),
+                    glib::ParamSpecOverride::for_interface::<gtk::Scrollable>("hscroll-policy"),
+                    glib::ParamSpecOverride::for_interface::<gtk::Scrollable>("vscroll-policy"),
+                ]
+            })
+        }
+
+        fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
+            match pspec.name() {
+                "hadjustment" => {
+                    self.hadjustment.replace(value.get().unwrap());
+                }
+                "vadjustment" => self.set_vadjustment(value.get().unwrap()),
+                "hscroll-policy" | "vscroll-policy" => {}
+                _ => unimplemented!(),
+            }
+        }
+
+        fn property(&self, _id: usize, pspec: &glib::ParamSpec) -> glib::Value {
+            match pspec.name() {
+                "hadjustment" => self.hadjustment.borrow().to_value(),
+                "vadjustment" => self.outer().to_value(),
+                "hscroll-policy" | "vscroll-policy" => gtk::ScrollablePolicy::Natural.to_value(),
+                _ => unimplemented!(),
+            }
+        }
+
+        fn constructed(&self) {
+            self.parent_constructed();
+            let obj = self.obj();
+            obj.set_overflow(gtk::Overflow::Hidden);
+            obj.add_css_class("chat-history");
+            // Code that sets the list-view-like value means to move the view.
+            self.facade.connect_value_changed(clone!(
+                #[weak]
+                obj,
+                move |facade| {
+                    let imp = obj.imp();
+                    let Some(outer) = imp.outer() else {
+                        return;
+                    };
+                    // The value this object gave it is the scrolled
+                    // window's; any other was set by the history, also
+                    // from inside a handler of that very notification.
+                    let target = facade.value() - imp.facade_offset.get();
+                    if (target - outer.value()).abs() < 0.01 {
+                        return;
+                    }
+                    outer.set_value(target);
+                    // The scrolled window may have clamped it.
+                    imp.sync_facade();
+                }
+            ));
+        }
+
+        fn dispose(&self) {
+            if let Some(tick) = self.tick.take() {
+                tick.remove();
+            }
+            if let Some(timer) = self.pool_timer.take() {
+                timer.remove();
+            }
+            self.set_vadjustment(None);
+            if let Some((model, handler)) = self.model.take() {
+                model.disconnect(handler);
+            }
+            for item in self.rows.take() {
+                item.unparent();
+            }
+            for item in self.take_pools() {
+                item.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for HistoryList {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            // GTK asks again only after something below queued a resize.
+            self.remeasure.set(true);
+            if orientation == gtk::Orientation::Horizontal {
+                // As narrow as the rows on screen can be, like the list view.
+                let rows = self.rows.borrow().clone();
+                let minimum = rows
+                    .iter()
+                    .filter(|item| item.is_child_visible())
+                    .map(|item| item.measure(gtk::Orientation::Horizontal, -1).0)
+                    .max()
+                    .unwrap_or(0);
+                (minimum, minimum.max(LANE_WIDTH), -1, -1)
+            } else {
+                (0, 0, -1, -1)
+            }
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
+            self.allocate(width, height);
+        }
+
+        fn unmap(&self) {
+            if let Some(tick) = self.tick.take() {
+                tick.remove();
+            }
+            self.expire_pool();
+            self.parent_unmap();
+        }
+
+        fn map(&self) {
+            self.parent_map();
+            self.ensure_tick();
+        }
+    }
+
+    impl ScrollableImpl for HistoryList {}
+
+    impl HistoryList {
+        pub(super) fn outer(&self) -> Option<gtk::Adjustment> {
+            self.vadjustment
+                .borrow()
+                .as_ref()
+                .map(|(adjustment, _)| adjustment.clone())
+        }
+
+        fn set_vadjustment(&self, adjustment: Option<gtk::Adjustment>) {
+            if let Some((old, handler)) = self.vadjustment.take() {
+                old.disconnect(handler);
+            }
+            let Some(adjustment) = adjustment else {
+                return;
+            };
+            let handler = adjustment.connect_value_changed(clone!(
+                #[weak(rename_to = obj)]
+                self.obj(),
+                move |adjustment| obj.imp().scrolled(adjustment.value())
+            ));
+            self.vadjustment.replace(Some((adjustment, handler)));
+            self.obj().queue_allocate();
+        }
+
+        /// The scrolled window (a finger, a fling, the wheel, the scrollbar)
+        /// or the history's code moved the view.
+        fn scrolled(&self, value: f64) {
+            if self.configuring.get() {
+                return;
+            }
+            let start = glib::monotonic_time();
+            self.moved_at.set(start);
+            self.window.borrow_mut().remember(value);
+            self.obj().queue_allocate();
+            self.sync_facade();
+            self.ensure_tick();
+            let elapsed = glib::monotonic_time() - start;
+            self.add_stats(|stats| stats.scroll_us += elapsed);
+        }
+
+        fn ahead(&self) -> f64 {
+            (self.window.borrow().page() * ahead_screens()).max(600.0)
+        }
+
+        /// Rows farther than this from the viewport are dropped: two more
+        /// screens than are realised ahead, so that a row is not dropped and
+        /// realised again while the reader moves back and forth.
+        fn keep(&self) -> f64 {
+            self.ahead() + self.window.borrow().page() * 2.0
+        }
+
+        fn add_stats(&self, f: impl FnOnce(&mut FrameStats)) {
+            let mut stats = self.frame_stats.get();
+            f(&mut stats);
+            self.frame_stats.set(stats);
+        }
+
+        // ---- rows ----
+
+        /// A row widget for the item at `position`: bound, a child of the
+        /// list, and measured for the lane. Returns it with its height.
+        fn realise(&self, position: u32) -> Option<(HistoryListItem, i32)> {
+            self.realise_with(position, true)
+        }
+
+        fn realise_with(&self, position: u32, from_pool: bool) -> Option<(HistoryListItem, i32)> {
+            let model = self.model.borrow().as_ref().map(|(model, _)| model.clone())?;
+            let object = model.item(position)?;
+            let kind = RowKind::of(&object);
+            let obj = self.obj();
+
+            let start = glib::monotonic_time();
+            let pooled = from_pool.then(|| self.take_pooled(kind)).flatten();
+            let was_pooled = pooled.is_some();
+            let item = pooled.unwrap_or_else(|| {
+                let item = HistoryListItem::new();
+                item.set_child_visible(false);
+                // Always the last child: see the module documentation.
+                item.insert_before(&*obj, gtk::Widget::NONE);
+                item
+            });
+            item.imp().laid_out.set(None);
+            let created = glib::monotonic_time();
+
+            // The position first: binding the item looks at its neighbours.
+            item.row().set_list_position(position, false);
+            item.row().set_item(Some(object));
+            let bound = glib::monotonic_time();
+
+            let height = self.measure_item(&item);
+            let measured = glib::monotonic_time();
+
+            if let Some(log) = self.cost_log.borrow().as_ref() {
+                (log.0)(&RowCost {
+                    kind: Some(kind),
+                    pooled: was_pooled,
+                    create_us: created - start,
+                    bind_us: bound - created,
+                    measure_us: measured - bound,
+                });
+            }
+            Some((item, height))
+        }
+
+        fn measure_item(&self, item: &HistoryListItem) -> i32 {
+            let (_, natural, _, _) = item.measure(gtk::Orientation::Vertical, self.lane.get().max(1));
+            natural.max(0)
+        }
+
+        /// Takes a row out of the window. It waits in the pool for an item
+        /// of its kind: still a child, but unmapped and without an item.
+        fn recycle(&self, item: HistoryListItem) {
+            if item.is_child_visible() {
+                item.set_child_visible(false);
+            }
+            item.row().unbind();
+            // The classes the history puts on the list's rows.
+            for class in ["message-selected", "selection-run-start", "selection-run-end", "menu-active"] {
+                item.remove_css_class(class);
+            }
+            let kind = item.row().kind();
+            if kind == RowKind::Other {
+                item.unparent();
+                return;
+            }
+            {
+                let mut pool = self.pool.borrow_mut();
+                let warm = pool.entry(kind).or_default();
+                if warm.len() < POOL_WARM {
+                    warm.push(item);
+                    return;
+                }
+            }
+            self.rest(item, kind);
+        }
+
+        /// Puts a row that is not in use away hidden, or drops it when
+        /// there are enough of its kind.
+        fn rest(&self, item: HistoryListItem, kind: RowKind) {
+            let room = if kind == RowKind::Message { POOL_MESSAGES } else { POOL_OTHERS };
+            let mut resting = self.resting.borrow_mut();
+            let hidden = resting.entry(kind).or_default();
+            if hidden.len() >= room {
+                drop(resting);
+                item.unparent();
+                return;
+            }
+            // Behind every other child, so that the order of the hidden
+            // rows is the order they are taken in.
+            if item.next_sibling().is_some() {
+                item.insert_before(&*self.obj(), gtk::Widget::NONE);
+            }
+            item.set_visible(false);
+            hidden.push_back(item);
+        }
+
+        /// A row of `kind` that was used before, if there is one.
+        fn take_pooled(&self, kind: RowKind) -> Option<HistoryListItem> {
+            if let Some(item) = self.pool.borrow_mut().get_mut(&kind).and_then(Vec::pop) {
+                return Some(item);
+            }
+            if kind == RowKind::Message
+                && let Some(item) = self.fresh.borrow_mut().pop()
+            {
+                return Some(item);
+            }
+            let item = self.resting.borrow_mut().get_mut(&kind).and_then(VecDeque::pop_front)?;
+            item.set_visible(true);
+            Some(item)
+        }
+
+        /// Every row that waits for reuse, taken out of the pools.
+        fn take_pools(&self) -> Vec<HistoryListItem> {
+            let mut items: Vec<_> = self.pool.take().into_values().flatten().collect();
+            items.extend(self.resting.take().into_values().flatten());
+            items.append(&mut self.fresh.borrow_mut());
+            items
+        }
+
+        /// Hides the spare rows of the frame before.
+        fn rest_fresh(&self) {
+            let fresh = self.fresh.take();
+            for item in fresh {
+                self.rest(item, RowKind::Message);
+            }
+        }
+
+        /// Empties the pool some time after the list went off screen.
+        fn expire_pool(&self) {
+            if let Some(timer) = self.pool_timer.take() {
+                timer.remove();
+            }
+            let timer = glib::timeout_add_local_once(
+                POOL_TTL,
+                clone!(
+                    #[weak(rename_to = obj)]
+                    self.obj(),
+                    move || {
+                        let imp = obj.imp();
+                        imp.pool_timer.take();
+                        if obj.is_mapped() {
+                            return;
+                        }
+                        for item in imp.take_pools() {
+                            item.unparent();
+                        }
+                    }
+                ),
+            );
+            self.pool_timer.replace(Some(timer));
+        }
+
+        /// The position of an item to make a spare message row with, when
+        /// one is wanted.
+        ///
+        /// Scrolling away from an end of the history adds rows at the
+        /// front long before any is dropped at the back, and the same goes
+        /// for the first move after a chat opens. With enough spare rows
+        /// for the window at its largest, those rows are reused ones too.
+        fn spare_wanted(&self) -> Option<u32> {
+            let window = self.window.borrow();
+            let mean = window.mean_height();
+            if mean <= 0.0 {
+                return None;
+            }
+            let largest = (self.ahead_of(&window) + self.keep_of(&window) + window.page()) / mean;
+            let rows = self.rows.borrow();
+            let resting = self.resting.borrow().get(&RowKind::Message).map_or(0, VecDeque::len);
+            let spare = resting
+                + self.pool.borrow().get(&RowKind::Message).map_or(0, Vec::len)
+                + self.fresh.borrow().len();
+            if resting >= POOL_MESSAGES || (rows.len() + spare) as f64 >= largest {
+                return None;
+            }
+            // Any message will do: the row is unbound again at once.
+            rows.iter()
+                .position(|item| item.row().kind() == RowKind::Message)
+                .map(|index| window.start() + index as u32)
+        }
+
+        /// Makes one spare message row. Returns whether it did.
+        fn make_spare(&self) -> bool {
+            let Some(position) = self.spare_wanted() else {
+                return false;
+            };
+            let Some((item, _)) = self.realise_with(position, false) else {
+                return false;
+            };
+            item.row().unbind();
+            self.fresh.borrow_mut().push(item);
+            true
+        }
+
+        fn realise_side(&self, side: Side, position: u32) -> bool {
+            match side {
+                Side::Above => {
+                    let Some((item, height)) = self.realise(position) else {
+                        return false;
+                    };
+                    self.rows.borrow_mut().insert(0, item);
+                    self.window.borrow_mut().push_front(height);
+                }
+                Side::Below => {
+                    let Some((item, height)) = self.realise(position) else {
+                        return false;
+                    };
+                    self.rows.borrow_mut().push(item);
+                    self.window.borrow_mut().push_back(height);
+                }
+            }
+            true
+        }
+
+        fn drop_side(&self, side: Side) {
+            let item = match side {
+                Side::Above => {
+                    self.window.borrow_mut().pop_front();
+                    self.rows.borrow_mut().remove(0)
+                }
+                Side::Below => {
+                    self.window.borrow_mut().pop_back();
+                    self.rows.borrow_mut().pop().unwrap()
+                }
+            };
+            self.recycle(item);
+        }
+
+        fn drop_all(&self) {
+            let rows = self.rows.take();
+            self.window.borrow_mut().clear();
+            for item in rows {
+                self.recycle(item);
+            }
+        }
+
+        /// Starts a window at `position`.
+        fn seed(&self, position: u32, at_bottom: bool) {
+            self.drop_all();
+            let Some((item, height)) = self.realise(position) else {
+                return;
+            };
+            self.rows.borrow_mut().push(item);
+            self.window.borrow_mut().seed(position, height, at_bottom);
+        }
+
+        /// Realises what the viewport itself needs, at once.
+        fn cover_viewport(&self) {
+            let start = glib::monotonic_time();
+            let mut count = 0;
+            loop {
+                let need = {
+                    let window = self.window.borrow();
+                    window.next_need(window.wanted_value(), 0.0)
+                };
+                let Some(need) = need.filter(|need| need.urgent) else {
+                    break;
+                };
+                if !self.realise_side(need.side, need.position) {
+                    break;
+                }
+                count += 1;
+            }
+            if count > 0 {
+                let elapsed = glib::monotonic_time() - start;
+                self.add_stats(|stats| {
+                    stats.urgent += count;
+                    stats.urgent_us += elapsed;
+                });
+            }
+        }
+
+        // ---- model ----
+
+        pub(super) fn set_model(&self, model: Option<gio::ListModel>) {
+            if let Some((old, handler)) = self.model.take() {
+                old.disconnect(handler);
+            }
+            self.drop_all();
+            self.pending_scroll.set(None);
+            let n_items = model.as_ref().map_or(0, |model| model.n_items());
+            self.window.borrow_mut().set_n_items(n_items);
+            if let Some(model) = model {
+                let handler = model.connect_items_changed(clone!(
+                    #[weak(rename_to = obj)]
+                    self.obj(),
+                    move |_, position, removed, added| {
+                        obj.imp().items_changed(position, removed, added)
+                    }
+                ));
+                self.model.replace(Some((model, handler)));
+            }
+            self.obj().queue_allocate();
+            self.sync_facade();
+        }
+
+        fn items_changed(&self, position: u32, removed: u32, added: u32) {
+            let splice = self
+                .window
+                .borrow_mut()
+                .splice(position, removed, added, INLINE_MAX);
+            let mut gone: Vec<HistoryListItem> = Vec::new();
+            {
+                let mut rows = self.rows.borrow_mut();
+                gone.extend(rows.drain(splice.dropped.clone()));
+                gone.extend(rows.drain(splice.cut.clone()));
+            }
+            for item in gone {
+                self.recycle(item);
+            }
+            if let Some((index, first, count)) = splice.fill {
+                let mut items = Vec::new();
+                let mut heights = Vec::new();
+                for position in first..first + count {
+                    if let Some((item, height)) = self.realise(position) {
+                        items.push(item);
+                        heights.push(height);
+                    }
+                }
+                if items.len() as u32 == count {
+                    self.window.borrow_mut().insert(index, &heights);
+                    self.rows.borrow_mut().splice(index..index, items);
+                } else {
+                    // The model does not have what it announced: start over.
+                    for item in items {
+                        self.recycle(item);
+                    }
+                    self.drop_all();
+                }
+            }
+
+            // Positions follow the model; the rows next to the change have
+            // new neighbours.
+            let rows = self.rows.borrow().clone();
+            let start = self.window.borrow().start();
+            let edge = splice.dropped.start;
+            let touched = !splice.dropped.is_empty() || splice.fill.is_some() || !splice.cut.is_empty();
+            for (index, item) in rows.iter().enumerate() {
+                let near = touched && (index + 1 >= edge && index <= edge + added as usize);
+                item.row().set_list_position(start + index as u32, near);
+            }
+            // The end rows look at items that are not realised.
+            if let Some(first) = rows.first() {
+                first.row().apply_message_grouping();
+            }
+            if let Some(last) = rows.last() {
+                last.row().apply_message_grouping();
+                last.row().apply_bottom_inset();
+            }
+
+            self.obj().queue_allocate();
+            self.sync_facade();
+            self.ensure_tick();
+        }
+
+        // ---- layout ----
+
+        fn allocate(&self, width: i32, height: i32) {
+            let started = glib::monotonic_time();
+            let lane = width.clamp(1, LANE_WIDTH);
+            let x = (width - lane) / 2;
+            let page = f64::from(height);
+            self.window.borrow_mut().set_page(page);
+
+            if self.lane.replace(lane) != lane && !self.window.borrow().is_empty() {
+                // A new width: every row has another height. Keep the rows
+                // on screen and measure those; the rest come back at the new
+                // width within the budget.
+                loop {
+                    let side = {
+                        let window = self.window.borrow();
+                        window.next_trim(window.value(), 0.0)
+                    };
+                    match side {
+                        Some(side) => self.drop_side(side),
+                        None => break,
+                    }
+                }
+                self.remeasure.set(true);
+            }
+
+            if self.remeasure.replace(false) {
+                let start = glib::monotonic_time();
+                let rows = self.rows.borrow().clone();
+                for (index, item) in rows.iter().enumerate() {
+                    let height = self.measure_item(item);
+                    let changed = self.window.borrow().height(index) != height;
+                    if changed {
+                        self.window.borrow_mut().set_height(index, height);
+                        item.imp().laid_out.set(None);
+                    }
+                }
+                let elapsed = glib::monotonic_time() - start;
+                self.add_stats(|stats| stats.remeasure_us += elapsed);
+            }
+
+            self.apply_pending_scroll();
+            if self.window.borrow().is_empty() {
+                // A fresh window opens on the newest message.
+                let n_items = self.window.borrow().n_items();
+                if n_items > 0 {
+                    self.seed(n_items - 1, true);
+                }
+            }
+            self.cover_viewport();
+
+            let Some(outer) = self.outer() else {
+                return;
+            };
+            let (value, lower, upper) = {
+                let window = self.window.borrow();
+                (window.value(), window.lower(), window.upper())
+            };
+            // The anchor gives back the value it was taken from only up to
+            // rounding: a view that did not move keeps its exact value.
+            let value = if (value - outer.value()).abs() < 0.01 {
+                outer.value()
+            } else {
+                value
+            };
+            self.configuring.set(true);
+            outer.configure(
+                value,
+                lower,
+                upper.max(lower + page),
+                page * 0.1,
+                page * 0.9,
+                page,
+            );
+            if let Some(hadjustment) = self.hadjustment.borrow().as_ref() {
+                let width = f64::from(width);
+                hadjustment.configure(0.0, 0.0, width, 0.0, width, width);
+            }
+            self.configuring.set(false);
+            // The history follows the list-view-like adjustment and may move
+            // the view from there (it scrolls a sticky view to the bottom).
+            self.sync_facade();
+            let value = outer.value();
+            self.window.borrow_mut().remember(value);
+
+            // Rows are laid out on whole pixels, as the list view did.
+            let origin = value.floor();
+            let rows = self.rows.borrow().clone();
+            let heights: Vec<i32> = {
+                let window = self.window.borrow();
+                (0..rows.len()).map(|index| window.height(index)).collect()
+            };
+            let mut top = self.window.borrow().lower();
+            let mut allocated = 0;
+            for (item, row_height) in rows.iter().zip(heights) {
+                let y = top - origin;
+                top += f64::from(row_height);
+                let on_screen = y + f64::from(row_height) > 0.0 && y < page;
+                if item.is_child_visible() != on_screen {
+                    item.set_child_visible(on_screen);
+                }
+                if !on_screen {
+                    continue;
+                }
+                if item.imp().laid_out.replace(Some((lane, row_height))) != Some((lane, row_height)) {
+                    allocated += 1;
+                }
+                let transform = gsk::Transform::new()
+                    .translate(&graphene::Point::new(x as f32, y as f32));
+                item.allocate(lane, row_height, -1, Some(transform));
+            }
+
+            let at_edge = {
+                let window = self.window.borrow();
+                (window.unrealised_above() > 0 && value <= window.lower() + 0.5)
+                    || (window.unrealised_below() > 0 && value + page >= window.upper() - 0.5)
+            };
+            if at_edge {
+                self.edge_frames.set(self.edge_frames.get() + 1);
+            }
+            let elapsed = glib::monotonic_time() - started;
+            self.add_stats(|stats| {
+                stats.allocated += allocated;
+                stats.allocate_us += elapsed;
+            });
+            self.ensure_tick();
+        }
+
+        fn apply_pending_scroll(&self) {
+            let Some((position, align)) = self.pending_scroll.take() else {
+                return;
+            };
+            let n_items = self.window.borrow().n_items();
+            if n_items == 0 {
+                return;
+            }
+            let position = position.min(n_items - 1);
+            let index = self.window.borrow().index_of(position);
+            let index = match index {
+                Some(index) => {
+                    if align == Align::Nearest {
+                        let mut window = self.window.borrow_mut();
+                        let value = window.value();
+                        if let Some(target) = window.reveal(index, value) {
+                            window.remember(target);
+                        }
+                    }
+                    index
+                }
+                None => {
+                    // Not realised: a new window there. An item below what
+                    // is realised arrives at the bottom edge, one above at
+                    // the top edge, as a list view scrolls to an item.
+                    let below = self.window.borrow().is_empty()
+                        || position >= self.window.borrow().end();
+                    self.seed(position, below && align == Align::Nearest);
+                    0
+                }
+            };
+            // The rows this position needs around the item are realised
+            // before the frame is drawn (`cover_viewport`).
+            let mut window = self.window.borrow_mut();
+            if window.is_empty() {
+                return;
+            }
+            match align {
+                Align::Nearest => {}
+                Align::Start => window.anchor_at(index, 0.0),
+                Align::Centre => {
+                    let spare = (window.page() - f64::from(window.height(index))).max(0.0);
+                    window.anchor_at(index, -(spare / 2.0).floor());
+                }
+            }
+        }
+
+        // ---- per-frame work ----
+
+        pub(super) fn ensure_tick(&self) {
+            if self.tick.borrow().is_some() || !self.obj().is_mapped() || !self.has_work() {
+                return;
+            }
+            let id = self.obj().add_tick_callback(|obj, _| {
+                let imp = obj.imp();
+                if imp.maintain() {
+                    glib::ControlFlow::Continue
+                } else {
+                    imp.tick.take();
+                    glib::ControlFlow::Break
+                }
+            });
+            self.tick.replace(Some(id));
+        }
+
+        fn current_value(&self) -> f64 {
+            self.outer()
+                .map_or_else(|| self.window.borrow().value(), |outer| outer.value())
+        }
+
+        fn has_work(&self) -> bool {
+            if self.lane.get() == 0 {
+                return false;
+            }
+            let value = self.current_value();
+            let window = self.window.borrow();
+            let busy = window.next_need(value, self.ahead_of(&window)).is_some()
+                || window.next_trim(value, self.keep_of(&window)).is_some();
+            drop(window);
+            busy || !self.fresh.borrow().is_empty() || self.spare_wanted().is_some()
+        }
+
+        fn ahead_of(&self, window: &Window) -> f64 {
+            (window.page() * ahead_screens()).max(600.0)
+        }
+
+        fn keep_of(&self, window: &Window) -> f64 {
+            self.ahead_of(window) + window.page() * 2.0
+        }
+
+        /// One frame's share of realising and dropping rows. Returns whether
+        /// more is left.
+        fn maintain(&self) -> bool {
+            if self.lane.get() == 0 {
+                return false;
+            }
+            let start = glib::monotonic_time();
+            self.rest_fresh();
+            let budget = budget();
+            let value = self.current_value();
+            let ahead = self.ahead();
+            let mut realised = 0;
+            loop {
+                let need = self.window.borrow().next_need(value, ahead);
+                let Some(need) = need else {
+                    break;
+                };
+                if !self.realise_side(need.side, need.position) {
+                    break;
+                }
+                realised += 1;
+                if glib::monotonic_time() - start >= budget {
+                    break;
+                }
+            }
+            let realise_us = glib::monotonic_time() - start;
+
+            let keep = self.keep();
+            let mut trimmed = 0;
+            while trimmed < TRIM_PER_FRAME {
+                let side = self.window.borrow().next_trim(value, keep);
+                let Some(side) = side else {
+                    break;
+                };
+                self.drop_side(side);
+                trimmed += 1;
+                if trimmed > 0 && glib::monotonic_time() - start >= budget {
+                    break;
+                }
+            }
+
+            if realised > 0 || trimmed > 0 {
+                self.add_stats(|stats| {
+                    stats.realised += realised;
+                    stats.realise_us += realise_us;
+                    stats.trimmed += trimmed as u32;
+                });
+                self.obj().queue_allocate();
+            } else if start - self.moved_at.get() >= SPARE_REST_US {
+                // Nothing else to do and the view is at rest: one spare
+                // row a frame.
+                let made = self.make_spare();
+                let spare_us = glib::monotonic_time() - start;
+                if made {
+                    self.add_stats(|stats| {
+                        stats.spares += 1;
+                        stats.spare_us += spare_us;
+                    });
+                }
+            }
+            let more = self.has_work();
+            let elapsed = glib::monotonic_time() - start;
+            self.add_stats(|stats| stats.tick_us += elapsed);
+            more
+        }
+
+        // ---- the list-view-like adjustment ----
+
+        /// Brings the history's adjustment in line with the scrolled
+        /// window's and the model.
+        pub(super) fn sync_facade(&self) {
+            // Handlers of the facade run inside `configure` below and may
+            // get here again (the history moves the view from them): the
+            // outermost call then goes round once more.
+            if self.syncing_facade.replace(true) {
+                self.facade_stale.set(true);
+                return;
+            }
+            loop {
+                self.facade_stale.set(false);
+                self.sync_facade_once();
+                if !self.facade_stale.get() {
+                    break;
+                }
+            }
+            self.syncing_facade.set(false);
+        }
+
+        fn sync_facade_once(&self) {
+            let Some(outer) = self.outer() else {
+                return;
+            };
+            let (above, below, lower, upper) = {
+                let window = self.window.borrow();
+                let mean = window.mean_height();
+                (
+                    f64::from(window.unrealised_above()) * mean,
+                    f64::from(window.unrealised_below()) * mean,
+                    window.lower(),
+                    window.upper(),
+                )
+            };
+            let page = outer.page_size();
+            let offset = above - lower;
+            self.facade_offset.set(offset);
+            self.facade.configure(
+                outer.value() + offset,
+                0.0,
+                (upper - lower).max(page) + above + below,
+                outer.step_increment(),
+                outer.page_increment(),
+                page,
+            );
+        }
+    }
+}
+
+glib::wrapper! {
+    pub(crate) struct HistoryList(ObjectSubclass<imp::HistoryList>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Scrollable;
+}
+
+impl Default for HistoryList {
+    fn default() -> Self {
+        glib::Object::new()
+    }
+}
+
+impl HistoryList {
+    pub(crate) fn model(&self) -> Option<gio::ListModel> {
+        self.imp().model.borrow().as_ref().map(|(model, _)| model.clone())
+    }
+
+    pub(crate) fn set_model(&self, model: Option<&impl IsA<gio::ListModel>>) {
+        self.imp().set_model(model.map(|model| model.clone().upcast()));
+    }
+
+    /// The adjustment the history works with: zero-based, the whole model
+    /// (see the module documentation). Setting its value moves the view.
+    pub(crate) fn adjustment(&self) -> gtk::Adjustment {
+        self.imp().facade.clone()
+    }
+
+    /// Puts the item at `position` on screen at the next layout.
+    pub(crate) fn scroll_to(&self, position: u32, align: Align) {
+        self.imp().pending_scroll.set(Some((position, align)));
+        self.queue_allocate();
+    }
+
+    /// Puts the view on the end of the model.
+    pub(crate) fn scroll_to_end(&self) {
+        let imp = self.imp();
+        let (n_items, behind) = {
+            let window = imp.window.borrow();
+            (window.n_items(), window.unrealised_below())
+        };
+        if n_items == 0 {
+            return;
+        }
+        match imp.outer().filter(|_| behind == 0 && !imp.window.borrow().is_empty()) {
+            Some(outer) => {
+                let max = (outer.upper() - outer.page_size()).max(outer.lower());
+                if outer.value() != max {
+                    outer.set_value(max);
+                } else {
+                    imp.window.borrow_mut().remember(max);
+                }
+            }
+            None => self.scroll_to(n_items - 1, Align::Nearest),
+        }
+    }
+
+    /// Where `row` is: the y of its top in the viewport and its height,
+    /// whether or not it is on screen. `None` for a row that is not in the
+    /// list (it waits in the pool).
+    pub(crate) fn row_bounds(&self, row: &ui::ChatHistoryRow) -> Option<(f64, f64)> {
+        let imp = self.imp();
+        let item = row.parent()?;
+        let index = imp
+            .rows
+            .borrow()
+            .iter()
+            .position(|candidate| candidate.upcast_ref::<gtk::Widget>() == &item)?;
+        let window = imp.window.borrow();
+        let value = imp.outer().map_or_else(|| window.value(), |outer| outer.value());
+        Some((
+            window.row_top(index) - value.floor(),
+            f64::from(window.height(index)),
+        ))
+    }
+
+    /// The first realised row, in model order, for which `f` holds.
+    pub(crate) fn find_row(&self, mut f: impl FnMut(&ui::ChatHistoryRow) -> bool) -> Option<ui::ChatHistoryRow> {
+        let rows = self.imp().rows.borrow().clone();
+        rows.iter()
+            .find(|item| f(item.row()))
+            .map(|item| item.row().clone())
+    }
+
+    /// Calls `f` for every realised row with the height it was measured at.
+    pub(crate) fn for_each_row_height(&self, mut f: impl FnMut(&ui::ChatHistoryRow, i32)) {
+        let imp = self.imp();
+        let rows = imp.rows.borrow().clone();
+        let heights: Vec<i32> = {
+            let window = imp.window.borrow();
+            (0..rows.len()).map(|index| window.height(index)).collect()
+        };
+        for (item, height) in rows.iter().zip(heights) {
+            f(item.row(), height);
+        }
+    }
+
+    /// Takes the counters of the frames since the last call.
+    pub(crate) fn take_frame_stats(&self) -> FrameStats {
+        self.imp().frame_stats.take()
+    }
+
+    /// Calls `log` with the cost of every row that is realised from now on.
+    pub(crate) fn set_cost_log(&self, log: impl Fn(&RowCost) + 'static) {
+        self.imp().cost_log.replace(Some(CostLog(Box::new(log))));
+    }
+
+    /// The state of the window, for `auto-inspect-history`.
+    pub(crate) fn debug_state(&self) -> String {
+        use std::fmt::Write;
+
+        let imp = self.imp();
+        let window = imp.window.borrow();
+        let rows = imp.rows.borrow();
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "window: items {}..{} of {} ({} rows), content {:.0}..{:.0}, anchor {:?}",
+            window.start(),
+            window.end(),
+            window.n_items(),
+            rows.len(),
+            window.lower(),
+            window.upper(),
+            window.anchor(),
+        );
+        let pool: Vec<String> = imp
+            .pool
+            .borrow()
+            .iter()
+            .map(|(kind, spare)| format!("{kind:?} {}", spare.len()))
+            .chain(
+                imp.resting
+                    .borrow()
+                    .iter()
+                    .map(|(kind, hidden)| format!("{kind:?} {} hidden", hidden.len())),
+            )
+            .collect();
+        let _ = writeln!(
+            out,
+            "lane: {} budget_us: {} ahead: {:.0} pool: [{}] edge_frames: {}",
+            imp.lane.get(),
+            budget(),
+            (window.page() * ahead_screens()).max(600.0),
+            pool.join(", "),
+            imp.edge_frames.get(),
+        );
+        if let Some(outer) = imp.outer() {
+            let _ = writeln!(
+                out,
+                "scrolled: lower={} value={} upper={} page_size={}",
+                outer.lower(),
+                outer.value(),
+                outer.upper(),
+                outer.page_size()
+            );
+            let origin = outer.value().floor();
+            let mut on_screen = 0;
+            for (index, item) in rows.iter().enumerate() {
+                if !item.is_child_visible() {
+                    continue;
+                }
+                on_screen += 1;
+                let _ = writeln!(
+                    out,
+                    "row {}: position={} y={:.0} height={} mapped={}",
+                    item.type_().name(),
+                    window.start() + index as u32,
+                    window.row_top(index) - origin,
+                    window.height(index),
+                    item.is_mapped(),
+                );
+            }
+            let _ = writeln!(out, "rows on screen: {on_screen}");
+        }
+        out
+    }
+}

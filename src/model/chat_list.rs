@@ -492,6 +492,7 @@ impl ChatList {
         chat: &model::Chat,
         position: &tdlib::types::ChatPosition,
     ) {
+        let _timer = crate::utils::stall_stats::scope("chat_list.position");
         let imp = self.imp();
 
         let chat_id = chat.id();

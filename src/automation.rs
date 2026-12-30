@@ -1986,7 +1986,8 @@ fn min_width_chain(widget: &gtk::Widget, limit: i32, depth: usize, out: &mut Str
 /// at their outline, and a list item is as tall as its content.
 fn is_touch_target(widget: &gtk::Widget) -> bool {
     let name = widget.type_().name();
-    if name == "GtkListItemWidget" {
+    // A row of the history: of the list view, or of the windowed list.
+    if name == "GtkListItemWidget" || name == "PaplHistoryListItem" {
         return false;
     }
     if is_clickable(widget) {

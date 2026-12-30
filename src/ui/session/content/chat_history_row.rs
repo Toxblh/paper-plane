@@ -250,6 +250,41 @@ impl ChatHistoryRow {
         self.apply_bottom_inset();
     }
 
+    /// The position as the windowed history list sets it. That list knows
+    /// which rows got new neighbours from a change of the model and refreshes
+    /// those (`regroup`); the rows that only moved along keep what they show,
+    /// so a page that lands above the window does not recompute the grouping
+    /// of every row below it.
+    pub(crate) fn set_list_position(&self, position: u32, regroup: bool) {
+        if self.imp().position.replace(position) != position {
+            self.notify("position");
+        }
+        if regroup {
+            self.apply_message_grouping();
+            self.apply_bottom_inset();
+        }
+    }
+
+    /// Lets go of the item: the windowed history list calls this for a row
+    /// it takes off the list (a list view's row is unbound by its list item).
+    pub(crate) fn unbind(&self) {
+        if let Some((item, handler)) = self.imp().spacer_handler.take()
+            && let Some(item) = item.upgrade()
+        {
+            item.disconnect(handler);
+        }
+        self.set_item(None);
+    }
+
+    /// The kind of child this row holds now, for the windowed list's pool.
+    pub(crate) fn kind(&self) -> RowKind {
+        match self.child() {
+            Some(child) if child.is::<ui::MessageRow>() => RowKind::Message,
+            Some(child) if child.is::<ui::EventRow>() => RowKind::Event,
+            _ => RowKind::Other,
+        }
+    }
+
     /// The list this row is shown in and the row's position there, or `None` while
     /// the two disagree: `item` and `position` are bound one after the other, and a
     /// refresh can run between a model change and the list item's rebind. The setter
@@ -432,6 +467,42 @@ impl ChatHistoryRow {
             let child = ui::EventRow::new();
             self.set_child(Some(&child));
             child
+        }
+    }
+}
+
+/// The child a row needs for an item: a message bubble, a centred event
+/// line, or something else (the spacer). A row that leaves the windowed
+/// history list waits in a pool of its kind, and binding it to an item of
+/// that kind reuses the whole child.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RowKind {
+    Message,
+    Event,
+    Other,
+}
+
+impl RowKind {
+    pub(crate) fn of(item: &glib::Object) -> Self {
+        let Some(item) = item.downcast_ref::<model::ChatHistoryItem>() else {
+            // A sponsored message.
+            return Self::Message;
+        };
+        match item.type_() {
+            model::ChatHistoryItemType::Message(message) => {
+                if is_service_content(&message.content().0) {
+                    Self::Event
+                } else {
+                    Self::Message
+                }
+            }
+            model::ChatHistoryItemType::Album(_) | model::ChatHistoryItemType::ThreadAnchor(_) => {
+                Self::Message
+            }
+            model::ChatHistoryItemType::ThreadIntro
+            | model::ChatHistoryItemType::DayDivider(_)
+            | model::ChatHistoryItemType::UnreadDivider(_) => Self::Event,
+            model::ChatHistoryItemType::Spacer => Self::Other,
         }
     }
 }

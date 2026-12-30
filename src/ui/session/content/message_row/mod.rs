@@ -444,6 +444,7 @@ glib::wrapper! {
 
 impl Row {
     pub(crate) fn new(message: &glib::Object) -> Self {
+        let _timer = utils::stall_stats::scope("message.row.create");
         // The row's single managed child is a full-width `Overlay` (built in
         // `constructed`); a BinLayout lets it fill the row so the hover pill can
         // float over the whole width.
@@ -1825,6 +1826,7 @@ impl Row {
     }
 
     pub(crate) fn set_message(&self, message: glib::Object) {
+        let _timer = utils::stall_stats::scope("message.row.bind");
         let imp = self.imp();
 
         // The `message` property is set before `constructed`, so make sure the

@@ -261,6 +261,7 @@ impl ClientManager {
     }
 
     pub(crate) fn handle_update(&self, update: tdlib::enums::Update, id: ClientId) {
+        let _timer = crate::utils::stall_stats::scope_variant("tdlib", &update);
         let client = self.imp().clients.borrow().get(&id).cloned();
         if let Some(client) = client {
             client.handle_update(update);
@@ -293,6 +294,7 @@ impl ClientManager {
                     processed_since_yield += 1;
                     if processed_since_yield >= UPDATE_BATCH_BEFORE_YIELD && !receiver.is_empty() {
                         processed_since_yield = 0;
+                        crate::utils::stall_stats::count("tdlib.batch-yield", 1);
                         glib::timeout_future(std::time::Duration::from_millis(1)).await;
                     }
                 }

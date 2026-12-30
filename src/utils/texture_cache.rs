@@ -364,6 +364,7 @@ pub(crate) fn minithumbnail(minithumbnail: &tdlib::types::Minithumbnail) -> Opti
         if let Some(texture) = state.minithumbnails.borrow_mut().get(&key) {
             return Some(texture);
         }
+        let _timer = super::stall_stats::scope("minithumbnail.decode");
         let texture =
             gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(data))).ok()?;
         let cost = texture_cost(texture.width(), texture.height());

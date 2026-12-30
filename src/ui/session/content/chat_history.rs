@@ -121,6 +121,8 @@ pub(crate) struct MessageDragPayload {
 }
 
 mod chat_bars;
+mod geometry;
+mod history_list;
 mod jump_buttons;
 mod search;
 mod viewport;
@@ -133,6 +135,22 @@ fn legacy_scrolling() -> bool {
     static LEGACY: OnceLock<bool> = OnceLock::new();
     *LEGACY.get_or_init(|| {
         std::env::var_os("PAPER_PLANE_HISTORY_LEGACY").is_some_and(|value| value != "0" && !value.is_empty())
+    })
+}
+
+/// Which widget shows the history: the windowed list of
+/// `chat_history/history_list.rs`, or the `GtkListView` it replaced.
+/// `PAPER_PLANE_HISTORY=listview` selects the list view (kept for one
+/// release, to compare the two on a device), `PAPER_PLANE_HISTORY=windowed`
+/// the windowed list.
+fn windowed_history() -> bool {
+    /// What an unset (or unknown) `PAPER_PLANE_HISTORY` means.
+    const DEFAULT: bool = false;
+    static WINDOWED: OnceLock<bool> = OnceLock::new();
+    *WINDOWED.get_or_init(|| match std::env::var("PAPER_PLANE_HISTORY").as_deref() {
+        Ok("listview") => false,
+        Ok("windowed") => true,
+        _ => DEFAULT,
     })
 }
 
@@ -269,8 +287,12 @@ mod imp {
         pub(super) bottom_inset_update_pending: Cell<bool>,
         #[template_child]
         pub(super) scrolled_window: TemplateChild<gtk::ScrolledWindow>,
+        /// The list view path's list (`PAPER_PLANE_HISTORY=listview`).
         #[template_child]
         pub(super) list_view: TemplateChild<gtk::ListView>,
+        /// The windowed list, when that shows the history: it then is the
+        /// scrolled window's child in place of the template's.
+        pub(super) history_list: OnceCell<history_list::HistoryList>,
         #[template_child]
         pub(super) chat_action_bar: TemplateChild<ui::ChatActionBar>,
         #[template_child]
@@ -541,6 +563,12 @@ mod imp {
 
             let obj = self.obj();
 
+            if windowed_history() {
+                let list = history_list::HistoryList::default();
+                self.scrolled_window.set_child(Some(&list));
+                self.history_list.set(list).unwrap();
+            }
+
             obj.setup_expressions();
             obj.setup_scroll_log();
 
@@ -621,23 +649,9 @@ mod imp {
                 obj,
                 move |_| obj.queue_bottom_inset_update()
             ));
-            self.list_view.connect_model_notify(clone!(
-                #[weak]
-                obj,
-                move |list_view| {
-                    if let Some(model) = list_view.model() {
-                        model.connect_items_changed(clone!(
-                            #[weak]
-                            obj,
-                            move |_, _, _, _| obj.refresh_bottom_insets()
-                        ));
-                    }
-                    obj.refresh_bottom_insets();
-                }
-            ));
             obj.queue_bottom_inset_update();
 
-            let adj = self.list_view.vadjustment().unwrap();
+            let adj = obj.history_adj().unwrap();
             // Viewport metric changes can open up (or eat) bottom slack.
             for metric in ["notify::upper", "notify::page-size"] {
                 let weak = obj.downgrade();
@@ -688,7 +702,7 @@ mod imp {
                     if !obj.imp().selection_dragging.get() {
                         return glib::Propagation::Proceed;
                     }
-                    let adj = obj.imp().list_view.vadjustment().unwrap();
+                    let adj = obj.history_adj().unwrap();
                     let step = adj.step_increment().max(40.0);
                     let max = (adj.upper() - adj.page_size()).max(adj.lower());
                     adj.set_value((adj.value() + dy * step).clamp(adj.lower(), max));
@@ -700,7 +714,7 @@ mod imp {
             // The selection drag lives on the list widget (which is never recycled),
             // not on an individual message row — otherwise scrolling the starting row
             // off-screen recycles it and GTK cancels the drag mid-selection.
-            let list_view = self.list_view.get();
+            let list_view = obj.history_widget();
             let drag = gtk::GestureDrag::new();
             drag.set_button(1);
             drag.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -1206,7 +1220,7 @@ impl ChatHistory {
                             // bottom-filling spacer means a short window is no
                             // reason to pull more — only the stub is. Capped for
                             // the pathological case.
-                            if !imp.list_view.is_mapped()
+                            if !obj.history_widget().is_mapped()
                                 || model.n_items() >= 31
                                 || extensions >= 4
                             {
@@ -1237,11 +1251,7 @@ impl ChatHistory {
                         // users watch on every open). `scroll_to` is position-
                         // based and applied by the very next layout, so it never
                         // mis-targets against a stale adjustment.
-                        imp.list_view.scroll_to(
-                            model.n_items().saturating_sub(1),
-                            gtk::ListScrollFlags::empty(),
-                            None,
-                        );
+                        obj.history_scroll_to(model.n_items().saturating_sub(1));
                     }
 
                     let mut jumped = false;
@@ -1253,11 +1263,7 @@ impl ChatHistory {
                             // (stay as opened) or above the fold (jump to it).
                             // Re-pin first: the divider row shifted the bottom a
                             // few pixels below the fold.
-                            imp.list_view.scroll_to(
-                                model.n_items().saturating_sub(1),
-                                gtk::ListScrollFlags::empty(),
-                                None,
-                            );
+                            obj.history_scroll_to(model.n_items().saturating_sub(1));
                             obj.settle_unread_open(generation, chat_id, false);
                             jumped = true;
                         } else {
@@ -1299,11 +1305,7 @@ impl ChatHistory {
                                 // Queue the landing scroll before the fresh
                                 // window is ever laid out, so the first visible
                                 // frame is the divider — not the window's top.
-                                imp.list_view.scroll_to(
-                                    position,
-                                    gtk::ListScrollFlags::empty(),
-                                    None,
-                                );
+                                obj.history_scroll_to_start(position);
                                 // The anchored window must always land on the
                                 // divider, never on its transient bottom.
                                 obj.settle_unread_open(generation, chat_id, true);
@@ -1341,11 +1343,7 @@ impl ChatHistory {
                     } else if let Some((_, reveal_id)) = reveal {
                         obj.reveal_message(reveal_id);
                     } else if !jumped {
-                        imp.list_view.scroll_to(
-                            model.n_items().saturating_sub(1),
-                            gtk::ListScrollFlags::empty(),
-                            None,
-                        );
+                        obj.history_scroll_to(model.n_items().saturating_sub(1));
                         obj.set_sticky(true);
                     }
 
@@ -1378,8 +1376,7 @@ impl ChatHistory {
             ));
             imp.chat_handler.replace(Some(handler));
 
-            let selection = gtk::NoSelection::new(Some(list_view_model));
-            imp.list_view.set_model(Some(&selection));
+            self.set_history_model(list_view_model);
 
             imp.model.replace(Some(model));
             self.hook_spacer_item();
@@ -1562,7 +1559,98 @@ impl ChatHistory {
     /// The list exactly as the view shows it (the history plus, in channels, the
     /// sponsored slot): row positions bound from the list items index into it.
     pub(crate) fn list_model(&self) -> Option<gio::ListModel> {
-        self.imp().list_view.model().map(|model| model.upcast())
+        let imp = self.imp();
+        match imp.history_list.get() {
+            Some(list) => list.model(),
+            None => imp.list_view.model().map(|model| model.upcast()),
+        }
+    }
+
+    /// The widget whose children are the rows: the windowed list or the
+    /// list view.
+    fn history_widget(&self) -> gtk::Widget {
+        let imp = self.imp();
+        match imp.history_list.get() {
+            Some(list) => list.clone().upcast(),
+            None => imp.list_view.get().upcast(),
+        }
+    }
+
+    /// The zero-based adjustment of the whole loaded history, as the list
+    /// view has it. The windowed list keeps one like it for this code (see
+    /// `history_list.rs`); the scrolled window's own adjustment is in the
+    /// windowed list's stable coordinates.
+    fn history_adj(&self) -> Option<gtk::Adjustment> {
+        let imp = self.imp();
+        match imp.history_list.get() {
+            Some(list) => Some(list.adjustment()),
+            None => imp.list_view.vadjustment(),
+        }
+    }
+
+    fn set_history_model(&self, model: gio::ListModel) {
+        let imp = self.imp();
+        match imp.history_list.get() {
+            Some(list) => list.set_model(Some(&model)),
+            None => {
+                let selection = gtk::NoSelection::new(Some(model.clone()));
+                imp.list_view.set_model(Some(&selection));
+            }
+        }
+        // The row that carries the composer's height is the last one. After
+        // the list has taken the change in: its rows then have their new
+        // positions.
+        model.connect_items_changed(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, _, _, _| obj.refresh_bottom_insets()
+        ));
+        self.refresh_bottom_insets();
+    }
+
+    /// Brings the item at `position` on screen with the least movement.
+    fn history_scroll_to(&self, position: u32) {
+        let imp = self.imp();
+        match imp.history_list.get() {
+            Some(list) => list.scroll_to(position, history_list::Align::Nearest),
+            None => imp
+                .list_view
+                .scroll_to(position, gtk::ListScrollFlags::empty(), None),
+        }
+    }
+
+    /// Puts the item at `position` on the top edge of the viewport. The
+    /// list view can only bring it on screen (and is then corrected by the
+    /// caller's settling loop, once its row heights are known).
+    fn history_scroll_to_start(&self, position: u32) {
+        let imp = self.imp();
+        match imp.history_list.get() {
+            Some(list) => list.scroll_to(position, history_list::Align::Start),
+            None => self.history_scroll_to(position),
+        }
+    }
+
+    /// Puts the item at `position` in the middle of the viewport (see
+    /// [`Self::history_scroll_to_start`] for the list view).
+    fn history_scroll_to_centre(&self, position: u32) {
+        let imp = self.imp();
+        match imp.history_list.get() {
+            Some(list) => list.scroll_to(position, history_list::Align::Centre),
+            None => self.history_scroll_to(position),
+        }
+    }
+
+    /// Where `row` is in the viewport: the y of its top and its height.
+    /// The windowed list knows that for every row it holds; rows that are
+    /// off screen there have no allocation to ask.
+    fn row_bounds(&self, row: &ui::ChatHistoryRow) -> Option<(f64, f64)> {
+        let imp = self.imp();
+        match imp.history_list.get() {
+            Some(list) => list.row_bounds(row),
+            None => row
+                .compute_bounds(&*imp.scrolled_window)
+                .map(|bounds| (f64::from(bounds.y()), f64::from(bounds.height()))),
+        }
     }
 
     /// Height the composer covers at the bottom of the list.
@@ -1738,7 +1826,7 @@ impl ChatHistory {
             return true;
         };
         let imp = self.imp();
-        let Some(adj) = imp.list_view.vadjustment() else {
+        let Some(adj) = self.history_adj() else {
             self.imp().settle_pending.set(false);
             return true;
         };
@@ -1749,20 +1837,22 @@ impl ChatHistory {
                     matches!(item.type_(), model::ChatHistoryItemType::UnreadDivider(_))
                 })
         });
-        match divider_row
-            .as_ref()
-            .and_then(|row| row.compute_bounds(&*imp.scrolled_window))
-        {
-            Some(bounds) => {
-                let y = f64::from(bounds.y());
+        match divider_row.as_ref().and_then(|row| self.row_bounds(row)) {
+            Some((y, _)) => {
                 if from_anchor || y < -1.0 {
                     // Land with the divider at the viewport top: one scroll,
                     // clamped, no further corrections.
                     imp.is_auto_scrolling.set(false);
                     self.set_sticky(false);
-                    let max = (adj.upper() - adj.page_size()).max(adj.lower());
-                    let target = (adj.value() + y).clamp(adj.lower(), max);
-                    adj.set_value(target);
+                    if imp.history_list.get().is_some() {
+                        // Whatever is below the divider is realised for
+                        // that position before the frame is drawn.
+                        self.history_scroll_to_start(position);
+                    } else {
+                        let max = (adj.upper() - adj.page_size()).max(adj.lower());
+                        let target = (adj.value() + y).clamp(adj.lower(), max);
+                        adj.set_value(target);
+                    }
                 } else {
                     self.set_sticky(true);
                 }
@@ -1772,10 +1862,15 @@ impl ChatHistory {
             None => {
                 // Not realized yet: ask the list to bring it into view (the
                 // scroll is applied by the next layout) and decide then.
-                if frames.get() < 30 {
+                if imp.history_list.get().is_some() {
+                    // The windowed list puts it there at its next layout,
+                    // whatever is realised now: nothing to wait for.
+                    imp.is_auto_scrolling.set(false);
+                    self.set_sticky(false);
+                    self.history_scroll_to_start(position);
+                } else if frames.get() < 30 {
                     frames.set(frames.get() + 1);
-                    imp.list_view
-                        .scroll_to(position, gtk::ListScrollFlags::empty(), None);
+                    self.history_scroll_to(position);
                     return false;
                 }
                 self.schedule_settle_flush();
@@ -1800,8 +1895,7 @@ impl ChatHistory {
         let stable = Rc::new(std::cell::Cell::new(0u32));
         let started = std::time::Instant::now();
         let id = self.add_tick_callback(move |obj, _clock| {
-            let imp = obj.imp();
-            let Some(adj) = imp.list_view.vadjustment() else {
+            let Some(adj) = obj.history_adj() else {
                 obj.settle_at_current_position();
                 return glib::ControlFlow::Break;
             };
@@ -1861,10 +1955,10 @@ impl ChatHistory {
         let Some(spacer) = model.spacer_item() else {
             return;
         };
-        if !imp.list_view.is_realized() {
+        if !self.history_widget().is_realized() {
             return;
         }
-        let Some(adj) = imp.list_view.vadjustment() else {
+        let Some(adj) = self.history_adj() else {
             return;
         };
         // Measure the content from the rows themselves, not from the list's
@@ -1881,19 +1975,31 @@ impl ChatHistory {
         let mut total = 0i32;
         let mut count = 0u32;
         let mut tallest = 0i32;
-        self.for_each_row(|row| {
-            let is_spacer = row
-                .item()
+        let is_spacer = |row: &ui::ChatHistoryRow| {
+            row.item()
                 .and_downcast::<model::ChatHistoryItem>()
-                .is_some_and(|item| matches!(item.type_(), model::ChatHistoryItemType::Spacer));
-            if is_spacer {
-                return;
-            }
-            let (_, natural, _, _) = row.measure(gtk::Orientation::Vertical, -1);
-            total += natural;
-            count += 1;
-            tallest = tallest.max(natural);
-        });
+                .is_some_and(|item| matches!(item.type_(), model::ChatHistoryItemType::Spacer))
+        };
+        match imp.history_list.get() {
+            // The windowed list has measured every row it holds, at the
+            // width they are shown at.
+            Some(list) => list.for_each_row_height(|row, height| {
+                if !is_spacer(row) {
+                    total += height;
+                    count += 1;
+                    tallest = tallest.max(height);
+                }
+            }),
+            None => self.for_each_row(|row| {
+                if is_spacer(row) {
+                    return;
+                }
+                let (_, natural, _, _) = row.measure(gtk::Orientation::Vertical, -1);
+                total += natural;
+                count += 1;
+                tallest = tallest.max(natural);
+            }),
+        }
         let unrealized = items.saturating_sub(1).saturating_sub(count);
         let content = if count == 0 {
             // Only the spacer is on screen: trust the last exact measurement
@@ -1959,7 +2065,7 @@ impl ChatHistory {
             "history_model n_items: {:?}",
             self.history_model().map(|m| m.n_items())
         );
-        let list_view = &*imp.list_view;
+        let list_view = self.history_widget();
         let _ = writeln!(
             out,
             "list_view: mapped={} visible={} bounds={:?}",
@@ -1970,7 +2076,7 @@ impl ChatHistory {
         let _ = writeln!(
             out,
             "list model n_items: {:?}",
-            list_view.model().map(|m| m.n_items())
+            self.list_model().map(|m| m.n_items())
         );
         if let Some(model) = self.history_model() {
             let mut albums = 0;
@@ -2002,7 +2108,7 @@ impl ChatHistory {
             }
             let _ = writeln!(out, "albums: {albums}");
         }
-        if let Some(adj) = list_view.vadjustment() {
+        if let Some(adj) = self.history_adj() {
             let _ = writeln!(
                 out,
                 "vadj: lower={} value={} upper={} page_size={}",
@@ -2018,6 +2124,10 @@ impl ChatHistory {
             imp.scrolled_window.is_mapped(),
             imp.scrolled_window.bounds()
         );
+        if let Some(list) = imp.history_list.get() {
+            out.push_str(&list.debug_state());
+            return out;
+        }
         let mut rows = Vec::new();
         let mut child = list_view.first_child();
         while let Some(widget) = child {
@@ -2144,7 +2254,7 @@ impl ChatHistory {
     /// whole window (skipping the pin while a drag is actively scrolling).
     fn guard_selection_relayout(&self) {
         let imp = self.imp();
-        if let Some(adj) = self.imp().list_view.vadjustment() {
+        if let Some(adj) = self.history_adj() {
             imp.preserved_scroll_value.set(adj.value());
         }
         imp.selection_transitioning.set(true);
@@ -2174,7 +2284,7 @@ impl ChatHistory {
     fn load_at_edges(&self) {
         let imp = self.imp();
         let obj = self;
-        let Some(adj) = imp.list_view.vadjustment() else {
+        let Some(adj) = self.history_adj() else {
             return;
         };
 
@@ -2257,7 +2367,13 @@ impl ChatHistory {
                 // Step off the very top before the page arrives (the guard
                 // above is set, so the `value-changed` this causes loads
                 // nothing): see `top_edge_nudge`.
-                if let Some(value) = top_edge_nudge(adj.value(), adj.upper(), adj.page_size()) {
+                // The windowed list needs no such step: when the divider at
+                // the top is replaced, the row below it takes over as the
+                // anchor and stays where it is.
+                if imp.history_list.get().is_none()
+                    && let Some(value) =
+                        top_edge_nudge(adj.value(), adj.upper(), adj.page_size())
+                {
                     adj.set_value(value);
                 }
 
@@ -2272,7 +2388,7 @@ impl ChatHistory {
                 let limit = older_page_size(
                     adj.page_size(),
                     adj.upper() - adj.lower(),
-                    imp.list_view.model().map_or(0, |model| model.n_items()),
+                    self.list_model().map_or(0, |model| model.n_items()),
                     legacy_scrolling(),
                 );
 
@@ -2332,8 +2448,13 @@ impl ChatHistory {
         if !imp.selection_transitioning.get() {
             return false;
         }
+        // The windowed list keeps the row at the top of the viewport where
+        // it is through such a relayout; the value of its list-view-like
+        // adjustment is no position to go back to (it moves with every row
+        // that is realised above).
         if !imp.selection_dragging.get()
-            && let Some(adj) = imp.list_view.vadjustment()
+            && imp.history_list.get().is_none()
+            && let Some(adj) = self.history_adj()
         {
             let max = (adj.upper() - adj.page_size()).max(adj.lower());
             let target = imp.preserved_scroll_value.get().clamp(adj.lower(), max);
@@ -2354,7 +2475,7 @@ impl ChatHistory {
 
     /// Whether the point (in `list_view` coordinates) lands on a selectable label, i.e. a
     /// bubble's text — where a drag should select text rather than sweep message rows.
-    fn point_over_selectable_text(&self, list_view: &gtk::ListView, x: f64, y: f64) -> bool {
+    fn point_over_selectable_text(&self, list_view: &gtk::Widget, x: f64, y: f64) -> bool {
         let mut widget = list_view.pick(x, y, gtk::PickFlags::DEFAULT);
         while let Some(w) = widget {
             if w.downcast_ref::<gtk::Label>()
@@ -2370,7 +2491,7 @@ impl ChatHistory {
     /// Whether the point (in `list_view` coordinates) lands on an already-selected
     /// message — where a drag drags the selection itself (forward / export, handled by
     /// the row's `DragSource`) rather than sweep-selecting rows.
-    fn point_over_selected_message(&self, list_view: &gtk::ListView, x: f64, y: f64) -> bool {
+    fn point_over_selected_message(&self, list_view: &gtk::Widget, x: f64, y: f64) -> bool {
         if !self.is_selection_mode() {
             return false;
         }
@@ -2391,7 +2512,7 @@ impl ChatHistory {
     /// Whether the point (in `list_view` coordinates) lands on a message's media picture
     /// whose file is fully downloaded — where a drag outside selection mode drags the
     /// media itself (handled by the row's `DragSource`) rather than sweep-selecting.
-    fn point_over_draggable_media(&self, list_view: &gtk::ListView, x: f64, y: f64) -> bool {
+    fn point_over_draggable_media(&self, list_view: &gtk::Widget, x: f64, y: f64) -> bool {
         let mut over_media = false;
         let mut widget = list_view.pick(x, y, gtk::PickFlags::DEFAULT);
         while let Some(w) = widget {
@@ -2412,7 +2533,7 @@ impl ChatHistory {
 
     /// The selected messages, oldest first.
     fn selected_messages(&self) -> Vec<model::Message> {
-        let Some(model) = self.imp().list_view.model() else {
+        let Some(model) = self.list_model() else {
             return Vec::new();
         };
         let selected = self.imp().selected_message_ids.borrow();
@@ -2698,7 +2819,7 @@ impl ChatHistory {
                         obj.imp().selection_autoscroll.borrow_mut().take();
                         return glib::ControlFlow::Break;
                     }
-                    let adj = obj.imp().list_view.vadjustment().unwrap();
+                    let adj = obj.history_adj().unwrap();
                     let max = (adj.upper() - adj.page_size()).max(adj.lower());
                     adj.set_value((adj.value() + direction * 24.0).clamp(adj.lower(), max));
                     glib::ControlFlow::Continue
@@ -2776,7 +2897,10 @@ impl ChatHistory {
             }
             None
         }
-        walk(self.imp().list_view.upcast_ref(), &mut pred)
+        match self.imp().history_list.get() {
+            Some(list) => list.find_row(pred),
+            None => walk(self.imp().list_view.upcast_ref(), &mut pred),
+        }
     }
 
     /// Visits every realised `ChatHistoryRow` under the list view.
@@ -2811,8 +2935,37 @@ impl ChatHistory {
                 return;
             }
         };
+        // What every realised row cost, when asked for.
+        if let Some(list) = self.imp().history_list.get()
+            && let Some(path) =
+                std::env::var_os("PAPER_PLANE_HISTORY_COST_LOG").filter(|path| !path.is_empty())
+        {
+            match std::fs::File::create(&path) {
+                Ok(file) => {
+                    let file = RefCell::new(std::io::BufWriter::new(file));
+                    list.set_cost_log(move |cost| {
+                        let mut file = file.borrow_mut();
+                        let _ = writeln!(
+                            file,
+                            "{:?} {} {} {} {}",
+                            cost.kind,
+                            if cost.pooled { "pooled" } else { "new" },
+                            cost.create_us,
+                            cost.bind_us,
+                            cost.measure_us,
+                        );
+                        let _ = file.flush();
+                    });
+                }
+                Err(e) => log::warn!("PAPER_PLANE_HISTORY_COST_LOG: {e}"),
+            }
+        }
         let last = Cell::new(0i64);
         let previous = Cell::new((0i64, 0.0f64));
+        // Monotonic time at the start of the frame's work and at the end of
+        // its update (tick callbacks), layout and paint phases.
+        let phases: Rc<Cell<[i64; 4]>> = Rc::default();
+        let frame_phases = phases.clone();
         // After the frame is laid out and drawn: the value and the rows'
         // positions then belong to the same frame. (A tick callback runs
         // before the layout and would see this frame's value with the last
@@ -2823,7 +2976,7 @@ impl ChatHistory {
                 return;
             }
             let (Some(list_adj), adj) =
-                (imp.list_view.vadjustment(), imp.scrolled_window.vadjustment())
+                (obj.history_adj(), imp.scrolled_window.vadjustment())
             else {
                 return;
             };
@@ -2835,7 +2988,9 @@ impl ChatHistory {
             let (previous_id, previous_y) = previous.get();
             let mut anchor = (0i64, 0.0f64);
             let mut previous_dy = f64::NAN;
+            let mut rows = 0u32;
             obj.for_each_row(|row| {
+                rows += 1;
                 if !row.is_mapped() {
                     return;
                 }
@@ -2858,18 +3013,44 @@ impl ChatHistory {
                 }
             });
             previous.set(anchor);
+            let [begin, update, layout, paint] = frame_phases.get();
+            let update = update.max(begin);
+            let layout = layout.max(update);
+            let paint = paint.max(layout);
+            let stats = imp
+                .history_list
+                .get()
+                .map(|list| list.take_frame_stats())
+                .unwrap_or_default();
             let mut file = file.borrow_mut();
             let _ = writeln!(
                 file,
-                "{now} {:.1} {:.1} {:.1} {:.0} {} {} {:.1} {gap} {previous_dy:.1} {:.1}",
+                "{now} {:.1} {:.1} {:.1} {:.0} {} {} {:.1} {gap} {previous_dy:.1} {:.1} \
+                 {rows} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                 adj.value(),
                 adj.lower(),
                 adj.upper(),
                 adj.page_size(),
-                imp.list_view.model().map_or(0, |model| model.n_items()),
+                obj.list_model().map_or(0, |model| model.n_items()),
                 anchor.0,
                 anchor.1,
                 list_adj.value(),
+                stats.realised,
+                stats.realise_us,
+                stats.urgent,
+                stats.urgent_us,
+                stats.trimmed,
+                stats.allocated,
+                stats.allocate_us,
+                update - begin,
+                layout - update,
+                paint - layout,
+                glib::monotonic_time() - begin,
+                stats.scroll_us,
+                stats.tick_us,
+                stats.remeasure_us,
+                stats.spares,
+                stats.spare_us,
             );
             let _ = file.flush();
         };
@@ -2879,6 +3060,21 @@ impl ChatHistory {
                 return;
             };
             let log_frame = log_frame.clone();
+            // After the handlers that do the work of each phase, in whatever
+            // order they were connected.
+            let stamp = |index: usize, reset: bool| {
+                let phases = phases.clone();
+                move |_: &[glib::Value]| {
+                    let mut stamps = if reset { [0; 4] } else { phases.get() };
+                    stamps[index] = glib::monotonic_time();
+                    phases.set(stamps);
+                    None
+                }
+            };
+            clock.connect_local("before-paint", false, stamp(0, true));
+            clock.connect_local("update", true, stamp(1, false));
+            clock.connect_local("layout", true, stamp(2, false));
+            clock.connect_local("paint", true, stamp(3, false));
             clock.connect_after_paint(clone!(
                 #[weak]
                 obj,
@@ -2989,7 +3185,7 @@ impl ChatHistory {
 
     /// Returns the list position of the "Unread messages" divider, if present.
     fn unread_divider_position(&self) -> Option<u32> {
-        let model = self.imp().list_view.model()?;
+        let model = self.list_model()?;
         (0..model.n_items()).find(|pos| {
             model
                 .item(*pos)
@@ -3002,7 +3198,7 @@ impl ChatHistory {
 
     /// The position of `message_id` in the loaded model, if present.
     fn message_position(&self, message_id: i64) -> Option<u32> {
-        let model = self.imp().list_view.model()?;
+        let model = self.list_model()?;
         (0..model.n_items()).find(|pos| {
             model
                 .item(*pos)
@@ -3184,6 +3380,9 @@ impl ChatHistory {
                 animation.value() >= 0.8 || animation.state() != adw::AnimationState::Playing;
             let bounds = row
                 .as_ref()
+                // A row of the windowed list that is off screen keeps the
+                // allocation it had when it last was on it.
+                .filter(|row| row.is_mapped())
                 .and_then(utils::descendant::<_, ui::MessageBubble>)
                 .and_then(|bubble| bubble.compute_bounds(&*imp.send_overlay))
                 .filter(|bounds| bounds.width() > 1.0)
@@ -3427,10 +3626,9 @@ impl ChatHistory {
     /// the largest id — this avoids latching onto an older duplicate that merely happens
     /// to be the bottom-most realised row once the optimistic id no longer matches.
     fn find_sent_row(&self, message_id: i64, text: &str) -> Option<ui::ChatHistoryRow> {
-        let imp = self.imp();
         let mut id_match: Option<ui::ChatHistoryRow> = None;
         let mut newest_sent: Option<(ui::ChatHistoryRow, i64)> = None;
-        let mut stack = vec![imp.list_view.clone().upcast::<gtk::Widget>()];
+        let mut stack = vec![self.history_widget()];
         while let Some(widget) = stack.pop() {
             let mut child = widget.first_child();
             while let Some(widget) = child {
@@ -3476,9 +3674,7 @@ impl ChatHistory {
             return;
         };
         self.set_sticky(false);
-        self.imp()
-            .list_view
-            .scroll_to(position, gtk::ListScrollFlags::empty(), None);
+        self.history_scroll_to_centre(position);
 
         // Only one settling loop at a time: a quick second jump must not fight the
         // previous one over the scroll position.
@@ -3504,14 +3700,13 @@ impl ChatHistory {
 
             match obj.find_message_row(message_id) {
                 Some(row) => {
-                    if let Some(bounds) = row.compute_bounds(&*imp.scrolled_window) {
-                        let adj = imp.list_view.vadjustment().unwrap();
+                    if let Some((y, height)) = obj.row_bounds(&row) {
+                        let adj = obj.history_adj().unwrap();
                         let viewport = imp.scrolled_window.height() as f64;
-                        let target = adj.value() + bounds.y() as f64
-                            - (viewport - bounds.height() as f64) / 2.0;
+                        let target = adj.value() + y - (viewport - height) / 2.0;
                         let max = (adj.upper() - adj.page_size()).max(adj.lower());
                         let target = target.clamp(adj.lower(), max);
-                        let geom = (adj.upper(), f64::from(bounds.y()));
+                        let geom = (adj.upper(), y);
                         let frozen = last_geom.get().is_some_and(|(upper, y)| {
                             (upper - geom.0).abs() < 1.0 && (y - geom.1).abs() < 1.0
                         });
@@ -3529,8 +3724,7 @@ impl ChatHistory {
                 None => {
                     // Not realised yet — re-request the scroll and keep waiting.
                     if let Some(position) = obj.message_position(message_id) {
-                        imp.list_view
-                            .scroll_to(position, gtk::ListScrollFlags::empty(), None);
+                        obj.history_scroll_to_centre(position);
                     }
                     stable_frames.set(0);
                     last_geom.set(None);
@@ -3560,7 +3754,7 @@ impl ChatHistory {
     }
 
     pub(crate) fn clear_menu_highlight(&self) {
-        let list_view = self.imp().list_view.get();
+        let list_view = self.history_widget();
         let mut child = list_view.first_child();
         while let Some(widget) = child {
             child = widget.next_sibling();
@@ -4060,15 +4254,23 @@ impl ChatHistory {
 
         imp.is_auto_scrolling.set(true);
 
-        imp.scrolled_window
-            .emit_by_name::<bool>("scroll-child", &[&gtk::ScrollType::End, &false]);
+        match imp.history_list.get() {
+            // To the end of the model, also when the rows down to it are not
+            // realised (the bottom of the scrolled window's range is the
+            // last realised row).
+            Some(list) => list.scroll_to_end(),
+            None => {
+                imp.scrolled_window
+                    .emit_by_name::<bool>("scroll-child", &[&gtk::ScrollType::End, &false]);
+            }
+        }
 
         // `value-changed` ends the auto-scroll when the bottom is reached.
         // A view that was already there gets no such signal, and the flag
         // stayed set: scrolling up then neither released `sticky` nor loaded
         // older messages, and the next growth of the list threw the reader
         // back to the bottom.
-        if let Some(adj) = imp.list_view.vadjustment()
+        if let Some(adj) = self.history_adj()
             && adj.value() + adj.page_size() >= adj.upper()
         {
             imp.is_auto_scrolling.set(false);
@@ -4314,8 +4516,7 @@ impl ChatHistory {
             }
         ));
 
-        let selection = gtk::NoSelection::new(Some(model.clone()));
-        imp.list_view.set_model(Some(&selection));
+        self.set_history_model(model.clone().upcast());
         *imp.model.borrow_mut() = Some(model.clone());
 
         // Header: discussion identity + back arrow. The composer follows the
@@ -4426,8 +4627,7 @@ impl ChatHistory {
             }
         ));
 
-        let selection = gtk::NoSelection::new(Some(model.clone()));
-        imp.list_view.set_model(Some(&selection));
+        self.set_history_model(model.clone().upcast());
         *imp.model.borrow_mut() = Some(model.clone());
         imp.back_button.set_visible(true);
         self.update_topic_header(chat, forum_topic_id);
@@ -4488,11 +4688,7 @@ impl ChatHistory {
                             // The boundary sits inside the loaded window: pin
                             // to the newest end and let the settle tick decide
                             // stay-vs-jump (the chat-open machinery).
-                            imp.list_view.scroll_to(
-                                model.n_items().saturating_sub(1),
-                                gtk::ListScrollFlags::empty(),
-                                None,
-                            );
+                            obj.history_scroll_to(model.n_items().saturating_sub(1));
                             obj.settle_unread_open(generation, chat_id, false);
                             jumped = true;
                         } else if model.load_around_message(boundary).await.is_ok()
@@ -4500,11 +4696,7 @@ impl ChatHistory {
                         {
                             model.insert_unread_divider(boundary);
                             if let Some(position) = obj.unread_divider_position() {
-                                imp.list_view.scroll_to(
-                                    position,
-                                    gtk::ListScrollFlags::empty(),
-                                    None,
-                                );
+                                obj.history_scroll_to_start(position);
                                 obj.settle_unread_open(generation, chat_id, true);
                                 jumped = true;
                             }
@@ -4681,17 +4873,16 @@ impl ChatHistory {
     fn visible_message_ids(&self) -> HashSet<i64> {
         let imp = self.imp();
         let mut ids: HashSet<i64> = HashSet::new();
-        let Some(adj) = imp.list_view.vadjustment() else {
+        let Some(adj) = self.history_adj() else {
             return ids;
         };
         // The strip under the floating composer is not really on screen.
         let viewport = adj.page_size() - f64::from(imp.bottom_inset.get());
-        let scrolled = &*imp.scrolled_window;
         self.for_each_row(|row| {
-            let Some(bounds) = row.compute_bounds(scrolled) else {
+            let Some((y, height)) = self.row_bounds(row) else {
                 return;
             };
-            if !row_counts_as_seen(f64::from(bounds.y()), f64::from(bounds.height()), viewport) {
+            if !row_counts_as_seen(y, height, viewport) {
                 return;
             }
             // Albums count with all their members; sponsored slots with their id.

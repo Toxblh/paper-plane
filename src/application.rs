@@ -303,6 +303,8 @@ mod imp {
 
             // Frame statistics in the log, when asked for (off: nothing runs).
             utils::frame_stats::init(&*obj);
+            // What the main thread does while the main loop stalls, likewise.
+            utils::stall_stats::init(&*obj);
 
             // Set icons for shell
             gtk::Window::set_default_icon_name(config::APP_ID);

@@ -231,6 +231,7 @@ mod imp {
             self.parent_constructed();
 
             let obj = &*self.obj();
+            let _timer = utils::stall_stats::scope("sidebar.row.setup");
 
             obj.setup_expressions();
             obj.create_signal_groups();
@@ -712,6 +713,11 @@ impl Row {
             return;
         }
 
+        let _timer = utils::stall_stats::scope(if item.is_some() {
+            "sidebar.row.bind"
+        } else {
+            "sidebar.row.unbind"
+        });
         let imp = self.imp();
 
         // A recycled row starts at rest.

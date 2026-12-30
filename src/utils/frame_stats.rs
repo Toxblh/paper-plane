@@ -644,12 +644,7 @@ impl Watcher {
                 .set(crate::utils::descendant::<_, adw::NavigationSplitView>(window).as_ref());
         }
         let mut found = Vec::new();
-        crate::utils::for_each_descendant::<_, gtk::ScrolledWindow>(window, &mut |scrolled| {
-            if scrolled.is_mapped() {
-                let adjustment = scrolled.vadjustment();
-                found.push((adjustment.downgrade(), adjustment.value()));
-            }
-        });
+        mapped_scrolled_windows(window.upcast_ref(), &mut found);
         // Keep the values seen at the previous frame for the ones still there.
         let mut scrolled = self.scrolled.borrow_mut();
         for (adjustment, value) in &mut found {
@@ -658,6 +653,29 @@ impl Watcher {
             }
         }
         *scrolled = found;
+    }
+}
+
+/// The vertical adjustments of the mapped scrolled windows under `widget`,
+/// with their values. Subtrees that are not mapped (pages that are not
+/// shown) and the content of a scrolled window (the rows of a list: most of
+/// the widgets of a window) are not walked: this runs once a second while
+/// frames are painted, inside the frame it would otherwise measure.
+fn mapped_scrolled_windows(
+    widget: &gtk::Widget,
+    found: &mut Vec<(glib::WeakRef<gtk::Adjustment>, f64)>,
+) {
+    let mut next = widget.first_child();
+    while let Some(child) = next {
+        if child.is_mapped() {
+            if let Some(scrolled) = child.downcast_ref::<gtk::ScrolledWindow>() {
+                let adjustment = scrolled.vadjustment();
+                found.push((adjustment.downgrade(), adjustment.value()));
+            } else {
+                mapped_scrolled_windows(&child, found);
+            }
+        }
+        next = child.next_sibling();
     }
 }
 

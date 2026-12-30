@@ -14,6 +14,7 @@ pub(crate) mod playlist;
 pub(crate) mod proxy_link;
 pub(crate) mod render_node;
 mod settings;
+pub(crate) mod stall_stats;
 pub(crate) mod swipe_reply;
 pub(crate) mod syntax_highlight;
 pub(crate) mod texture_cache;

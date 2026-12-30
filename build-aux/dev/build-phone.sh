@@ -80,6 +80,7 @@
 # exists, is read by the launcher before it starts the app (also from the app
 # grid), one VAR=value per line, for example
 #     PAPER_PLANE_FRAME_STATS=1
+#     PAPER_PLANE_STALL_STATS=1
 #     GSK_RENDERER=ngl
 #
 # Environment:
@@ -413,7 +414,10 @@ EOF
         echo "upload interrupted, retry $n" >&2
         sleep 8
     done
-    phone "set -e; [ \"\$(sha256sum /tmp/pp-prefix.tar.gz | cut -d' ' -f1)\" = $sum ]; mkdir -p $PREFIX; rm -f $PREFIX/bin/paper-plane $PREFIX/lib/*.so*; rm -rf $PREFIX/lib/patched; tar -xzf /tmp/pp-prefix.tar.gz -C $PREFIX; rm /tmp/pp-prefix.tar.gz"
+    # Unpack into a staging directory and swap the files in only when the whole
+    # archive is out; flock keeps a retry (the link drops mid-command) from
+    # running next to an unpack that is still going on the phone.
+    phone "flock /tmp/pp-deploy.lock sh -c 'set -e; [ -f /tmp/pp-prefix.tar.gz ] || exit 0; [ \"\$(sha256sum /tmp/pp-prefix.tar.gz | cut -d\" \" -f1)\" = $sum ]; S=$PREFIX.new; rm -rf \$S; mkdir -p \$S $PREFIX; tar -xzf /tmp/pp-prefix.tar.gz -C \$S; rm -f $PREFIX/bin/paper-plane $PREFIX/lib/*.so*; cp -a \$S/. $PREFIX/; rm -rf \$S /tmp/pp-prefix.tar.gz'"
     cat > "$tmp/install.sh" <<EOF
 set -eu
 P=$PREFIX
@@ -448,7 +452,8 @@ if [ -d "\$P/lib/patched" ] && [ "\${PP_SYSTEM_GTK:-0}" != 1 ]; then
     fi
 fi
 # Settings to try without a rebuild, one VAR=value per line (GSK_RENDERER=ngl,
-# PAPER_PLANE_FRAME_STATS=1, ...): also applies when started from the app grid.
+# PAPER_PLANE_FRAME_STATS=1, PAPER_PLANE_STALL_STATS=1, ...): also applies
+# when started from the app grid.
 if [ -r "\$P/run.env" ]; then
     while IFS= read -r line; do
         case "\$line" in

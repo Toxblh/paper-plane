@@ -154,6 +154,7 @@ pub(crate) fn decode_image_from_path_resized(
 ) -> Result<gdk::MemoryTexture, DecodeError> {
     use image::DynamicImage::*;
 
+    let _timer = super::stall_stats::scope_main("image.decode.on-main-thread");
     let mut reader = ImageReader::open(path).map_err(DecodeError::IoError)?;
     reader.limits(decode_limits());
 
