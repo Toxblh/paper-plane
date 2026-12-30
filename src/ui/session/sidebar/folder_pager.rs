@@ -2,11 +2,16 @@
 //! centre of the list drags the neighbouring folder in, as the folder tabs
 //! of Telegram for Android do (`DialogsActivity`'s two `viewPages`).
 //!
-//! The pager owns two `ChatList` widgets. At rest one of them shows the
-//! selected folder and the other has no model and is not mapped, so there is
-//! one live `GtkListView`. A swipe (or a tap on a tab) binds the second one
-//! to the incoming folder, slides both, and then swaps their roles; the page
-//! that left is unbound again.
+//! The pager keeps a `ChatList` widget per folder visited, up to
+//! [`MAX_PAGES`]; only the one on screen (and, during a slide, the incoming
+//! one) is mapped. A swipe or a tap on a tab maps the incoming folder's page
+//! beside the current one, slides both, and then unmaps the one that left.
+//!
+//! Pages are kept, and the neighbours of the folder on screen are built ahead
+//! while nothing moves, because building a page is the expensive part: its
+//! rows cost about 3 ms each on a phone, and GTK does not hand the row widgets
+//! of one model to another (they are only reused while scrolling). A page that
+//! exists is shown for the price of an allocation.
 //!
 //! The drag itself is libadwaita's `AdwSwipeTracker` (the pager is an
 //! `AdwSwipeable`), which also gives the two-finger touchpad scroll. Where a
@@ -14,6 +19,8 @@
 
 use std::cell::Cell;
 use std::cell::OnceCell;
+use std::cell::RefCell;
+use std::time::Duration;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -31,6 +38,10 @@ use crate::ui;
 /// Longest slide, for a whole page; shorter remainders take less.
 const SLIDE_DURATION_MS: f64 = 280.0;
 const MIN_SLIDE_DURATION_MS: f64 = 120.0;
+/// Folder pages kept alive; the least recently shown one is rebound beyond.
+const MAX_PAGES: usize = 6;
+/// How long nothing may move before a neighbour's page is built ahead.
+const PREPARE_DELAY: Duration = Duration::from_millis(350);
 
 mod imp {
     use super::*;
@@ -52,13 +63,16 @@ mod imp {
         /// How far it is in, 0 to 1.
         #[property(get)]
         pub(super) peek_progress: Cell<f64>,
-        pub(super) pages: OnceCell<[ui::SidebarChatList; 2]>,
-        /// Index into `pages` of the page showing the selected folder.
-        pub(super) current: Cell<usize>,
+        /// Every page, least recently shown first; never empty once
+        /// constructed, the last one is the page on screen.
+        pub(super) pages: RefCell<Vec<ui::SidebarChatList>>,
+        /// The page being dragged or slid in, while `side` is not 0.
+        pub(super) other: RefCell<Option<ui::SidebarChatList>>,
+        pub(super) prepare_source: RefCell<Option<glib::SourceId>>,
         /// Travel in page widths: 0 at rest, 1 when the next folder is fully
         /// in, -1 for the previous one.
         pub(super) offset: Cell<f64>,
-        /// The side the other page is bound on: -1, 0 (unbound) or 1.
+        /// The side the other page is on: -1, 0 (there is none) or 1.
         pub(super) side: Cell<i8>,
         pub(super) tracker: OnceCell<adw::SwipeTracker>,
         pub(super) animation: OnceCell<adw::TimedAnimation>,
@@ -109,19 +123,9 @@ mod imp {
 
             obj.set_overflow(gtk::Overflow::Hidden);
 
-            let pages = [ui::SidebarChatList::new(), ui::SidebarChatList::new()];
-            for page in &pages {
-                page.set_parent(obj);
-                obj.bind_property("compact", page, "compact")
-                    .sync_create()
-                    .build();
-                obj.bind_property("selected-chat", page, "selected-chat")
-                    .bidirectional()
-                    .sync_create()
-                    .build();
-            }
-            pages[1].set_child_visible(false);
-            self.pages.set(pages).unwrap();
+            let first = self.new_page();
+            first.set_child_visible(true);
+            self.pages.borrow_mut().push(first);
 
             let tracker = adw::SwipeTracker::new(obj);
             tracker.connect_prepare(clone!(
@@ -163,6 +167,7 @@ mod imp {
                 move |_, x, _| {
                     let imp = obj.imp();
                     let pages = swipe::pages_folders(x, f64::from(obj.width()), obj.can_page());
+                    imp.cancel_prepare();
                     imp.press_blocked
                         .set(!pages || imp.current_page().has_open_row());
                     imp.press_judged.set(false);
@@ -194,10 +199,10 @@ mod imp {
                 self.animation_target.set(None);
                 animation.reset();
             }
-            if let Some(pages) = self.pages.get() {
-                for page in pages {
-                    page.unparent();
-                }
+            self.cancel_prepare();
+            self.other.take();
+            for page in self.pages.take() {
+                page.unparent();
             }
         }
     }
@@ -220,12 +225,13 @@ mod imp {
                 let transform = gsk::Transform::new().translate(&graphene::Point::new(x, 0.0));
                 page.allocate(width, height, baseline, Some(transform));
             };
-            place(self.current_page(), -offset);
+            place(&self.current_page(), -offset);
             let side = self.side.get();
-            if side != 0 {
+            if side != 0
+                && let Some(other) = self.other.borrow().as_ref()
+            {
                 // The incoming page takes the current one's size; GTK wants
                 // it measured before it is placed.
-                let other = self.other_page();
                 let _ = other.measure(gtk::Orientation::Horizontal, -1);
                 place(other, f64::from(side) - offset);
             }
@@ -274,12 +280,110 @@ mod imp {
     }
 
     impl FolderPager {
-        pub(super) fn current_page(&self) -> &ui::SidebarChatList {
-            &self.pages.get().unwrap()[self.current.get()]
+        pub(super) fn current_page(&self) -> ui::SidebarChatList {
+            self.pages.borrow().last().unwrap().clone()
         }
 
-        pub(super) fn other_page(&self) -> &ui::SidebarChatList {
-            &self.pages.get().unwrap()[1 - self.current.get()]
+        fn new_page(&self) -> ui::SidebarChatList {
+            let obj = &*self.obj();
+            let page = ui::SidebarChatList::new();
+            page.set_child_visible(false);
+            page.set_parent(obj);
+            obj.bind_property("compact", &page, "compact")
+                .sync_create()
+                .build();
+            obj.bind_property("selected-chat", &page, "selected-chat")
+                .bidirectional()
+                .sync_create()
+                .build();
+            page
+        }
+
+        /// The page of `list`, not mapped: the one that has it, a new one, or
+        /// beyond [`MAX_PAGES`] the least recently shown one rebound. Never
+        /// the page on screen or the one sliding in.
+        fn page_for(&self, list: &model::ChatList) -> ui::SidebarChatList {
+            let current = self.current_page();
+            let other = self.other.borrow().clone();
+            let free = |page: &ui::SidebarChatList| *page != current && Some(page) != other.as_ref();
+
+            let found = self
+                .pages
+                .borrow()
+                .iter()
+                .find(|page| free(page) && page.chat_list().as_ref() == Some(list))
+                .cloned();
+            if let Some(page) = found {
+                return page;
+            }
+            let reused = if self.pages.borrow().len() < MAX_PAGES {
+                None
+            } else {
+                self.pages.borrow().iter().find(|page| free(page)).cloned()
+            };
+            let page = reused.unwrap_or_else(|| {
+                let page = self.new_page();
+                self.pages.borrow_mut().insert(0, page.clone());
+                page
+            });
+            page.set_chat_list(Some(list));
+            page
+        }
+
+        /// Makes `page` the one on screen, at once.
+        fn make_current(&self, page: &ui::SidebarChatList) {
+            let previous = self.current_page();
+            if previous != *page {
+                previous.close_open_row();
+                previous.set_child_visible(false);
+                let mut pages = self.pages.borrow_mut();
+                pages.retain(|other| other != page);
+                pages.push(page.clone());
+            }
+            page.set_child_visible(true);
+            self.obj().queue_allocate();
+        }
+
+        pub(super) fn cancel_prepare(&self) {
+            if let Some(source) = self.prepare_source.take() {
+                source.remove();
+            }
+        }
+
+        /// Builds the pages of the folders next to the one on screen, one per
+        /// quiet moment, so that the swipe to them finds its rows made.
+        fn schedule_prepare(&self) {
+            self.cancel_prepare();
+            let obj = self.obj();
+            let source = glib::timeout_add_local_once(
+                PREPARE_DELAY,
+                clone!(
+                    #[weak]
+                    obj,
+                    move || {
+                        let imp = obj.imp();
+                        imp.prepare_source.take();
+                        if imp.side.get() != 0 || !obj.is_mapped() {
+                            return;
+                        }
+                        let missing = [1, -1].into_iter().find_map(|step| {
+                            let list = imp.neighbour(step)?;
+                            let cached = imp
+                                .pages
+                                .borrow()
+                                .iter()
+                                .any(|page| page.chat_list().as_ref() == Some(&list));
+                            (!cached).then_some(list)
+                        });
+                        if let Some(list) = missing {
+                            let _timer = crate::utils::stall_stats::scope("sidebar.page.prepare");
+                            imp.page_for(&list);
+                            imp.schedule_prepare();
+                        }
+                    }
+                ),
+            );
+            self.prepare_source.replace(Some(source));
         }
 
         fn sync_direction(&self) {
@@ -345,30 +449,55 @@ mod imp {
                 }
                 _ => 0,
             };
+            // The forum topics of a chat belong to the folder being left.
+            // (A page bound afresh does the same from its own notify; a kept
+            // one is not rebound.)
+            glib::idle_add_local_once(clone!(
+                #[weak]
+                obj,
+                move || {
+                    if let Some(sidebar) = crate::utils::ancestor::<_, ui::Sidebar>(&obj) {
+                        sidebar.pop_to_chats();
+                    }
+                }
+            ));
             if step == 0 {
-                self.current_page().set_chat_list(list);
+                match list {
+                    // Start-up: the first page is still empty.
+                    Some(list) if current.is_none() => {
+                        self.current_page().set_chat_list(Some(list));
+                        self.schedule_prepare();
+                    }
+                    Some(list) => {
+                        let page = self.page_for(list);
+                        self.make_current(&page);
+                        self.schedule_prepare();
+                    }
+                    None => self.current_page().set_chat_list(None::<&model::ChatList>),
+                }
                 return;
             }
             self.bind_other(step, list);
             self.slide_to(step);
         }
 
-        /// Binds the page that is not on screen to `list` at `side`, or unmaps
-        /// it for side 0.
-        ///
-        /// An unmapped page keeps its folder and with it its rows: GtkListView
-        /// holds about 200 row widgets whatever the height, and building them
-        /// costs over a second on a phone. Kept, they are rebound to the next
-        /// folder, and swiping back to the folder just left costs nothing.
+        /// Maps the page of `list` at `side` of the one on screen, or unmaps
+        /// the page that was there for side 0.
         fn bind_other(&self, side: i8, list: Option<&model::ChatList>) {
-            let other = self.other_page();
             let list = list.filter(|_| side != 0);
-            let side = if list.is_some() { side } else { 0 };
-            if list.is_some() && other.chat_list().as_ref() != list {
-                other.set_chat_list(list);
+            let previous = self.other.take();
+            let page = list.map(|list| {
+                self.cancel_prepare();
+                self.page_for(list)
+            });
+            if let Some(previous) = previous.filter(|previous| Some(previous) != page.as_ref()) {
+                previous.set_child_visible(false);
             }
-            other.set_child_visible(side != 0);
-            self.side.set(side);
+            if let Some(page) = &page {
+                page.set_child_visible(true);
+            }
+            self.side.set(if page.is_some() { side } else { 0 });
+            self.other.replace(page);
         }
 
         fn set_offset(&self, offset: f64) {
@@ -376,9 +505,11 @@ mod imp {
             self.offset.set(offset);
             obj.queue_allocate();
 
-            let peek = (self.side.get() != 0)
-                .then(|| self.other_page().chat_list())
-                .flatten();
+            let peek = self
+                .other
+                .borrow()
+                .as_ref()
+                .and_then(|other| other.chat_list());
             let progress = if peek.is_some() { offset.abs().min(1.0) } else { 0.0 };
             if self.peek_chat_list.upgrade() != peek {
                 self.peek_chat_list.set(peek.as_ref());
@@ -451,12 +582,18 @@ mod imp {
                 return;
             };
             let obj = self.obj();
-            if target != 0 && target == self.side.get() {
-                self.current.set(1 - self.current.get());
+            if target != 0
+                && target == self.side.get()
+                && let Some(page) = self.other.take()
+            {
+                self.side.set(0);
+                self.make_current(&page);
+            } else {
+                // The other page never came in.
+                self.bind_other(0, None);
             }
-            // What is now the other page left the screen (or never came in).
-            self.bind_other(0, None);
             self.set_offset(0.0);
+            self.schedule_prepare();
 
             let list = self.current_page().chat_list();
             if self.selected_chat_list.upgrade() != list {

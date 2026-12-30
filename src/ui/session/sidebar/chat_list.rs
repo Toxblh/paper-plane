@@ -453,7 +453,10 @@ mod imp {
                     return;
                 };
                 list.imp().scroller.vadjustment().set_value(0.0);
-                if let Some(sidebar) = utils::ancestor::<_, ui::Sidebar>(&list) {
+                // Not for a folder page the pager builds ahead, out of sight.
+                if list.is_child_visible()
+                    && let Some(sidebar) = utils::ancestor::<_, ui::Sidebar>(&list)
+                {
                     sidebar.pop_to_chats();
                 }
             });
