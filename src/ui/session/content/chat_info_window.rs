@@ -23,6 +23,10 @@ use crate::expressions;
 use crate::model;
 use crate::strings;
 use crate::ui;
+use crate::ui::session::chat_actions;
+use crate::ui::session::chat_menu_items::ProfileButton;
+use crate::ui::session::chat_menu_items::ProfileFacts;
+use crate::ui::session::chat_menu_items::profile_buttons;
 use crate::ui::session::content::passive_links;
 use crate::ui::session::profile;
 use crate::ui::session::profile::Nav;
@@ -391,76 +395,198 @@ fn action_button_content(icon_name: &str, label: &str) -> (gtk::Box, gtk::Image,
     (content, image, caption)
 }
 
-/// Message, Mute, Search and More.
+/// Everything the row of action buttons depends on.
+fn profile_facts(chat: &model::Chat) -> ProfileFacts {
+    let user = chat_user(chat);
+    let calls = user
+        .as_ref()
+        .and_then(|user| user.full_info())
+        .map(|info| (info.0.can_be_called, info.0.supports_video_calls))
+        .unwrap_or_default();
+    ProfileFacts {
+        kind: chat_actions::kind(chat),
+        role: chat_actions::role(chat),
+        can_call: calls.0,
+        can_video_call: calls.1,
+        has_discussion: discussion_chat_id(chat).is_some(),
+        is_blocked: chat.is_blocked(),
+    }
+}
+
+/// The discussion group of a channel, once its full info is known.
+fn discussion_chat_id(chat: &model::Chat) -> Option<i64> {
+    chat.chat_type()
+        .supergroup()
+        .filter(|group| group.is_channel())
+        .and_then(|group| group.full_info())
+        .map(|info| info.0.linked_chat_id)
+        .filter(|id| *id != 0)
+}
+
+/// A button of the action row with a fixed icon and caption.
+fn action_button(
+    icon_name: &str,
+    label: &str,
+    nav: &Nav,
+    chat: &model::Chat,
+    activate: impl Fn(&Nav, &model::Chat) + 'static,
+) -> gtk::Button {
+    let (content, ..) = action_button_content(icon_name, label);
+    let button = gtk::Button::builder().child(&content).build();
+    button.connect_clicked(clone!(
+        #[strong]
+        nav,
+        #[strong]
+        chat,
+        move |_| activate(&nav, &chat)
+    ));
+    button
+}
+
+/// Activates a `session.*` action of the main window for the chat's user.
+fn activate_user_action(nav: &Nav, chat: &model::Chat, action: &str) {
+    let (Some(session), Some(user)) = (nav.ui_session(), chat_user(chat)) else {
+        return;
+    };
+    nav.close();
+    if let Err(e) = session.activate_action(action, Some(&user.id().to_variant())) {
+        log::warn!("Failed to activate {action}: {e}");
+    }
+}
+
+/// The row of buttons under the name: which ones a chat gets is decided in
+/// `chat_menu_items::profile_buttons`; "More" closes the row.
 fn action_buttons(nav: &Nav, chat: &model::Chat, page: &adw::NavigationPage) -> gtk::Box {
     let buttons = gtk::Box::builder()
         .spacing(6)
         .homogeneous(true)
         .margin_top(12)
         .build();
+    fill_action_buttons(&buttons, nav, chat, page);
 
-    let (content, ..) = action_button_content("mail-send-symbolic", &gettext("Message"));
-    let message = gtk::Button::builder().child(&content).build();
-    message.connect_clicked(clone!(
+    // The row follows what decides it: the membership, the block list and
+    // the full info with the call settings and the discussion group.
+    let refill = clone!(
+        #[weak]
+        buttons,
+        #[weak]
+        page,
         #[strong]
         nav,
         #[strong]
         chat,
-        move |_| nav.open_chat(chat.id())
-    ));
-    buttons.append(&message);
-
-    if !chat.is_own_chat() {
-        let (content, image, caption) = action_button_content("", "");
-        let mute = gtk::Button::builder().child(&content).build();
-        let update = Rc::new(clone!(
-            #[weak]
-            image,
-            #[weak]
-            caption,
-            #[strong]
-            chat,
-            move || {
-                if chat.is_muted() {
-                    image.set_icon_name(Some("notifications-disabled-symbolic"));
-                    caption.set_label(&gettext("Unmute"));
-                } else {
-                    image.set_icon_name(Some("preferences-system-notifications-symbolic"));
-                    caption.set_label(&gettext("Mute"));
-                }
-            }
-        ));
-        update();
-        profile::watch_property(page, chat, "notification-settings", move || update());
-        mute.connect_clicked(clone!(
-            #[strong]
-            nav,
-            #[strong]
-            chat,
-            move |_| set_muted(&nav, &chat, !chat.is_muted())
-        ));
-        buttons.append(&mute);
+        move || fill_action_buttons(&buttons, &nav, &chat, &page)
+    );
+    profile::watch_property(page, chat, "block-list", refill.clone());
+    match chat.chat_type() {
+        model::ChatType::Private(user) => {
+            profile::watch_property(page, &user, "full-info", refill);
+        }
+        model::ChatType::Secret(secret) => {
+            profile::watch_property(page, &secret.user_(), "full-info", refill);
+        }
+        model::ChatType::BasicGroup(group) => {
+            profile::watch_property(page, &group, "status", refill);
+        }
+        model::ChatType::Supergroup(group) => {
+            profile::watch_property(page, &group, "status", refill.clone());
+            profile::watch_property(page, &group, "full-info", refill);
+        }
     }
 
-    let (content, ..) = action_button_content("system-search-symbolic", &gettext("Search"));
-    let search = gtk::Button::builder().child(&content).build();
-    search.connect_clicked(clone!(
-        #[strong]
-        nav,
-        #[strong]
-        chat,
-        move |_| {
-            let session = nav.ui_session();
-            nav.close();
-            if let Some(session) = session {
-                session.select_chat_with_return(chat.id());
-                if let Some(history) = utils::descendant::<_, ui::ChatHistory>(&session) {
-                    let _ = history.activate_action("chat-history.search", None);
-                }
-            }
-        }
-    ));
-    buttons.append(&search);
+    buttons
+}
+
+fn fill_action_buttons(
+    buttons: &gtk::Box,
+    nav: &Nav,
+    chat: &model::Chat,
+    page: &adw::NavigationPage,
+) {
+    while let Some(child) = buttons.first_child() {
+        buttons.remove(&child);
+    }
+
+    for button in profile_buttons(&profile_facts(chat)) {
+        let widget = match button {
+            ProfileButton::Message => action_button(
+                "mail-send-symbolic",
+                &gettext("Message"),
+                nav,
+                chat,
+                |nav, chat| nav.open_chat(chat.id()),
+            ),
+            ProfileButton::Mute => mute_button(nav, chat, page),
+            ProfileButton::Call => action_button(
+                "call-start-symbolic",
+                &gettext("Call"),
+                nav,
+                chat,
+                |nav, chat| activate_user_action(nav, chat, "session.call-user"),
+            ),
+            ProfileButton::Video => action_button(
+                "camera-video-symbolic",
+                &gettext("Video"),
+                nav,
+                chat,
+                |nav, chat| activate_user_action(nav, chat, "session.video-call-user"),
+            ),
+            ProfileButton::Join => action_button(
+                "list-add-symbolic",
+                &gettext("Join"),
+                nav,
+                chat,
+                |nav, chat| {
+                    let (chat_id, client_id) = (chat.id(), nav.client_id());
+                    nav.run(async move {
+                        tdlib::functions::join_chat(chat_id, client_id)
+                            .await
+                            .map(|_| ())
+                    });
+                },
+            ),
+            ProfileButton::Report => action_button(
+                "dialog-warning-symbolic",
+                &gettext("Report"),
+                nav,
+                chat,
+                profile::report_chat,
+            ),
+            ProfileButton::Discuss => action_button(
+                "chat-bubbles-text-symbolic",
+                &gettext("Discuss"),
+                nav,
+                chat,
+                |nav, chat| {
+                    if let Some(chat_id) = discussion_chat_id(chat) {
+                        nav.open_chat(chat_id);
+                    }
+                },
+            ),
+            ProfileButton::Leave => action_button(
+                "application-exit-symbolic",
+                &gettext("Leave"),
+                nav,
+                chat,
+                |nav, chat| leave_chat(nav, chat, false),
+            ),
+            ProfileButton::Stop => action_button(
+                "action-unavailable-symbolic",
+                &gettext("Stop"),
+                nav,
+                chat,
+                |nav, chat| set_blocked(nav, chat, true),
+            ),
+            ProfileButton::Restart => action_button(
+                "view-refresh-symbolic",
+                &gettext("Restart"),
+                nav,
+                chat,
+                |nav, chat| set_blocked(nav, chat, false),
+            ),
+        };
+        buttons.append(&widget);
+    }
 
     let (content, ..) = action_button_content("view-more-symbolic", &gettext("More"));
     let more = gtk::MenuButton::builder().child(&content).build();
@@ -471,7 +597,57 @@ fn action_buttons(nav: &Nav, chat: &model::Chat, page: &adw::NavigationPage) -> 
     ));
     buttons.append(&more);
 
-    buttons
+    // Five of them share a 360 px window: the captions need the padding.
+    let mut child = buttons.first_child();
+    while let Some(button) = child {
+        button.add_css_class("profile-action");
+        child = button.next_sibling();
+    }
+}
+
+/// The button that mutes or unmutes, named after what it will do.
+fn mute_button(nav: &Nav, chat: &model::Chat, page: &adw::NavigationPage) -> gtk::Button {
+    let (content, image, caption) = action_button_content("", "");
+    let mute = gtk::Button::builder().child(&content).build();
+    let update = Rc::new(clone!(
+        #[weak]
+        image,
+        #[weak]
+        caption,
+        #[strong]
+        chat,
+        move || {
+            if chat.is_muted() {
+                image.set_icon_name(Some("notifications-disabled-symbolic"));
+                caption.set_label(&gettext("Unmute"));
+            } else {
+                image.set_icon_name(Some("preferences-system-notifications-symbolic"));
+                caption.set_label(&gettext("Mute"));
+            }
+        }
+    ));
+    update();
+    profile::watch_property(page, chat, "notification-settings", move || update());
+    mute.connect_clicked(clone!(
+        #[strong]
+        nav,
+        #[strong]
+        chat,
+        move |_| set_muted(&nav, &chat, !chat.is_muted())
+    ));
+    mute
+}
+
+/// Opens the chat with its search bar shown.
+fn search_in_chat(nav: &Nav, chat: &model::Chat) {
+    let session = nav.ui_session();
+    nav.close();
+    if let Some(session) = session {
+        session.select_chat_with_return(chat.id());
+        if let Some(history) = utils::descendant::<_, ui::ChatHistory>(&session) {
+            let _ = history.activate_action("chat-history.search", None);
+        }
+    }
 }
 
 /// Mutes or unmutes the chat. The buttons follow
@@ -493,6 +669,9 @@ fn more_menu(chat: &model::Chat) -> gio::Menu {
     let menu = gio::Menu::new();
     let main = gio::Menu::new();
     let danger = gio::Menu::new();
+
+    // The mobile clients keep the search in this menu, not among the buttons.
+    main.append(Some(&gettext("Search")), Some("profile.search"));
 
     match chat.chat_type() {
         model::ChatType::Private(user) if !chat.is_own_chat() => {
@@ -626,6 +805,7 @@ fn install_actions(nav: &Nav, chat: &model::Chat) -> gio::SimpleActionGroup {
             });
         }),
     );
+    add("search", Box::new(search_in_chat));
     add("block", Box::new(|nav, chat| set_blocked(nav, chat, true)));
     add("unblock", Box::new(|nav, chat| set_blocked(nav, chat, false)));
     add("report", Box::new(profile::report_chat));
