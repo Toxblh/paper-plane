@@ -486,6 +486,9 @@ StartupWMClass=$APP_ID
 X-Purism-FormFactor=Workstation;Mobile;
 DESK
 update-desktop-database \$D/applications 2>/dev/null || true
+# A cache made before this icon was copied hides it: GTK trusts a cache that
+# is not older than the theme directory itself.
+gtk4-update-icon-cache -q -t -f \$D/icons/hicolor 2>/dev/null || true
 missing=\$(LD_LIBRARY_PATH=\$P/lib ldd \$P/bin/strizh | grep 'not found' || true)
 [ -z "\$missing" ] || { echo "MISSING LIBRARIES:"; echo "\$missing"; exit 1; }
 echo "deployed: \$(du -sh --exclude=demo-home \$P | cut -f1) in \$P, no missing libraries"

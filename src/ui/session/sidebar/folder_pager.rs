@@ -353,13 +353,18 @@ mod imp {
             self.slide_to(step);
         }
 
-        /// Binds the page that is not on screen to `list` at `side`, or
-        /// unbinds and unmaps it for side 0.
+        /// Binds the page that is not on screen to `list` at `side`, or unmaps
+        /// it for side 0.
+        ///
+        /// An unmapped page keeps its folder and with it its rows: GtkListView
+        /// holds about 200 row widgets whatever the height, and building them
+        /// costs over a second on a phone. Kept, they are rebound to the next
+        /// folder, and swiping back to the folder just left costs nothing.
         fn bind_other(&self, side: i8, list: Option<&model::ChatList>) {
             let other = self.other_page();
             let list = list.filter(|_| side != 0);
             let side = if list.is_some() { side } else { 0 };
-            if other.chat_list().as_ref() != list {
+            if list.is_some() && other.chat_list().as_ref() != list {
                 other.set_chat_list(list);
             }
             other.set_child_visible(side != 0);
