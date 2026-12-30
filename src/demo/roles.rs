@@ -12,6 +12,8 @@ pub(super) const OWNED_CHANNEL_SUPERGROUP: i64 = 105;
 pub(super) const OWNED_CHANNEL_CHAT: i64 = -1_000_000_000_105;
 pub(super) const ADMIN_CHANNEL_SUPERGROUP: i64 = 106;
 pub(super) const ADMIN_CHANNEL_CHAT: i64 = -1_000_000_000_106;
+/// A bot nothing was written to yet: its chat shows "Start".
+pub(super) const FRESH_BOT: i64 = 17;
 
 /// What the account may do in a chat, as far as messages go.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -100,6 +102,21 @@ impl World {
             chat.permissions.can_pin_messages = true;
         }
         self.populate_outbox();
+
+        self.add_user(FRESH_BOT, "Quiz Bot", "", "demo_quiz_bot", false);
+        if let Some(user) = self.users.get_mut(&FRESH_BOT) {
+            user.r#type = enums::UserType::Bot(zero());
+            user.phone_number = String::new();
+            user.is_contact = false;
+            user.is_mutual_contact = false;
+        }
+        self.add_chat(
+            FRESH_BOT,
+            "Quiz Bot",
+            enums::ChatType::Private(types::ChatTypePrivate { user_id: FRESH_BOT }),
+            2_050,
+            false,
+        );
 
         self.text(MEMBER_GROUP_CHAT, GRACE, 60 * 9, "Wall is open late on Thursday this week.");
         self.text(MEMBER_GROUP_CHAT, FARID, 60 * 8, "Anyone has a spare belay device?");

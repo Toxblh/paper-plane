@@ -266,6 +266,7 @@ More of the world, added for the visual tour (`src/demo/extras.rs`):
 | Climbing Club | `-1000000000104` | supergroup as a plain member (no pin right, others' messages cannot be deleted) |
 | Trail Diary | `-1000000000105` | channel as its owner |
 | Hut Wardens | `-1000000000106` | channel as an admin who posts, edits and deletes |
+| Quiz Bot | `17` | a bot nothing was written to yet: the "Start" bar instead of the composer |
 | Chen Wei | `4` | ends with a message that failed to send and one still being sent |
 
 `getMessageProperties` is answered from the account's standing in the chat

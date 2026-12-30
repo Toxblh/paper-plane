@@ -337,6 +337,22 @@ template $PaplChatActionBar  {
       };
     }
     StackPage {
+      name: "bot-start";
+      child: Adw.Clamp {
+        maximum-size: 360;
+        tightening-threshold: 360;
+
+        styles ["toolbar"]
+
+        child: Button bot_start_button {
+          action-name: "chat-action-bar.bot-start";
+          label: _("Start");
+
+          styles ["suggested-action", "small-pill"]
+        };
+      };
+    }
+    StackPage {
       name: "delete";
       child: Adw.Clamp {
         maximum-size: 360;
@@ -415,52 +431,69 @@ menu link_preview_menu {
   }
 }
 
+// Android's order; an entry the chat does not allow is left out
+// (`panel::attach_options`).
 menu attach_menu {
   item {
     label: _("_Photo or Video");
     action: "chat-action-bar.attach-media";
+    hidden-when: "action-disabled";
   }
 
   item {
     label: _("_File");
     action: "chat-action-bar.attach-file";
-  }
-
-  item {
-    label: _("P_oll");
-    action: "chat-action-bar.create-poll";
+    hidden-when: "action-disabled";
   }
 
   item {
     label: _("_Location");
     action: "chat-action-bar.send-location";
+    hidden-when: "action-disabled";
+  }
+
+  item {
+    label: _("P_oll");
+    action: "chat-action-bar.create-poll";
+    hidden-when: "action-disabled";
   }
 
   item {
     label: _("_Contact");
     action: "chat-action-bar.send-contact";
+    hidden-when: "action-disabled";
   }
 
   item {
     label: _("C_hecklist");
     action: "chat-action-bar.create-checklist";
+    hidden-when: "action-disabled";
   }
 }
 
+// Which entries apply is decided in `panel::send_options`.
 menu send_options_menu {
-  item {
-    label: _("Send _Without Sound");
-    action: "chat-action-bar.send-silently";
-  }
-
   item {
     label: _("_Schedule Message");
     action: "chat-action-bar.send-scheduled";
+    hidden-when: "action-disabled";
+  }
+
+  item {
+    label: _("Set a _Reminder");
+    action: "chat-action-bar.set-reminder";
+    hidden-when: "action-disabled";
   }
 
   item {
     label: _("Send When _Online");
     action: "chat-action-bar.send-when-online";
+    hidden-when: "action-disabled";
+  }
+
+  item {
+    label: _("Send _Without Sound");
+    action: "chat-action-bar.send-silently";
     hidden-when: "action-disabled";
   }
 }
