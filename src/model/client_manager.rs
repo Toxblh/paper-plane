@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::fs;
 use std::sync::OnceLock;
+use std::time::Duration;
+use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -19,9 +21,13 @@ use crate::model;
 use crate::types::ClientId;
 use crate::utils;
 
-/// Number of TDLib updates to process before yielding to the main loop while a
-/// backlog remains, so bursts don't freeze the UI.
-const UPDATE_BATCH_BEFORE_YIELD: u32 = 8;
+/// How long TDLib updates are handled in a row before the main loop gets to
+/// draw a frame, so bursts don't freeze the UI. A time, not a count: what an
+/// update costs differs a hundredfold between updates and between devices.
+const UPDATE_BATCH_BUDGET: Duration = Duration::from_millis(2);
+/// Updates further apart than this are not a burst: the main loop had its
+/// turn in between.
+const UPDATE_BATCH_PAUSE: Duration = Duration::from_millis(1);
 
 mod imp {
     use super::*;
@@ -282,20 +288,31 @@ impl ClientManager {
             #[weak(rename_to = obj)]
             self,
             async move {
-                let mut processed_since_yield = 0u32;
+                let mut burst_started = None;
+                let mut last_handled = Instant::now();
                 while let Ok((update, client_id)) = receiver.recv().await {
+                    let now = Instant::now();
+                    if now.duration_since(last_handled) >= UPDATE_BATCH_PAUSE {
+                        burst_started = None;
+                    }
+                    let started = *burst_started.get_or_insert(now);
+
                     obj.handle_update(update, client_id);
+                    last_handled = Instant::now();
 
                     // A large backlog (e.g. the burst of chat updates right after
                     // login) would otherwise be drained in a single main-loop
                     // iteration, blocking rendering and freezing the UI. Yield
-                    // periodically while updates are still queued so GTK can paint
-                    // and the chats stream in progressively.
-                    processed_since_yield += 1;
-                    if processed_since_yield >= UPDATE_BATCH_BEFORE_YIELD && !receiver.is_empty() {
-                        processed_since_yield = 0;
+                    // periodically so GTK can paint and the chats stream in
+                    // progressively.
+                    if last_handled.duration_since(started) >= UPDATE_BATCH_BUDGET {
+                        burst_started = None;
                         crate::utils::stall_stats::count("tdlib.batch-yield", 1);
-                        glib::timeout_future(std::time::Duration::from_millis(1)).await;
+                        // The frame drawn now shows the chats handled so far;
+                        // without a burst the lists catch up by themselves.
+                        model::ChatList::flush_all();
+                        glib::timeout_future(Duration::from_millis(1)).await;
+                        last_handled = Instant::now();
                     }
                 }
             }

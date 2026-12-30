@@ -34,6 +34,7 @@ mod search;
 mod settings;
 mod stickers;
 mod stories;
+mod storm;
 mod walls;
 
 use std::collections::BTreeMap;
@@ -307,6 +308,8 @@ struct World {
     late: HashMap<(i64, i64), late::Late>,
     /// The client of the request being answered.
     client_id: i32,
+    /// The large account of `PAPER_PLANE_DEMO_STORM` (`storm.rs`).
+    storm: Option<storm::Storm>,
 }
 
 impl World {
@@ -338,6 +341,7 @@ impl World {
             media_dir,
             late: HashMap::new(),
             client_id: 0,
+            storm: None,
         };
         world.populate();
         world.populate_stickers();
@@ -350,6 +354,7 @@ impl World {
         world.populate_emoji_lab();
         world.populate_feed();
         world.finish_fixtures();
+        world.populate_storm();
         world
     }
 
@@ -393,8 +398,17 @@ impl World {
 
     fn answer_core(&mut self, name: &str, request: &Value) -> Option<Reply> {
         let int = |key: &str| int(request, key);
+        // The storm chats of a list arrive when the list is loaded.
+        if matches!(name, "getChats" | "loadChats")
+            && let Some(reply) = self.storm_load(name, request)
+        {
+            return Some(reply);
+        }
         Some(match name {
-            "setTdlibParameters" => Reply::ok().with_updates(self.initial_updates()),
+            "setTdlibParameters" => {
+                self.start_storm_live();
+                Reply::ok().with_updates(self.initial_updates())
+            }
             "getMe" => self.user_reply(ME),
             "getUser" => self.user_reply(int("user_id")),
             "getSupergroup" => match self.supergroups.get(&int("supergroup_id")) {
@@ -528,12 +542,15 @@ impl World {
         )];
         updates.extend(self.options.iter().map(|(name, value)| option(name, value.clone())));
         updates.extend(extras::connection_updates());
+        // The storm's users, groups and chats come with their list (`storm.rs`).
+        let storm = |id: i64| self.storm.as_ref().is_some_and(|storm| storm.contains(id));
         updates.extend(
             self.users
                 .values()
+                .filter(|user| !storm(user.id))
                 .map(|user| json(enums::Update::User(types::UpdateUser { user: user.clone() }))),
         );
-        updates.extend(self.supergroups.values().map(|supergroup| {
+        updates.extend(self.supergroups.values().filter(|s| !storm(-1_000_000_000_000 - s.id)).map(|supergroup| {
             json(enums::Update::Supergroup(types::UpdateSupergroup {
                 supergroup: supergroup.clone(),
             }))
@@ -543,7 +560,7 @@ impl World {
         updates.extend(self.unread_chat_count_updates());
         updates.extend(self.settings_updates());
         updates.extend(self.extras_updates());
-        for chat in self.chats.values() {
+        for chat in self.chats.values().filter(|chat| !storm(chat.id)) {
             // As TDLib does: the chat arrives bare, its place in the list follows.
             let mut bare = chat.clone();
             let positions = std::mem::take(&mut bare.positions);

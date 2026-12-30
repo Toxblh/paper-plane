@@ -7,6 +7,7 @@ use gettextrs::gettext;
 use glib::Properties;
 use glib::clone;
 use gtk::gio;
+use indexmap::IndexMap;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -35,7 +36,17 @@ thread_local! {
     /// (the sidebar calls it whenever it shows a list). Only this one is
     /// loaded in the background; the others resume when they are shown again.
     static ACTIVE_LIST: RefCell<Option<glib::WeakRef<ChatList>>> = const { RefCell::new(None) };
+    /// The lists that hold position changes not applied yet, and the idle
+    /// source that applies them (see [`ChatList::update_chat_position`]).
+    static UNFLUSHED: RefCell<Vec<glib::WeakRef<ChatList>>> = const { RefCell::new(Vec::new()) };
+    static FLUSH_SOURCE: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
 }
+
+/// When the pending position changes are applied if nothing asks for them
+/// sooner: once the main loop has nothing more urgent to do, which includes
+/// the TDLib updates still queued (default priority), but before the frame
+/// clock lays out and paints (`GDK_PRIORITY_REDRAW`, twenty below this).
+const FLUSH_PRIORITY: glib::Priority = glib::Priority::HIGH_IDLE;
 
 /// A mapped row this close to the end of the loaded chats asks for more.
 const CHATS_NEAR_END: usize = 10;
@@ -104,6 +115,115 @@ struct Entry<T> {
     item: T,
 }
 
+/// The one range in which a list differs after a batch of position changes:
+/// the arguments of a single `items-changed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Splice {
+    position: usize,
+    removed: usize,
+    added: usize,
+}
+
+/// Moves every chat of `batch` (chat id and its new order, each chat once)
+/// to its place in `list`, in one pass over the list, and says what changed.
+///
+/// A chat that stays in the list keeps its item, wherever it moves; `order ==
+/// 0` takes the chat out; a chat that enters gets `new_item(index in batch)`.
+/// The returned range is the smallest single one: the items before and after
+/// it are the same objects at the same distance from their end of the list.
+/// `None` when no item moved, entered or left (an order may still have
+/// changed: the first chat got a newer message and is still the first).
+fn apply_batch<T: Clone>(
+    list: &mut Vec<Entry<T>>,
+    index: &mut HashMap<ChatId, i64>,
+    batch: &[(ChatId, i64)],
+    mut new_item: impl FnMut(usize) -> T,
+) -> Option<Splice> {
+    // Positions in the list as it is of the entries that go away (moved or
+    // left), and the entries that come in (moved or new) with the position
+    // their item had.
+    let mut leaving = Vec::new();
+    let mut entering = Vec::new();
+    for (batch_index, &(chat_id, order)) in batch.iter().enumerate() {
+        let old_order = index.get(&chat_id).copied();
+        let new_order = (order != 0).then_some(-order);
+        if old_order == new_order {
+            continue;
+        }
+        let kept = old_order.map(|old_order| {
+            let position = position_of(list, (old_order, chat_id));
+            leaving.push(position);
+            (position, list[position].item.clone())
+        });
+        match new_order {
+            Some(new_order) => {
+                index.insert(chat_id, new_order);
+                let (origin, item) = match kept {
+                    Some((position, item)) => (Some(position), item),
+                    None => (None, new_item(batch_index)),
+                };
+                let key = (new_order, chat_id);
+                entering.push((Entry { key, item }, origin));
+            }
+            None => {
+                index.remove(&chat_id);
+            }
+        }
+    }
+    if leaving.is_empty() && entering.is_empty() {
+        return None;
+    }
+    leaving.sort_unstable();
+    entering.sort_unstable_by_key(|(entry, _)| entry.key);
+
+    let old = std::mem::take(list);
+    let old_len = old.len();
+    let new_len = old_len + entering.len() - leaving.len();
+    list.reserve(new_len);
+
+    // How many items at the start, and at the end, are where they were: an
+    // item counts when it comes from the same distance to that end.
+    let mut same_at_start = 0;
+    let mut same_at_end = 0;
+    let mut place = |list: &mut Vec<Entry<T>>, entry, origin: Option<usize>| {
+        let position = list.len();
+        if same_at_start == position && origin == Some(position) {
+            same_at_start += 1;
+        }
+        if origin.map(|origin| old_len - origin) == Some(new_len - position) {
+            same_at_end += 1;
+        } else {
+            same_at_end = 0;
+        }
+        list.push(entry);
+    };
+
+    // Merge: the entries that stay, in their order, with the ones coming in.
+    let mut leaving = leaving.into_iter().peekable();
+    let mut entering = entering.into_iter().peekable();
+    for (position, entry) in old.into_iter().enumerate() {
+        if leaving.next_if_eq(&position).is_some() {
+            continue;
+        }
+        while let Some((entered, origin)) = entering.next_if(|(entered, _)| entered.key < entry.key) {
+            place(list, entered, origin);
+        }
+        place(list, entry, Some(position));
+    }
+    for (entered, origin) in entering {
+        place(list, entered, origin);
+    }
+
+    // When every item kept its place the two counts cover each other.
+    let same_at_end = same_at_end.min(old_len.min(new_len) - same_at_start);
+    let splice = Splice {
+        position: same_at_start,
+        removed: old_len - same_at_start - same_at_end,
+        added: new_len - same_at_start - same_at_end,
+    };
+    (splice.removed > 0 || splice.added > 0).then_some(splice)
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, glib::Enum)]
 #[enum_type(name = "ChatListType")]
 pub(crate) enum ChatListType {
@@ -139,6 +259,9 @@ mod imp {
         // chat id -> the chat's current negated order (the first half of its
         // `SortKey`), so a chat can be located without scanning `list`.
         pub(super) index: RefCell<HashMap<ChatId, i64>>,
+        // The latest position TDLib sent for a chat since the last flush, in
+        // the order the chats were first mentioned.
+        pub(super) pending: RefCell<IndexMap<ChatId, (model::Chat, tdlib::types::ChatPosition)>>,
         #[property(get, set, construct_only)]
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         #[property(get, set, construct_only)]
@@ -318,6 +441,9 @@ impl ChatList {
                     log::warn!("GetChats failed: {e:?}");
                 }
 
+                // The chats that came with the answer are in the list before
+                // anything asks whether it is empty.
+                obj.flush();
                 obj.imp().first_page_done.set(true);
                 obj.set_loading(false);
                 obj.ensure_pump();
@@ -394,6 +520,8 @@ impl ChatList {
             glib::timeout_future(std::time::Duration::from_millis(50)).await;
         }
         imp.want_all.set(false);
+        // The caller reads the list next.
+        self.flush();
     }
 
     fn is_active(&self) -> bool {
@@ -487,6 +615,11 @@ impl ChatList {
         }
     }
 
+    /// Notes the place TDLib gives `chat` in this list. The list itself
+    /// changes later, in [`Self::flush`]: while chats are loaded TDLib sends
+    /// several positions per chat and thousands in all, and a list view pays
+    /// for every `items-changed` with row work. Until the flush the model
+    /// keeps showing the previous, consistent state.
     pub(crate) fn update_chat_position(
         &self,
         chat: &model::Chat,
@@ -495,76 +628,90 @@ impl ChatList {
         let _timer = crate::utils::stall_stats::scope("chat_list.position");
         let imp = self.imp();
 
-        let chat_id = chat.id();
-        let new_key = (-position.order, chat_id);
-
-        // O(1) lookup of the chat's current key (if it is already in this list).
-        let old_key = imp
-            .index
-            .borrow()
-            .get(&chat_id)
-            .map(|order| (*order, chat_id));
-
-        match old_key {
-            // Same position: nothing moved, so update the item in place and skip the
-            // remove/re-add churn that would needlessly recycle the row widget.
-            Some(old_key) if position.order != 0 && old_key == new_key => {
-                // Clone out and drop the borrow before `update()`, which notifies and
-                // could re-enter this list.
-                let item = {
-                    let list = imp.list.borrow();
-                    list[position_of(&list, old_key)].item.clone()
-                };
-                item.update(position);
-            }
-            // `order == 0` means the chat is no longer part of this list.
-            Some(old_key) if position.order == 0 => {
-                let old_pos = {
-                    let mut list = imp.list.borrow_mut();
-                    let pos = position_of(&list, old_key);
-                    list.remove(pos);
-                    pos
-                };
-                imp.index.borrow_mut().remove(&chat_id);
-                self.items_changed(old_pos as u32, 1, 0);
-            }
-            // The chat moved. Emit a minimal remove + insert (not a single items_changed
-            // spanning the whole moved range) so GtkListView only rebinds the moved row
-            // rather than every row between the old and new position on each update.
-            Some(old_key) => {
-                let (old_pos, item) = {
-                    let mut list = imp.list.borrow_mut();
-                    let old_pos = position_of(&list, old_key);
-                    (old_pos, list.remove(old_pos).item)
-                };
-                imp.index.borrow_mut().remove(&chat_id);
-                self.items_changed(old_pos as u32, 1, 0);
-
-                // `update()` and `insert_item()` both notify and could re-enter this list,
-                // so the borrow is already dropped by here.
-                item.update(position);
-                self.insert_item(new_key, item);
-            }
-            // A not-yet-tracked chat with `order == 0` is not part of this list, so
-            // there is nothing to insert.
-            None if position.order == 0 => {}
-            None => self.insert_item(new_key, model::ChatListItem::new(chat, position)),
+        let was_empty = {
+            let mut pending = imp.pending.borrow_mut();
+            let was_empty = pending.is_empty();
+            // The last position of a chat is the one that counts.
+            pending.insert(chat.id(), (chat.clone(), position.clone()));
+            was_empty
+        };
+        if was_empty {
+            UNFLUSHED.with(|lists| lists.borrow_mut().push(self.downgrade()));
+            FLUSH_SOURCE.with(|source| {
+                source.borrow_mut().get_or_insert_with(|| {
+                    glib::idle_add_local_full(FLUSH_PRIORITY, || {
+                        FLUSH_SOURCE.with(|source| source.take());
+                        Self::flush_all();
+                        glib::ControlFlow::Break
+                    })
+                });
+            });
         }
     }
 
-    fn insert_item(&self, key: SortKey, item: model::ChatListItem) {
+    /// Applies the pending position changes of every list: for whoever has
+    /// handled a burst of updates and is about to let a frame be drawn.
+    pub(crate) fn flush_all() {
+        // A flush may note new positions (a handler of `items-changed`):
+        // they wait for the next one.
+        let lists = UNFLUSHED.with(|lists| lists.take());
+        for list in lists.iter().filter_map(glib::WeakRef::upgrade) {
+            list.flush();
+        }
+    }
+
+    /// Applies the pending position changes of this list in one pass, with a
+    /// single `items-changed` for the range that differs. Rows of chats that
+    /// only moved keep their item, so a list view keeps their widgets.
+    pub(crate) fn flush(&self) {
         let imp = self.imp();
+        let pending = imp.pending.take();
+        if pending.is_empty() {
+            return;
+        }
+        let _timer = crate::utils::stall_stats::scope("chat_list.flush");
 
-        let position = {
-            let mut list = imp.list.borrow_mut();
-            // Keys are unique, so the binary search always reports the insert point.
-            let position = list.partition_point(|entry| entry.key < key);
-            list.insert(position, Entry { key, item });
-            position
-        };
-        imp.index.borrow_mut().insert(key.1, key.0);
+        let batch: Vec<(ChatId, i64)> = pending
+            .iter()
+            .map(|(chat_id, (_, position))| (*chat_id, position.order))
+            .collect();
+        // The items the batch creates: they are not to be told their
+        // position a second time below.
+        let mut created = vec![false; batch.len()];
+        let splice = apply_batch(
+            &mut imp.list.borrow_mut(),
+            &mut imp.index.borrow_mut(),
+            &batch,
+            |batch_index| {
+                created[batch_index] = true;
+                let (chat, position) = &pending[batch_index];
+                model::ChatListItem::new(chat, position)
+            },
+        );
+        if let Some(splice) = splice {
+            self.items_changed(
+                splice.position as u32,
+                splice.removed as u32,
+                splice.added as u32,
+            );
+        }
 
-        self.items_changed(position as u32, 0, 1);
+        // What a position says besides the order (the pin). After the
+        // `items-changed` and with no borrow held: it notifies, and a handler
+        // may look at this list.
+        for ((chat_id, (_, position)), created) in pending.iter().zip(created) {
+            if created || position.order == 0 {
+                continue;
+            }
+            let item = {
+                let Some(order) = imp.index.borrow().get(chat_id).copied() else {
+                    continue;
+                };
+                let list = imp.list.borrow();
+                list[position_of(&list, (order, *chat_id))].item.clone()
+            };
+            item.update(position);
+        }
     }
 
     pub(crate) async fn delete(&self) -> Result<(), ChatListError> {
@@ -620,6 +767,137 @@ mod tests {
 
         assert_eq!(chat_ids(&list), [1, 2, 3, 4]);
         assert_eq!(position_of(&list, (-10, 3)), 2);
+    }
+
+    /// The list as it was before the positions were batched: every update
+    /// applied at once, a move as a removal and an insertion.
+    #[derive(Default)]
+    struct Naive {
+        list: Vec<Entry<u32>>,
+        next_item: u32,
+    }
+
+    impl Naive {
+        fn update(&mut self, chat_id: ChatId, order: i64) {
+            let old = self.list.iter().position(|entry| entry.item_chat() == chat_id);
+            let item = old.map(|position| self.list.remove(position).item);
+            if order == 0 {
+                return;
+            }
+            let item = item.unwrap_or_else(|| {
+                self.next_item += 1;
+                self.next_item
+            });
+            let key = (-order, chat_id);
+            let position = self.list.partition_point(|entry| entry.key < key);
+            self.list.insert(position, Entry { key, item });
+        }
+    }
+
+    impl<T> Entry<T> {
+        fn item_chat(&self) -> ChatId {
+            self.key.1
+        }
+    }
+
+    fn keys<T>(list: &[Entry<T>]) -> Vec<SortKey> {
+        list.iter().map(|entry| entry.key).collect()
+    }
+
+    /// Random position changes, batched in random portions, leave the list
+    /// in the order the naive model has, tell a consumer exactly what
+    /// changed, and keep the item of every chat that stayed in the list.
+    #[test]
+    fn batched_positions_match_updates_applied_one_by_one() {
+        let mut random = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = |below: u64| {
+            random = random
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (random >> 33) % below
+        };
+
+        for round in 0..200 {
+            let chats = 1 + next(60) as ChatId;
+            let mut naive = Naive::default();
+            let mut list: Vec<Entry<u32>> = Vec::new();
+            let mut index = HashMap::new();
+            let mut next_item = 1000;
+            // What a list view would hold: it only ever sees the splices.
+            let mut consumer: Vec<u32> = Vec::new();
+
+            for _ in 0..40 {
+                let mut batch: IndexMap<ChatId, i64> = IndexMap::new();
+                for _ in 0..next(if round % 4 == 0 { 3 } else { 50 }) {
+                    let chat_id = 1 + next(chats as u64) as ChatId;
+                    // Out of the list one time in six; few distinct orders,
+                    // so that chats tie and the chat id decides.
+                    let order = if next(6) == 0 { 0 } else { 1 + next(20) as i64 };
+                    naive.update(chat_id, order);
+                    batch.insert(chat_id, order);
+                }
+                let batch: Vec<(ChatId, i64)> = batch.into_iter().collect();
+
+                let before: HashMap<ChatId, u32> =
+                    list.iter().map(|entry| (entry.item_chat(), entry.item)).collect();
+                let old_items: Vec<u32> = list.iter().map(|entry| entry.item).collect();
+                let splice = apply_batch(&mut list, &mut index, &batch, |_| {
+                    next_item += 1;
+                    next_item
+                });
+                let new_items: Vec<u32> = list.iter().map(|entry| entry.item).collect();
+
+                assert_eq!(keys(&list), keys(&naive.list), "same order as one by one");
+                assert!(list.is_sorted_by_key(|entry| entry.key));
+                assert_eq!(index.len(), list.len());
+                assert!(list.iter().all(|entry| index[&entry.item_chat()] == entry.key.0));
+                for entry in &list {
+                    if let Some(item) = before.get(&entry.item_chat()) {
+                        assert_eq!(entry.item, *item, "a chat that stays keeps its item");
+                    }
+                }
+
+                match splice {
+                    None => assert_eq!(old_items, new_items),
+                    Some(Splice { position, removed, added }) => {
+                        consumer.splice(
+                            position..position + removed,
+                            new_items[position..position + added].iter().copied(),
+                        );
+                        // The smallest range: it starts and ends on a difference.
+                        assert_ne!(old_items.get(position), new_items.get(position));
+                        assert!(removed > 0 || added > 0);
+                        let (old_end, new_end) = (position + removed, position + added);
+                        assert_ne!(
+                            old_end.checked_sub(1).and_then(|last| old_items.get(last)),
+                            new_end.checked_sub(1).and_then(|last| new_items.get(last)),
+                        );
+                    }
+                }
+                assert_eq!(consumer, new_items, "the splice describes the change exactly");
+            }
+        }
+    }
+
+    #[test]
+    fn a_batch_reports_one_exact_range() {
+        let mut list = vec![entry(50, 1), entry(40, 2), entry(30, 3), entry(20, 4)];
+        let mut index: HashMap<ChatId, i64> = list.iter().map(|entry| (entry.key.1, entry.key.0)).collect();
+        let mut apply = |batch: &[(ChatId, i64)]| apply_batch(&mut list, &mut index, batch, |i| batch[i].0);
+
+        // The same order again: nothing to tell.
+        assert_eq!(apply(&[(2, 40)]), None);
+        // A chat that is not in the list leaves it: nothing either.
+        assert_eq!(apply(&[(9, 0)]), None);
+        // The third chat moves to the top: rows 0..=2 change places.
+        assert_eq!(apply(&[(3, 60)]), Some(Splice { position: 0, removed: 3, added: 3 }));
+        // Appended at the end, as while chats are loaded.
+        assert_eq!(apply(&[(5, 10), (6, 5)]), Some(Splice { position: 4, removed: 0, added: 2 }));
+        // One leaves in the middle, one enters at the end.
+        assert_eq!(apply(&[(2, 0), (7, 1)]), Some(Splice { position: 2, removed: 4, added: 4 }));
+        // A newer message in the first chat: a new order, the same place.
+        assert_eq!(apply(&[(3, 70)]), None);
+        assert_eq!(chat_ids(&list), [3, 1, 4, 5, 6, 7]);
     }
 
     fn pump(urgent: u32, want_all: bool, active: bool, len: usize) -> PumpStep {

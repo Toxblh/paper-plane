@@ -1,5 +1,10 @@
+use std::cell::Cell;
 use std::cell::OnceCell;
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::sync::OnceLock;
+use std::time::Duration;
+use std::time::Instant;
 
 use glib::clone;
 use glib::closure;
@@ -19,6 +24,20 @@ mod updates;
 
 pub(crate) use self::updates::timestamp_text;
 
+/// How long after a row fell behind off screen the catching up starts: a
+/// burst of updates is over by then, and each row is done once for it.
+const STALE_DELAY: Duration = Duration::from_millis(100);
+/// How long rows are brought up to date in one go while the main loop has
+/// nothing else to do; the next frame or update goes first after that.
+const STALE_SLICE: Duration = Duration::from_millis(2);
+
+thread_local! {
+    /// The rows that fell behind their chat while they were not on screen.
+    static STALE_ROWS: RefCell<VecDeque<glib::WeakRef<Row>>> = const { RefCell::new(VecDeque::new()) };
+    /// Whether the source that brings them up to date is waiting or running.
+    static STALE_SCHEDULED: Cell<bool> = const { Cell::new(false) };
+}
+
 mod imp {
     use super::*;
 
@@ -26,6 +45,9 @@ mod imp {
     #[template(resource = "/io/github/toxblh/strizh/ui/session/sidebar/row.ui")]
     pub(crate) struct Row {
         pub(super) item: glib::WeakRef<model::ChatListItem>,
+        /// What the row shows is behind its item: it was bound, or its chat
+        /// changed, while it was not on screen (see `defer_refresh`).
+        pub(super) stale: Cell<bool>,
         /// This row's context menu. Built lazily and parented to this row only:
         /// a popover shared between rows resolves its menu-model actions against
         /// the widget hierarchy captured at construction, so re-parenting it on
@@ -354,6 +376,14 @@ mod imp {
     }
 
     impl WidgetImpl for Row {
+        fn map(&self) {
+            // Before the children are mapped: they get their chat first.
+            if self.stale.get() {
+                self.obj().show_item();
+            }
+            self.parent_map();
+        }
+
         fn request_mode(&self) -> gtk::SizeRequestMode {
             self.content.request_mode()
         }
@@ -544,6 +574,9 @@ impl Row {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
+                    if obj.defers() {
+                        return;
+                    }
                     obj.update_status_stack();
                     obj.update_actions();
                 }
@@ -558,6 +591,9 @@ impl Row {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
+                    if obj.defers() {
+                        return;
+                    }
                     obj.update_status_stack();
                     obj.update_actions();
                 }
@@ -569,6 +605,9 @@ impl Row {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
+                    if obj.defers() {
+                        return;
+                    }
                     obj.update_status_stack();
                     obj.update_actions();
                 }
@@ -580,6 +619,9 @@ impl Row {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
+                    if obj.defers() {
+                        return;
+                    }
                     obj.update_status_stack();
                 }
             ),
@@ -590,6 +632,9 @@ impl Row {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
+                    if obj.defers() {
+                        return;
+                    }
                     obj.update_unread_reaction_icon();
                 }
             ),
@@ -600,6 +645,9 @@ impl Row {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
+                    if obj.defers() {
+                        return;
+                    }
                     obj.update_message_status_icon();
                 }
             ),
@@ -610,6 +658,9 @@ impl Row {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
+                    if obj.defers() {
+                        return;
+                    }
                     obj.update_message_status_icon();
                     obj.update_timestamp();
                     obj.update_subtitle_prefix_label();
@@ -625,6 +676,9 @@ impl Row {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
+                    if obj.defers() {
+                        return;
+                    }
                     obj.update_timestamp();
                     obj.update_subtitle_prefix_label();
                     obj.update_minithumbnail();
@@ -638,6 +692,9 @@ impl Row {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
+                    if obj.defers() {
+                        return;
+                    }
                     obj.update_subtitle_prefix_label();
                     obj.update_minithumbnail();
                     obj.update_subtitle_label();
@@ -650,6 +707,9 @@ impl Row {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
+                    if obj.defers() {
+                        return;
+                    }
                     obj.update_unread_count_style();
                 }
             ),
@@ -663,6 +723,9 @@ impl Row {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
+                    if obj.defers() {
+                        return;
+                    }
                     obj.update_unread_count_style();
                 }
             ),
@@ -673,6 +736,9 @@ impl Row {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
+                    if obj.defers() {
+                        return;
+                    }
                     obj.update_unread_count_style();
                 }
             ),
@@ -683,6 +749,9 @@ impl Row {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
+                    if obj.defers() {
+                        return;
+                    }
                     obj.update_unread_count_style();
                 }
             ),
@@ -694,7 +763,9 @@ impl Row {
         let forum_list_signal_group = glib::SignalGroup::new::<model::ForumTopicList>();
         let weak = self.downgrade();
         forum_list_signal_group.connect_local("items-changed", false, move |_| {
-            if let Some(obj) = weak.upgrade() {
+            if let Some(obj) = weak.upgrade()
+                && !obj.defers()
+            {
                 obj.update_forum_chips();
             }
             None
@@ -713,15 +784,79 @@ impl Row {
             return;
         }
 
+        // A recycled row starts at rest.
+        self.close_swipe(false);
+
+        self.imp().item.set(item);
+
+        if item.is_some() && !self.is_mapped() {
+            self.defer_refresh();
+        } else {
+            self.show_item();
+        }
+    }
+
+    /// Notes that the row is behind its item and leaves the work for later.
+    ///
+    /// A row that is not mapped is in the page of another folder, or GTK is
+    /// about to put it into the list. Nobody sees it, and during a burst of
+    /// updates its chat changes several times, so it shows its item when it
+    /// is mapped, or once the main loop has been idle for a moment, whichever
+    /// comes first (AGENTS.md, "Virtualized lists and off-screen work").
+    fn defer_refresh(&self) {
+        if self.imp().stale.replace(true) {
+            return;
+        }
+        STALE_ROWS.with(|rows| rows.borrow_mut().push_back(self.downgrade()));
+        if STALE_SCHEDULED.replace(true) {
+            return;
+        }
+        glib::timeout_add_local_full(STALE_DELAY, glib::Priority::DEFAULT_IDLE, || {
+            glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, || {
+                let started = Instant::now();
+                loop {
+                    let Some(row) = STALE_ROWS.with(|rows| rows.borrow_mut().pop_front()) else {
+                        STALE_SCHEDULED.set(false);
+                        return glib::ControlFlow::Break;
+                    };
+                    // Mapped meanwhile, unbound or gone: nothing to do.
+                    if let Some(row) = row.upgrade().filter(|row| row.imp().stale.get()) {
+                        row.show_item();
+                    }
+                    if started.elapsed() >= STALE_SLICE {
+                        return glib::ControlFlow::Continue;
+                    }
+                }
+            });
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// Whether a change of the chat has to wait because the row is not on
+    /// screen; it is noted then (see [`Self::defer_refresh`]).
+    fn defers(&self) -> bool {
+        if self.imp().stale.get() {
+            return true;
+        }
+        if self.is_mapped() || self.item().is_none() {
+            return false;
+        }
+        self.defer_refresh();
+        true
+    }
+
+    /// Makes the row show its item (or nothing, for none).
+    fn show_item(&self) {
+        let imp = self.imp();
+        let item = self.item();
+        let item = item.as_ref();
+        imp.stale.set(false);
+
         let _timer = utils::stall_stats::scope(if item.is_some() {
             "sidebar.row.bind"
         } else {
             "sidebar.row.unbind"
         });
-        let imp = self.imp();
-
-        // A recycled row starts at rest.
-        self.close_swipe(false);
 
         imp.item_signal_group.get().unwrap().set_target(item);
         imp.chat_signal_group
@@ -732,8 +867,6 @@ impl Row {
             .get()
             .unwrap()
             .set_target(item.map(|i| i.chat_().session_()).as_ref());
-
-        imp.item.set(item);
 
         self.update_message_status_icon();
         self.update_timestamp();

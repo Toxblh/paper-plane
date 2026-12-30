@@ -141,7 +141,7 @@ impl super::Row {
                 } else if let Some(last_message) =
                     chat.last_message().map(|m| strings::message_content(&m))
                 {
-                    label.set_text(Some(&last_message));
+                    label.set_text(Some(preview(&last_message)));
                     label.add_css_class("dim-label");
                     label.remove_css_class("accent");
                 } else {
@@ -243,6 +243,19 @@ impl super::Row {
     fn update_mark_as_unread_actions(&self, unread: bool, read: bool) {
         self.action_set_enabled("sidebar-row.mark-as-unread", unread);
         self.action_set_enabled("sidebar-row.mark-as-read", read);
+    }
+}
+
+/// More than the two lines of the widest sidebar show. A message can be
+/// four thousand characters in one paragraph, and Pango shapes a paragraph
+/// to its end before it breaks the first line, each time the row is measured.
+const PREVIEW_CHARS: usize = 512;
+
+/// The part of a message text the row can show.
+fn preview(text: &str) -> &str {
+    match text.char_indices().nth(PREVIEW_CHARS) {
+        Some((end, _)) => &text[..end],
+        None => text,
     }
 }
 
@@ -576,6 +589,15 @@ impl super::Row {
 #[cfg(test)]
 mod tests {
     use super::forum_chip_topics;
+    use super::preview;
+
+    #[test]
+    fn a_preview_is_cut_between_characters() {
+        assert_eq!(preview("короткое 👍"), "короткое 👍");
+        let long = "я👍".repeat(600);
+        assert_eq!(preview(&long).chars().count(), super::PREVIEW_CHARS);
+        assert!(long.starts_with(preview(&long)));
+    }
 
     #[test]
     fn chips_lead_with_last_message_topic_then_recency() {

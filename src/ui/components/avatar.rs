@@ -217,7 +217,30 @@ impl Avatar {
         let imp = self.imp();
         imp.hold.take();
         imp.shown.set(None);
+        if imp.avatar.custom_image().is_none() {
+            return;
+        }
         imp.avatar.set_custom_image(gdk::Paintable::NONE);
+        // While it had a picture the avatar did not size its initials (see
+        // `set_item`); taking the picture away does not make it, this does.
+        if imp.avatar.shows_initials() {
+            imp.avatar.set_show_initials(false);
+            imp.avatar.set_show_initials(true);
+        }
+    }
+
+    /// The decoded picture of the item, if it is at hand.
+    fn cached_image(&self) -> Option<gdk::Texture> {
+        let item = self.item()?;
+        let (avatar, session) = if let Some(user) = item.downcast_ref::<model::User>() {
+            (user.avatar(), user.session_())
+        } else {
+            let chat = item.downcast_ref::<model::Chat>()?;
+            (chat.avatar(), chat.session_())
+        };
+        let pixel_size = self.pixel_size();
+        let key = TextureKey::new(session.client_().id(), avatar?.0.id, (pixel_size, pixel_size));
+        texture_cache::cached(Pool::Avatars, &key)
     }
 
     /// Shows the avatar picture. A texture that is already decoded — by this
@@ -396,8 +419,17 @@ impl Avatar {
 
         imp.item.replace(item);
 
-        self.update_display_name();
-        self.update_avatar();
+        // With a picture in place `AdwAvatar` skips the initials, and sizing
+        // them is a Pango layout per avatar: most of what binding a chat row
+        // cost. So a picture that is already decoded (the chat is on screen
+        // in another folder, or was a moment ago) goes in before the name.
+        if self.cached_image().is_some() {
+            self.update_avatar();
+            self.update_display_name();
+        } else {
+            self.update_display_name();
+            self.update_avatar();
+        }
 
         self.notify("item");
     }

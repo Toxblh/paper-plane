@@ -331,6 +331,30 @@ mod imp {
             obj.notify_session();
         }
 
+        /// Gives the rail of chats beside the forum topics its model while
+        /// it is on screen, and takes it away otherwise.
+        ///
+        /// The rail is a list view of the selected folder. With the model
+        /// always set it made up to 200 avatar rows for every folder
+        /// switched to, and took part in every change of that folder's
+        /// chats, on a phone too, where it is never shown.
+        fn sync_chat_rail(&self) {
+            let list = self
+                .chat_rail
+                .is_mapped()
+                .then(|| self.folder_bar.selected_chat_list())
+                .flatten();
+            let shown = self
+                .chat_rail
+                .model()
+                .and_downcast::<gtk::SingleSelection>()
+                .and_then(|selection| selection.model());
+            if shown != list.clone().and_upcast::<gtk::gio::ListModel>() {
+                self.chat_rail
+                    .set_model(list.map(|list| gtk::SingleSelection::new(Some(list))).as_ref());
+            }
+        }
+
         #[template_callback]
         fn rail_activate(&self, pos: u32) {
             let Some(item) = self
@@ -482,10 +506,24 @@ mod imp {
                 clone!(
                     #[weak]
                     obj,
-                    move |_, _| obj.imp().update_loading_shimmer()
+                    move |_, _| {
+                        obj.imp().update_loading_shimmer();
+                        obj.imp().sync_chat_rail();
+                    }
                 ),
             );
             self.update_loading_shimmer();
+
+            self.chat_rail.connect_map(clone!(
+                #[weak]
+                obj,
+                move |_| obj.imp().sync_chat_rail()
+            ));
+            self.chat_rail.connect_unmap(clone!(
+                #[weak]
+                obj,
+                move |_| obj.imp().sync_chat_rail()
+            ));
 
             // The tab indicator travels with a folder swipe.
             let folder_bar = self.folder_bar.get();

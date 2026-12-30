@@ -374,13 +374,11 @@ template $PaplSidebar: Widget {
                   width-request: 54;
                   hscrollbar-policy: never;
 
+                  // Its model, the chats of the selected folder, is set
+                  // while it is on screen only (`sync_chat_rail`).
                   ListView chat_rail {
                     single-click-activate: true;
                     activate => $rail_activate() swapped;
-
-                    model: Gtk.SingleSelection {
-                      model: bind folder_bar.selected-chat-list;
-                    };
 
                     factory: BuilderListItemFactory {
                       template ListItem {

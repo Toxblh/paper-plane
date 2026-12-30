@@ -86,12 +86,41 @@ pub(crate) fn is_supported(grapheme: &str) -> bool {
     lookup(grapheme).is_some()
 }
 
+/// Whether `text` may hold an emoji that has a picture. A look at its bytes
+/// that is never wrong about "no" (the tests go through the whole table):
+/// every sequence with a picture has a character outside the basic plane
+/// (lead byte 0xF0), or one of U+203C..U+2BFF or the four of U+3030..U+3299,
+/// or needs the selector U+FE0F (©, ® and the keycaps).
+///
+/// Dashes, ellipses, typographic quotes (U+2010..U+203B), currency signs
+/// (U+2080..U+20BF) and CJK text, which share the three-byte lead bytes, are
+/// told apart here, so that such a text is not cut into grapheme clusters
+/// and looked up for nothing.
+fn may_have_pictures(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.iter().enumerate().any(|(index, byte)| {
+        let (second, third) = (bytes.get(index + 1), bytes.get(index + 2));
+        match byte {
+            0xF0.. => true,
+            0xE2 => match second {
+                Some(0x80) => third == Some(&0xBC),
+                Some(0x82) => false,
+                _ => true,
+            },
+            0xE3 => matches!(
+                (second, third),
+                (Some(0x80), Some(0xB0 | 0xBD)) | (Some(0x8A), Some(0x97 | 0x99))
+            ),
+            0xEF => second == Some(&0xB8) && third == Some(&0x8F),
+            _ => false,
+        }
+    })
+}
+
 /// The emoji of `text` that have a picture: `(start, end, picture)` in bytes.
 pub(crate) fn find_in_text(text: &str) -> Vec<(usize, usize, Cell16)> {
-    // Every emoji sequence has a character of three or four UTF-8 bytes (a
-    // lead byte from 0xE2 on); Latin and Cyrillic text has none, and that is
-    // all this costs a message without emoji.
-    if !text.bytes().any(|byte| byte >= 0xE2) {
+    // All this costs a text without emoji, which most are.
+    if !may_have_pictures(text) {
         return Vec::new();
     }
     text.grapheme_indices(true)
@@ -624,6 +653,20 @@ mod tests {
     #[test]
     fn emoji_are_found_in_text() {
         assert!(find_in_text("").is_empty());
+        // Texts the byte test lets through without a closer look.
+        for plain in ["", "Hello, мир! 123 #tag", "Да — нет… «так» ‘и’ “так” — 5 за 100 ₽", "日本語、「テキスト」。"] {
+            assert!(!may_have_pictures(plain), "{plain}");
+        }
+        // It must not hide a single picture of the table.
+        for (sequence, cell) in table::CELLS {
+            let text = if table::POSTFIX_REQUIRED.contains(cell) {
+                format!("{sequence}{EMOJI_SELECTOR}")
+            } else {
+                (*sequence).to_owned()
+            };
+            assert!(lookup(&text).is_some(), "{text}");
+            assert!(may_have_pictures(&text), "{text}");
+        }
         assert!(find_in_text("Hello, мир! 123 #tag").is_empty());
         assert!(find_in_text("日本語のテキスト").is_empty());
 
