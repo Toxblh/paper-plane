@@ -1316,11 +1316,12 @@ mod sampler {
                 }
                 0
             }
-            // SAFETY: a lookup by name, then a walk over the loaded objects
-            // with a callback that only reads them.
+            // SAFETY: a read of the auxiliary vector, then a walk over the
+            // loaded objects with a callback that only reads them.
             unsafe {
-                // A function the loader itself exports.
-                let inside = libc::dlsym(libc::RTLD_DEFAULT, c"_dl_find_object".as_ptr()) as usize;
+                // Where the kernel mapped the loader. (Not the address of a
+                // function it exports: the C library exports the same names.)
+                let inside = libc::getauxval(libc::AT_BASE) as usize;
                 if inside == 0 {
                     return (0, 0);
                 }
@@ -1331,6 +1332,20 @@ mod sampler {
         }
         #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
         (0, 0)
+    }
+
+    #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn loader_bounds_are_the_loaders_not_the_c_librarys() {
+        let (low, high) = loader_bounds();
+        // SAFETY: a read of the auxiliary vector.
+        let base = unsafe { libc::getauxval(libc::AT_BASE) } as usize;
+        // A statically linked test binary has no loader.
+        if base != 0 {
+            assert!((low..high).contains(&base));
+            assert!(!(low..high).contains(&(libc::getpid as *const () as usize)));
+            assert!(!(low..high).contains(&(loader_bounds as *const () as usize)));
+        }
     }
 
     /// The lowest and the end address of the calling thread's stack; (0, 0)
