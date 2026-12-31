@@ -217,7 +217,7 @@ fn now_ns() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_nanos() as u64 + 1
 }
 
-fn thread_cpu_ns() -> u64 {
+pub(crate) fn thread_cpu_ns() -> u64 {
     let mut time = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -1182,6 +1182,9 @@ mod sampler {
     /// The bounds of the main thread's stack, for the frame pointer walk.
     static STACK_LOW: AtomicUsize = AtomicUsize::new(0);
     static STACK_HIGH: AtomicUsize = AtomicUsize::new(0);
+    /// Where the dynamic loader's code is mapped; 0, 0 when unknown.
+    static LOADER_LOW: AtomicUsize = AtomicUsize::new(0);
+    static LOADER_HIGH: AtomicUsize = AtomicUsize::new(0);
 
     /// The number of the sample asked for, and of the one delivered.
     static REQUESTED: AtomicU32 = AtomicU32::new(0);
@@ -1230,6 +1233,9 @@ mod sampler {
             let (low, high) = stack_bounds();
             STACK_LOW.store(low, Relaxed);
             STACK_HIGH.store(high, Relaxed);
+            let (low, high) = loader_bounds();
+            LOADER_LOW.store(low, Relaxed);
+            LOADER_HIGH.store(high, Relaxed);
 
             let mut old: libc::sigaction = std::mem::zeroed();
             if libc::sigaction(libc::SIGPROF, std::ptr::null(), &mut old) != 0
@@ -1267,6 +1273,64 @@ mod sampler {
         }
         #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
         false
+    }
+
+    /// The lowest and the end address of the dynamic loader's segments;
+    /// (0, 0) when unknown.
+    ///
+    /// A sample that lands in the loader is of a symbol being bound on its
+    /// first call (`_dl_runtime_resolve`). The unwind tables do not lead out
+    /// of that trampoline (seen on aarch64 with glibc 2.43: gdb gives up
+    /// there too, and `_Unwind_Backtrace` read through a wild pointer and
+    /// took the process down, in three of some forty-five starts of the
+    /// demo with stacks on). Such a sample is walked by its frame records
+    /// instead.
+    fn loader_bounds() -> (usize, usize) {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        {
+            unsafe extern "C" fn visit(
+                info: *mut libc::dl_phdr_info,
+                _size: libc::size_t,
+                data: *mut c_void,
+            ) -> c_int {
+                // SAFETY: `data` is the array passed below; the loader's
+                // records are valid for the time of the call.
+                unsafe {
+                    let found = &mut *data.cast::<[usize; 3]>();
+                    let info = &*info;
+                    if info.dlpi_phdr.is_null() {
+                        return 0;
+                    }
+                    let headers = std::slice::from_raw_parts(info.dlpi_phdr, usize::from(info.dlpi_phnum));
+                    let (mut low, mut high) = (usize::MAX, 0usize);
+                    for header in headers.iter().filter(|header| header.p_type == libc::PT_LOAD) {
+                        let start = info.dlpi_addr as usize + header.p_vaddr as usize;
+                        low = low.min(start);
+                        high = high.max(start + header.p_memsz as usize);
+                    }
+                    if (low..high).contains(&found[0]) {
+                        found[1] = low;
+                        found[2] = high;
+                        return 1;
+                    }
+                }
+                0
+            }
+            // SAFETY: a lookup by name, then a walk over the loaded objects
+            // with a callback that only reads them.
+            unsafe {
+                // A function the loader itself exports.
+                let inside = libc::dlsym(libc::RTLD_DEFAULT, c"_dl_find_object".as_ptr()) as usize;
+                if inside == 0 {
+                    return (0, 0);
+                }
+                let mut found = [inside, 0usize, 0usize];
+                libc::dl_iterate_phdr(Some(visit), (&raw mut found).cast());
+                (found[1], found[2])
+            }
+        }
+        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+        (0, 0)
     }
 
     /// The lowest and the end address of the calling thread's stack; (0, 0)
@@ -1389,7 +1453,15 @@ mod sampler {
             let declined =
                 POLL_SINCE.load(SeqCst) != 0 || BUSY_SINCE.load(SeqCst) != FOR_STRETCH.load(SeqCst);
             if !declined {
-                if MODE.load(Relaxed) == MODE_CFI {
+                let in_loader = registers.is_some_and(|(pc, _, _)| {
+                    (LOADER_LOW.load(Relaxed)..LOADER_HIGH.load(Relaxed)).contains(&pc)
+                });
+                if in_loader {
+                    // See `loader_bounds`.
+                    if let Some((pc, fp, _)) = registers {
+                        count = walk_frame_pointers(pc, fp, 0);
+                    }
+                } else if MODE.load(Relaxed) == MODE_CFI {
                     // SAFETY: the callback only stores into `FRAMES`.
                     unsafe { _Unwind_Backtrace(trace, (&raw mut count).cast()) };
                     // The tables end at the interrupted function when it has
