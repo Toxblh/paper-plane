@@ -36,6 +36,9 @@ thread_local! {
     static STALE_ROWS: RefCell<VecDeque<glib::WeakRef<Row>>> = const { RefCell::new(VecDeque::new()) };
     /// Whether the source that brings them up to date is waiting or running.
     static STALE_SCHEDULED: Cell<bool> = const { Cell::new(false) };
+    /// The width GTK last asked a row's height for: what a row that is not
+    /// on screen is measured at ahead of time (`premeasure`).
+    static MEASURED_FOR: Cell<Option<i32>> = const { Cell::new(None) };
 }
 
 mod imp {
@@ -394,6 +397,9 @@ mod imp {
 
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let _perf = perf::timer(perf::Stat::RowMeasure);
+            if orientation == gtk::Orientation::Vertical {
+                MEASURED_FOR.set(Some(for_size));
+            }
             self.content.measure(orientation, for_size)
         }
 
@@ -809,6 +815,7 @@ impl Row {
                     // Mapped meanwhile, unbound or gone: nothing to do.
                     if let Some(row) = row.upgrade().filter(|row| row.imp().stale.get()) {
                         row.show_item();
+                        row.premeasure();
                     }
                     if started.elapsed() >= STALE_SLICE {
                         return glib::ControlFlow::Continue;
@@ -817,6 +824,28 @@ impl Row {
             });
             glib::ControlFlow::Break
         });
+    }
+
+    /// Measures a row that was just brought up to date off screen, the way
+    /// the list will when it shows it.
+    ///
+    /// The list asks every row it keeps for its size before it places the
+    /// ones on screen, and a row whose texts changed has to compute it: its
+    /// styles, if it is new, and the layout of each text (50 µs a row on a
+    /// laptop core, twice; 3 ms for a folder page in the frame that first
+    /// shows it). GTK keeps the answer per width, so asked here, in idle
+    /// time, the frame gets it for nothing. A width that changed meanwhile
+    /// only means the list computes it after all.
+    fn premeasure(&self) {
+        let Some(for_size) = MEASURED_FOR.get() else {
+            return;
+        };
+        if perf::off("premeasure") || self.is_mapped() || self.parent().is_none() {
+            return;
+        }
+        let _perf = perf::timer(perf::Stat::Premeasure);
+        let _ = self.measure(gtk::Orientation::Horizontal, -1);
+        let _ = self.measure(gtk::Orientation::Vertical, for_size);
     }
 
     /// Whether a change of the chat has to wait because the row is not on

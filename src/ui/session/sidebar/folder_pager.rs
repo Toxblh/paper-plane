@@ -215,11 +215,13 @@ mod imp {
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            perf::note_activity();
             let _timer = perf::timer(perf::Stat::PagerSnapshot);
             self.parent_snapshot(snapshot);
         }
 
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            perf::note_activity();
             let _timer = perf::timer(perf::Stat::PagerAllocate);
             let mirror = if self.obj().direction() == gtk::TextDirection::Rtl {
                 -1.0
@@ -373,15 +375,30 @@ mod imp {
                         if imp.side.get() != 0 || !obj.is_mapped() {
                             return;
                         }
-                        let missing = [1, -1].into_iter().find_map(|step| {
-                            let list = imp.neighbour(step)?;
-                            let cached = imp
-                                .pages
-                                .borrow()
-                                .iter()
-                                .any(|page| page.chat_list().as_ref() == Some(&list));
-                            (!cached).then_some(list)
-                        });
+                        // The neighbours first, then the folders further
+                        // away, while there is room: a page made ahead is
+                        // shown for the price of an allocation, one that is
+                        // not styles and measures some thirty rows in the
+                        // frame that shows it. No page is taken from a
+                        // nearer folder for a farther one.
+                        let reach: i8 = if perf::off("prepare-all") {
+                            1
+                        } else {
+                            MAX_PAGES as i8
+                        };
+                        let room = imp.pages.borrow().len() < MAX_PAGES;
+                        let missing = (1..=reach)
+                            .flat_map(|distance| [distance, -distance])
+                            .filter(|step| room || step.abs() == 1)
+                            .find_map(|step| {
+                                let list = imp.neighbour(step)?;
+                                let cached = imp
+                                    .pages
+                                    .borrow()
+                                    .iter()
+                                    .any(|page| page.chat_list().as_ref() == Some(&list));
+                                (!cached).then_some(list)
+                            });
                         if let Some(list) = missing {
                             let _timer = crate::utils::stall_stats::scope("sidebar.page.prepare");
                             imp.page_for(&list);

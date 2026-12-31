@@ -6,6 +6,7 @@ mod folder_pager;
 mod mini_thumbnail;
 mod perf;
 mod row;
+mod row_pool;
 mod search;
 mod selection;
 mod swipe;

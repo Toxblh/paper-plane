@@ -22,7 +22,7 @@ template $PaplSidebarChatList: Widget {
            200 row widgets alive whatever its height, the grid view 30 per
            column. Building a row costs about 3 ms on a phone, and every
            folder switch builds them all. */
-        GridView {
+        GridView grid {
           min-columns: 1;
           max-columns: 1;
           single-click-activate: true;
@@ -34,13 +34,8 @@ template $PaplSidebarChatList: Widget {
             hide-selection: bind template.compact;
           };
 
-          factory: BuilderListItemFactory {
-            template ListItem {
-              child: $PaplSidebarRow {
-                item: bind template.item;
-              };
-            }
-          };
+          /* The factory is set in code: it hands out rows from the pool
+             (row_pool.rs) instead of building one per list item. */
 
           styles [
             "navigation-sidebar",

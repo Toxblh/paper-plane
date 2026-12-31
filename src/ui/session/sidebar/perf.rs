@@ -12,6 +12,9 @@
 //! cat "$CACHE_DIR/sidebar-bench.txt"
 //! ```
 //!
+//! With 0 pixels nothing is scrolled: the frames of whatever else happens
+//! meanwhile (a folder switch, new messages) are recorded.
+//!
 //! Unlike `auto-bench-list` it moves the list by a fixed distance per frame
 //! instead of per second, so a frame does the same work whatever the rate
 //! frames come at (a window nobody can see gets about five a second on
@@ -40,6 +43,9 @@ use crate::utils;
 /// name there, to compare with and without it on one build.
 ///
 /// - `early-style`: rows get their style contexts when they are made
+/// - `pool`: rows are built ahead and kept (`row_pool.rs`)
+/// - `premeasure`: rows brought up to date off screen are measured there
+/// - `prepare-all`: pages are made ahead for the two neighbours only
 pub(crate) fn off(what: &str) -> bool {
     thread_local! {
         static OFF: Vec<String> = std::env::var("PAPER_PLANE_SIDEBAR_OFF")
@@ -66,9 +72,18 @@ pub(crate) enum Stat {
     RowMeasure,
     RowAllocate,
     RowSnapshot,
+    /// The row pool (`row_pool.rs`): a spare row handed out, a row built
+    /// in the frame because there was none, a spare row built in idle time,
+    /// and a spare row that turned out to be in use.
+    PoolHit,
+    PoolMiss,
+    PoolBuild,
+    PoolBad,
+    /// A row measured ahead of the frame that shows it.
+    Premeasure,
 }
 
-const STATS: usize = Stat::RowSnapshot as usize + 1;
+const STATS: usize = Stat::Premeasure as usize + 1;
 
 const NAMES: [&str; STATS] = [
     "row.setup",
@@ -79,6 +94,11 @@ const NAMES: [&str; STATS] = [
     "row.measure",
     "row.allocate",
     "row.snapshot",
+    "pool.hit",
+    "pool.miss",
+    "pool.build",
+    "pool.bad",
+    "premeasure",
 ];
 
 thread_local! {
@@ -88,11 +108,29 @@ thread_local! {
     static LONGEST: [Cell<u64>; STATS] = const { [const { Cell::new(0) }; STATS] };
 }
 
-fn count(stat: Stat) {
+pub(crate) fn count(stat: Stat) {
     COUNTS.with(|counts| {
         let cell = &counts[stat as usize];
         cell.set(cell.get() + 1);
     });
+}
+
+thread_local! {
+    /// When the chat list last moved or was drawn.
+    static ACTIVITY: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Notes that the chat list is being laid out or drawn: work that can wait
+/// stays out of the way for a moment (see [`since_activity`]).
+pub(crate) fn note_activity() {
+    ACTIVITY.set(Some(Instant::now()));
+}
+
+/// How long ago the chat list was last laid out or drawn.
+pub(crate) fn since_activity() -> std::time::Duration {
+    ACTIVITY
+        .get()
+        .map_or(std::time::Duration::MAX, |at| at.elapsed())
 }
 
 /// Adds the time until it is dropped, and one event.
@@ -151,11 +189,37 @@ fn format_counters(since: &Snapshot, frames: usize) -> String {
     out
 }
 
+impl Default for Frame {
+    fn default() -> Self {
+        Self {
+            wall: [0; 3],
+            cpu: [0; 3],
+            setups: 0,
+            binds: 0,
+            inside: [(0, 0); STATS],
+        }
+    }
+}
+
+fn rows_so_far() -> (u64, u64) {
+    COUNTS.with(|counts| {
+        (
+            counts[Stat::RowSetup as usize].get(),
+            counts[Stat::RowBind as usize].get(),
+        )
+    })
+}
+
 /// One frame of a run: wall and CPU nanoseconds of its three phases.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Frame {
     wall: [u64; 3],
     cpu: [u64; 3],
+    /// Rows made and rows brought up to date since the frame before.
+    setups: u64,
+    binds: u64,
+    /// What the counters gained inside the frame: events and nanoseconds.
+    inside: [(u32, u32); STATS],
 }
 
 fn summary(values: &mut [f64]) -> String {
@@ -213,6 +277,30 @@ fn report(frames: &[Frame], pixels: f64, since: &Snapshot, turns: u32) -> String
             out.push_str(&format!("phase {phase} {name} {}\n", summary(&mut values)));
         }
     }
+    // The frames that took longest, with what the list did before them.
+    let mut order: Vec<usize> = (0..frames.len()).collect();
+    order.sort_by(|a, b| total(&frames[*b], true).total_cmp(&total(&frames[*a], true)));
+    for index in order.into_iter().take(6) {
+        let frame = &frames[index];
+        out.push_str(&format!(
+            "worst frame {index:>5} cpu_ms {:.3} update {:.3} layout {:.3} paint {:.3} wall_ms {:.3} rows_made {} rows_bound {}\n",
+            total(frame, true),
+            ms(frame.cpu[0]),
+            ms(frame.cpu[1]),
+            ms(frame.cpu[2]),
+            total(frame, false),
+            frame.setups,
+            frame.binds,
+        ));
+        let inside: Vec<String> = (0..STATS)
+            .filter(|stat| frame.inside[*stat].0 > 0)
+            .map(|stat| {
+                let (n, ns) = frame.inside[stat];
+                format!("{}={}/{:.3}", NAMES[stat], n, f64::from(ns) / 1e6)
+            })
+            .collect();
+        out.push_str(&format!("      inside (n/ms): {}\n", inside.join(" ")));
+    }
     out.push_str(&format_counters(since, frames.len()));
     out
 }
@@ -249,6 +337,10 @@ pub(crate) fn run(root: &gtk::Widget, pixels: f64, count: usize) {
         frames: Vec<Frame>,
         current: Frame,
         mark: Option<(Instant, u64)>,
+        /// The counters when the frame began.
+        began: Snapshot,
+        /// Rows made and bound when the frame before ended.
+        rows: (u64, u64),
         direction: f64,
         turns: u32,
         since: Snapshot,
@@ -258,6 +350,8 @@ pub(crate) fn run(root: &gtk::Widget, pixels: f64, count: usize) {
         frames: Vec::with_capacity(count),
         current: Frame::default(),
         mark: None,
+        began: snapshot(),
+        rows: rows_so_far(),
         direction: 1.0,
         turns: 0,
         since: snapshot(),
@@ -280,6 +374,7 @@ pub(crate) fn run(root: &gtk::Widget, pixels: f64, count: usize) {
             move |_| {
                 let mut run = run.borrow_mut();
                 run.current = Frame::default();
+                run.began = snapshot();
                 run.mark = Some((Instant::now(), utils::stall_stats::thread_cpu_ns()));
             }
         }),
@@ -301,7 +396,18 @@ pub(crate) fn run(root: &gtk::Widget, pixels: f64, count: usize) {
                 lap(&run, 2);
                 let mut run = run.borrow_mut();
                 if run.mark.take().is_some() {
-                    let frame = run.current;
+                    let rows = rows_so_far();
+                    let mut frame = run.current;
+                    frame.setups = rows.0 - run.rows.0;
+                    frame.binds = rows.1 - run.rows.1;
+                    let now = snapshot();
+                    frame.inside = std::array::from_fn(|stat| {
+                        (
+                            (now.counts[stat] - run.began.counts[stat]) as u32,
+                            (now.nanos[stat] - run.began.nanos[stat]) as u32,
+                        )
+                    });
+                    run.rows = rows;
                     run.frames.push(frame);
                 }
             }
@@ -345,7 +451,7 @@ pub(crate) fn parse(parameter: &str) -> Option<(f64, usize)> {
         .trim()
         .parse::<f64>()
         .ok()
-        .filter(|v| v.is_finite() && *v != 0.0)?;
+        .filter(|v| v.is_finite())?;
     let frames = frames.trim().parse::<usize>().ok().filter(|v| *v > 0)?;
     Some((pixels, frames))
 }
@@ -358,7 +464,7 @@ mod tests {
     fn the_parameter_is_pixels_and_frames() {
         assert_eq!(parse("12.5:600"), Some((12.5, 600)));
         assert_eq!(parse(" 25 : 10 "), Some((25.0, 10)));
-        assert_eq!(parse("0:600"), None);
+        assert_eq!(parse("0:600"), Some((0.0, 600)));
         assert_eq!(parse("12.5"), None);
         assert_eq!(parse("12.5:0"), None);
         assert_eq!(parse("x:1"), None);
@@ -368,6 +474,8 @@ mod tests {
     fn every_counter_has_a_name() {
         assert_eq!(NAMES.len(), STATS);
         assert_eq!(NAMES[Stat::RowSnapshot as usize], "row.snapshot");
+        assert_eq!(NAMES[Stat::PoolBad as usize], "pool.bad");
+        assert_eq!(NAMES[Stat::Premeasure as usize], "premeasure");
         assert_eq!(NAMES[Stat::PagerAllocate as usize], "pager.allocate");
     }
 

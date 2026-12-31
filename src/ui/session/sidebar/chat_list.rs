@@ -10,6 +10,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
+use super::row_pool;
 use super::swipe;
 use crate::model;
 use crate::ui;
@@ -75,6 +76,8 @@ mod imp {
         /// paged from there (`swipe.rs`).
         pub(super) press: Cell<(f64, f64, bool)>,
         #[template_child]
+        pub(super) grid: TemplateChild<gtk::GridView>,
+        #[template_child]
         pub(super) selection: TemplateChild<ui::SidebarSelection>,
         #[template_child]
         pub(super) stack: TemplateChild<gtk::Stack>,
@@ -122,6 +125,7 @@ mod imp {
             // are still attaching there is nothing bound to show yet.
             self.update_placeholder();
             self.setup_row_swipe();
+            self.setup_factory();
         }
 
         fn dispose(&self) {
@@ -143,6 +147,42 @@ mod imp {
     /// once it has moved clearly sideways from a place where rows swipe;
     /// until then, and for every other touch, the list scrolls as before.
     impl ChatList {
+        /// Rows come from the pool and go back to it, so a list that grows
+        /// or is scrolled from its top builds nothing in the frame, and a
+        /// row serves whichever folder page needs one.
+        fn setup_factory(&self) {
+            let factory = gtk::SignalListItemFactory::new();
+            factory.connect_setup(|_, item| {
+                if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+                    item.set_child(Some(&row_pool::take()));
+                }
+            });
+            factory.connect_bind(|_, item| {
+                if let Some(item) = item.downcast_ref::<gtk::ListItem>()
+                    && let Some(row) = item.child().and_downcast::<ui::SidebarRow>()
+                {
+                    row.set_item(item.item().and_downcast_ref::<model::ChatListItem>());
+                }
+            });
+            factory.connect_unbind(|_, item| {
+                if let Some(item) = item.downcast_ref::<gtk::ListItem>()
+                    && let Some(row) = item.child().and_downcast::<ui::SidebarRow>()
+                {
+                    row.set_item(None);
+                }
+            });
+            factory.connect_teardown(|_, item| {
+                if let Some(item) = item.downcast_ref::<gtk::ListItem>()
+                    && let Some(row) = item.child().and_downcast::<ui::SidebarRow>()
+                {
+                    item.set_child(gtk::Widget::NONE);
+                    row_pool::give(row);
+                }
+            });
+            self.grid.set_factory(Some(&factory));
+            row_pool::fill_later();
+        }
+
         fn setup_row_swipe(&self) {
             let obj = &*self.obj();
 
