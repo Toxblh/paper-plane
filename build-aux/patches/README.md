@@ -88,7 +88,14 @@ Nothing here touches system libraries. Where they are used:
   the profile: −1.9 ms in the picture channel, −1.5 ms in the text chat.
   The price: the frame that first shows a marked row draws it twice as
   dearly (3 frames over 16.7 ms in the picture channel where there were
-  none), which is why rows are not marked during a fling.
+  none), which is why rows are not marked during a fling. Since then the
+  patch makes at most one new image a frame (the other marked nodes are
+  drawn as they are until their turn), and the app marks only rows under
+  400 000 device pixels (`PAPER_PLANE_ROW_CACHE_PIXELS`): the image of a
+  row with a photo took 25–35 ms of the frame that first showed it. With
+  both, scrolling at finger speed has no frame over 16.7 ms in either chat
+  (longest 12–13 ms); the picture channel is back at p50 4.4 ms, the text
+  chat keeps its gain.
 - `0009-vulkan-keep-freed-device-memory.patch`: device memory that GSK
   frees is kept (48 MiB per memory type, `PP_GTK_VK_POOL_MB`) and handed
   out again for a request of the same size, sizes rounded up to four steps
@@ -121,6 +128,8 @@ patch this only says that it leaves everything else alone; the image
 itself was compared on the phone: a screenshot of a chat with the rows
 drawn from their images and one with the same rows drawn as they are
 differ in 0.4 % of the colour values, by at most 3 of 255.
+With one image a frame added to `0008` the suite was run the same way
+again: the same result for every test, with the two patches on and off.
 
 Tried and not kept:
 

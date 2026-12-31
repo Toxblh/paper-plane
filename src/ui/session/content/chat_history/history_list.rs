@@ -6,8 +6,8 @@
 //! `geometry.rs`. What this file adds to that:
 //!
 //! - Rows are realised (created or taken from the pool, bound, measured) one
-//!   at a time, nearest to the viewport first, for at most [`budget`] of
-//!   work per frame, in a tick callback. Only the rows the viewport itself
+//!   at a time, nearest to the viewport first, between frames (see
+//!   [`realise_between_frames`]). Only the rows the viewport itself
 //!   needs are realised at once, whatever they cost. The range that can be
 //!   scrolled is the realised rows, so a view cannot be scrolled into rows
 //!   that are not there: it rests at the edge until they are.
@@ -102,6 +102,28 @@ fn budget() -> i64 {
     })
 }
 
+/// Whether rows that are not on screen are realised between frames, in the
+/// time until the next one is due, and not in a tick callback inside the
+/// frame (`PAPER_PLANE_HISTORY_IDLE=0` for that).
+///
+/// A row costs 2 ms and more to realise (a long text or an album ten times
+/// that) and cannot be stopped half way, so inside a frame even one row is
+/// most of a 4 ms frame. Between frames the same work delays nothing as
+/// long as it ends before the next frame is due.
+fn realise_between_frames() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_number("PAPER_PLANE_HISTORY_IDLE").is_none_or(|value| value != 0.0))
+}
+
+/// The most one pause between frames is used for, in µs: what a 60 Hz
+/// display leaves of a frame that fits the budget.
+fn budget_between_frames() -> i64 {
+    10_000
+}
+
+/// How long before the next frame is due the work between frames stops.
+const FRAME_MARGIN_US: i64 = 1_500;
+
 /// How much is realised on each side of the viewport, in viewport heights
 /// (`PAPER_PLANE_HISTORY_AHEAD`).
 fn ahead_screens() -> f64 {
@@ -142,8 +164,15 @@ const MARK_REST_US: i64 = 120_000;
 const MARK_PERIOD_MS: u64 = 40;
 /// Rows are not marked while the view moves faster than this, in px/s.
 const MARK_MAX_SPEED: f64 = 1000.0;
-/// A row with more device pixels than this on a side is drawn as it is.
-const MARK_MAX_SIDE: f32 = 4096.0;
+/// A row with more device pixels than this is drawn as it is
+/// (`PAPER_PLANE_ROW_CACHE_PIXELS`). The frame that first shows a marked
+/// row draws it into its image, and for a row with a photo that frame was
+/// 25–35 ms on a OnePlus 6T, where a row of text adds nothing that could be
+/// measured. 400 000 is a row 150 logical pixels tall on that phone.
+fn mark_max_pixels() -> f32 {
+    static PIXELS: OnceLock<f32> = OnceLock::new();
+    *PIXELS.get_or_init(|| env_number("PAPER_PLANE_ROW_CACHE_PIXELS").map_or(400_000.0, |value| value.max(0.0) as f32))
+}
 
 /// What tells one content of a row from another: the addresses of the
 /// render nodes GTK keeps for the row's child. A snapshot takes a container
@@ -390,6 +419,8 @@ mod imp {
         /// Frames in which the view rested on an edge of the realised rows
         /// with more of the model behind it.
         pub(super) edge_frames: Cell<u32>,
+        /// The idle source that realises rows between two frames.
+        pub(super) between_frames: RefCell<Option<glib::SourceId>>,
         /// The timer that marks rows that have rested, see `row_cache`.
         pub(super) marker: RefCell<Option<glib::SourceId>>,
         /// Where the view was at the last move and when, and how fast
@@ -430,6 +461,7 @@ mod imp {
                 cost_log: Default::default(),
                 edge_frames: Default::default(),
                 marker: Default::default(),
+                between_frames: Default::default(),
                 speed_from: Default::default(),
                 speed: Default::default(),
                 marks: Default::default(),
@@ -575,6 +607,9 @@ mod imp {
             self.expire_pool();
             if let Some(marker) = self.marker.take() {
                 marker.remove();
+            }
+            if let Some(idle) = self.between_frames.take() {
+                idle.remove();
             }
             for item in self.rows.borrow().iter() {
                 item.forget_picture();
@@ -1419,7 +1454,7 @@ mod imp {
                     continue;
                 }
                 let bounds = content.bounds();
-                if bounds.width() * scale > MARK_MAX_SIDE || bounds.height() * scale > MARK_MAX_SIDE {
+                if bounds.width() * scale * bounds.height() * scale > mark_max_pixels() {
                     imp.live.take();
                     continue;
                 }
@@ -1437,9 +1472,15 @@ mod imp {
             if self.tick.borrow().is_some() || !self.obj().is_mapped() || !self.has_work() {
                 return;
             }
-            let id = self.obj().add_tick_callback(|obj, _| {
+            let id = self.obj().add_tick_callback(|obj, clock| {
                 let imp = obj.imp();
-                if imp.maintain() {
+                let more = if realise_between_frames() {
+                    imp.maintain_after_frame(clock);
+                    imp.has_work()
+                } else {
+                    imp.maintain(budget())
+                };
+                if more {
                     glib::ControlFlow::Continue
                 } else {
                     imp.tick.take();
@@ -1474,15 +1515,47 @@ mod imp {
             self.ahead_of(window) + window.page() * 2.0
         }
 
-        /// One frame's share of realising and dropping rows. Returns whether
-        /// more is left.
-        fn maintain(&self) -> bool {
+        /// Has the rows realised and dropped once this frame is done, in
+        /// the time left until the next one is due. The frame itself then
+        /// only places rows that are there.
+        fn maintain_after_frame(&self, clock: &gdk::FrameClock) {
+            if self.between_frames.borrow().is_some() {
+                return;
+            }
+            let frame_time = clock.frame_time();
+            let (interval, _) = clock.refresh_info(frame_time);
+            let due = frame_time + if interval > 0 { interval } else { 16_667 };
+            // Below the frame clock: after this frame's drawing.
+            let id = glib::idle_add_local_full(
+                glib::Priority::DEFAULT_IDLE,
+                clone!(
+                    #[weak(rename_to = obj)]
+                    self.obj(),
+                    #[upgrade_or]
+                    glib::ControlFlow::Break,
+                    move || {
+                        let imp = obj.imp();
+                        imp.between_frames.take();
+                        // Done a millisecond before the next frame is due;
+                        // one row whatever the time, or a slow frame would
+                        // leave the list without rows for good.
+                        let left = due - FRAME_MARGIN_US - glib::monotonic_time();
+                        imp.maintain(left.clamp(0, budget_between_frames()));
+                        glib::ControlFlow::Break
+                    }
+                ),
+            );
+            self.between_frames.replace(Some(id));
+        }
+
+        /// One share of realising and dropping rows, of about `budget` µs.
+        /// Returns whether more is left.
+        fn maintain(&self, budget: i64) -> bool {
             if self.lane.get() == 0 {
                 return false;
             }
             let start = glib::monotonic_time();
             self.rest_fresh();
-            let budget = budget();
             let value = self.current_value();
             let ahead = self.ahead();
             let mut realised = 0;

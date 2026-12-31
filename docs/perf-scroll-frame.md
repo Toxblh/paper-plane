@@ -202,3 +202,57 @@ No scenario fits 4 ms on this phone. What stops each:
 Not measured in this round: folder switch, opening a chat, going back, the
 picker panel, the message menu, typing, an incoming message. The counter
 for them is in the journal's frame statistics now.
+
+## Third round: rows between frames
+
+Same measuring as before (phone hardware, headless compositor, D-Bus-driven
+scroll); "before" is the build of the second round measured again on the
+same day. Each lever has a switch and was measured against it on one build.
+
+| Lever | Bucket before | Predicted | Measured |
+| --- | --- | --- | --- |
+| Rows realised between frames (`PAPER_PLANE_HISTORY_IDLE=0` puts them back in the frame) | Text fling: 373 of 827 frames over 4 ms before drawing started, 118 over 16.7 ms; realising is 24 % of the thread, 2.4 ms a frame | Text fling p50 7.2 → 5 ms, p95 20 → 10 ms; the frames over 4 ms before drawing nearly gone | Text fling p50 7.34 → 6.20, p95 20.7 → 11.0, over 16.7 ms 118 → 20, over 4 ms before drawing 373 → 44. Picture fling p95 23.8 → 13.3, max 77 → 34, over 16.7 ms 65 → 25. Frames more than 20 ms apart, text fling: 54 → 33 of 680. The p50 moved less than predicted: placing the new rows (map, first allocation) stays in the frame |
+| A row image only for rows under 400 000 device pixels, one new image a frame (`0008`; `PAPER_PLANE_ROW_CACHE_PIXELS`) | Picture channel at finger speed: 1–3 frames of 25–41 ms a run, each the first frame of a row with a photo | Those frames gone; the picture channel back to its frame without images (p50 about 4.4 ms) | Picture finger max 41.5 → 12.0 ms, over 16.7 ms 1 → 0; p50 3.16 → 4.42 ms, over 4 ms 159 → 437 of 588. Text finger max 19.6 → 13.2, over 16.7 ms 10 → 0 (with the lever above; 3 without it) |
+| Photos decoded to four bytes a pixel on the worker (`PAPER_PLANE_UPLOAD_FORMAT=0` keeps three) | From a profile of the first round: 6.6 % of the picture fling in GDK's conversion inside the upload | −6 % of the picture fling, the 20 ms frames of a photo's first draw gone | Nothing with the patched GTK: `gtk/0007` had already made that conversion a plain loop (0.68 % of the thread), and now it is a copy (0.74 %). The prediction was read off a profile older than `0007`. With `0007` off the app's change does the same as the patch: picture fling over 16.7 ms 45 → 23, p95 17.7 → 14.3, max 44.5 → 31.8. It stays for GTK without our patches |
+
+What the row image costs was the wrong way round for photos: an image of a
+row with a photo is 0.5–1.5 megapixels, making it takes 25–35 ms of the
+frame that first shows the row, and GTK drops a row's render nodes when the
+row is unmapped, so there is no node to make an image of before the row is
+on screen. A key of message, width and state instead of the node would let
+an image outlive the unmapping, but the renderer can only be given a node,
+and the first image would still be made in a frame. So rows with photos are
+drawn as they are; `PAPER_PLANE_ROW_CACHE_PIXELS=1e9` gives the old
+behaviour.
+
+The decoded pictures in memory are now 4 bytes a pixel where an opaque one
+was 3; the byte budget of the pool is the same, so it holds an eighth fewer
+pictures (8 bytes a pixel with the renderer's copy, 7 before).
+
+Work per frame after this round, one run (`gaps` are frames that came more
+than 20 ms after the one before):
+
+| Scenario | p50 | p95 | max | over 16.7 ms | over 4 ms (before drawing / drawing) | gaps |
+| --- | --- | --- | --- | --- | --- | --- |
+| Picture channel, fling | 4.46 | 13.1 | 39.6 | 19 of 839 | 570 (38 / 532) | 51 |
+| Picture channel, finger speed | 4.52 | 5.96 | 11.7 | 0 of 588 | 487 (1 / 486) | 1 |
+| Text chat, fling | 6.17 | 11.3 | 27.5 | 20 of 851 | 718 (45 / 673) | 43 |
+| Text chat, finger speed | 3.94 | 6.80 | 12.4 | 0 of 590 | 272 (12 / 260) | 1 |
+| Chat list, 1500 px/s | 6.67 | 9.47 | 55.0 | 7 of 462 | 456 (0 / 456) | 6 |
+
+What a frame of a fling still scales with: the rows that enter the mapped
+screen in it (map, first allocation, first snapshot, glyphs and pictures
+sent to the GPU), and drawing all rows on screen. Realising scales with the
+rows passed, as before, but outside the frame, up to 10 ms between two
+frames and ending 1.5 ms before the next is due; a row that is begun is
+finished, so one row can make the next frame late. At 6000 px/s in the text
+chat the rows cannot be made in the time between frames: work per frame is
+p50 3.9 ms with 3 of 675 over 16.7 ms (9.2 ms and 34 with rows in the
+frame), but 128 frames wait for rows the viewport needs and 56 frames come
+more than 20 ms late (43 with rows in the frame).
+
+Not done in this round: realising one row in steps that can stop in
+between, a placeholder of the estimated height when a fling outruns the
+rows, rebinding pooled rows by difference, Pango layouts and heights kept
+by text and width across reuse, style sharing between equal rows, the chat
+list's rows.

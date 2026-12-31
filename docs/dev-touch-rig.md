@@ -165,7 +165,8 @@ release.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PAPER_PLANE_HISTORY` | `windowed` | `listview` for the old list |
-| `PAPER_PLANE_HISTORY_BUDGET_US` | 4000 | row realisation per frame, µs (the rows the viewport itself needs are not counted) |
+| `PAPER_PLANE_HISTORY_IDLE` | on | rows are realised after a frame is drawn, in the time until the next is due less 1.5 ms (10 ms at most); `0`: inside the frame, with the budget below |
+| `PAPER_PLANE_HISTORY_BUDGET_US` | 4000 | with `PAPER_PLANE_HISTORY_IDLE=0`: row realisation per frame, µs (the rows the viewport itself needs are not counted) |
 | `PAPER_PLANE_HISTORY_AHEAD` | 4 | screens of rows kept realised on each side of the viewport |
 | `PAPER_PLANE_HISTORY_SPARES` | on | `0`: no hidden resting rows and no rows made ahead while the view rests (to measure what they give) |
 | `PAPER_PLANE_HISTORY_COST_LOG` | | a file with one line per realised row: `kind pooled|new create_us bind_us measure_us` |
