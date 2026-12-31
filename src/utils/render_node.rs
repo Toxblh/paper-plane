@@ -261,3 +261,182 @@ mod tests {
         assert!(without_empty_cairo_nodes(tree).is_none());
     }
 }
+
+/// The message of the debug node that says its child only moves from frame
+/// to frame: a GTK with `build-aux/patches/gtk/0008` draws such a child
+/// into an image once and draws the image after that. Any other GTK draws
+/// the child as it is.
+pub(crate) const CACHE_MARK: &str = "pp-cache";
+
+/// What tells one content of a widget from another: the addresses of the
+/// render nodes GTK keeps for its children. A snapshot takes a container
+/// node apart and makes a new one of its children, and puts a new transform
+/// node around what is not at the origin, so those two kinds are looked
+/// through. Only valid while the caller holds on to `node`.
+pub(crate) fn node_key(node: &gsk::RenderNode) -> u64 {
+    fn mix(key: u64, node: &gsk::RenderNode) -> u64 {
+        if let Some(transform) = node.downcast_ref::<gsk::TransformNode>() {
+            mix(key, &transform.child())
+        } else if let Some(container) = node.downcast_ref::<gsk::ContainerNode>() {
+            (0..container.n_children()).fold(key.rotate_left(7) ^ 0x9e37, |key, index| mix(key, &container.child(index)))
+        } else {
+            (key ^ node.as_ptr() as u64).wrapping_mul(0x100_0000_01b3)
+        }
+    }
+    mix(0xcbf2_9ce4_8422_2325, node)
+}
+
+/// Draws a widget from an image once what it draws has stopped changing:
+/// for a bar that lies over something that scrolls and is drawn again in
+/// every frame of the scroll, node by node, though it is the same.
+#[derive(Debug, Default)]
+pub(crate) struct RestingImage {
+    /// What the widget last drew as it is, and since when (monotonic, µs).
+    live: RefCell<Option<gsk::RenderNode>>,
+    live_since: std::cell::Cell<i64>,
+    /// The content that was marked, and the mark around it.
+    marked: RefCell<Option<(gsk::RenderNode, gsk::RenderNode)>>,
+    timer: std::rc::Rc<RefCell<Option<glib::SourceId>>>,
+}
+
+/// `PAPER_PLANE_BAR_CACHE=0`: bars are drawn as they are.
+fn resting_images() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_BAR_CACHE").is_none_or(|value| value != "0"))
+}
+
+impl RestingImage {
+    /// Appends what `draw` draws: as it is while it changes, and marked for
+    /// an image once it has been the same for `rest_ms`. `widget` is drawn
+    /// again when that time is over.
+    pub(crate) fn snapshot(
+        &self,
+        widget: &impl IsA<gtk::Widget>,
+        snapshot: &gtk::Snapshot,
+        rest_ms: u32,
+        draw: impl FnOnce(&gtk::Snapshot),
+    ) {
+        if !resting_images() {
+            draw(snapshot);
+            return;
+        }
+        let content = gtk::Snapshot::new();
+        draw(&content);
+        let Some(node) = content.to_node() else {
+            self.forget();
+            return;
+        };
+        let key = node_key(&node);
+        let same = |other: &gsk::RenderNode| node_key(other) == key && other.bounds() == node.bounds();
+        if let Some((_, mark)) = self.marked.borrow().as_ref().filter(|(content, _)| same(content)) {
+            // The same node as before, not one like it: that is what the
+            // renderer knows its image by.
+            snapshot.append_node(mark);
+            return;
+        }
+        self.marked.take();
+        let now = glib::monotonic_time();
+        if self.live.borrow().as_ref().is_some_and(same) {
+            if now - self.live_since.get() >= i64::from(rest_ms) * 1000 {
+                let mark: gsk::RenderNode = gsk::DebugNode::new(&node, CACHE_MARK.into()).upcast();
+                snapshot.append_node(&mark);
+                self.marked.replace(Some((node, mark)));
+                self.live.take();
+                return;
+            }
+        } else {
+            self.live_since.set(now);
+        }
+        snapshot.append_node(&node);
+        // Holding the node keeps its address from being used again.
+        self.live.replace(Some(node));
+        if self.timer.borrow().is_none() {
+            let widget = widget.as_ref().downgrade();
+            let timer = self.timer.clone();
+            let id = glib::timeout_add_local_once(std::time::Duration::from_millis(u64::from(rest_ms) + 30), move || {
+                timer.take();
+                if let Some(widget) = widget.upgrade() {
+                    widget.queue_draw();
+                }
+            });
+            self.timer.replace(Some(id));
+        }
+    }
+
+    /// Lets go of the nodes (the widget is unmapped).
+    pub(crate) fn forget(&self) {
+        self.live.take();
+        self.marked.take();
+        if let Some(id) = self.timer.take() {
+            id.remove();
+        }
+    }
+}
+
+/// Whether `node` is more than one node that draws something.
+fn has_several_leaves(node: &gsk::RenderNode) -> bool {
+    fn count(node: &gsk::RenderNode, limit: usize) -> usize {
+        if let Some(container) = node.downcast_ref::<gsk::ContainerNode>() {
+            let mut found = 0;
+            for index in 0..container.n_children() {
+                found += count(&container.child(index), limit - found);
+                if found >= limit {
+                    break;
+                }
+            }
+            found
+        } else if let Some(transform) = node.downcast_ref::<gsk::TransformNode>() {
+            count(&transform.child(), limit)
+        } else if let Some(clip) = node.downcast_ref::<gsk::ClipNode>() {
+            count(&clip.child(), limit)
+        } else if let Some(clip) = node.downcast_ref::<gsk::RoundedClipNode>() {
+            count(&clip.child(), limit)
+        } else {
+            1
+        }
+    }
+    count(node, 2) >= 2
+}
+
+/// A copy of the tree of `node` with [`CACHE_MARK`] around its largest
+/// parts of at most `max_pixels` device pixels (at `scale`) that are more
+/// than a single node: for what is too large for one image, a photo with a
+/// caption under it. The parts themselves are the nodes of `node`, not
+/// copies. `None` when there is no such part.
+///
+/// Looks into containers, clips and translations; anything else (an
+/// opacity, a scaled part) is taken or left as a whole.
+pub(crate) fn mark_parts(node: &gsk::RenderNode, scale: f32, max_pixels: f32) -> Option<gsk::RenderNode> {
+    let bounds = node.bounds();
+    let pixels = bounds.width() * scale * bounds.height() * scale;
+    if pixels <= max_pixels {
+        return (pixels > 0.0 && has_several_leaves(node))
+            .then(|| gsk::DebugNode::new(node, CACHE_MARK.into()).upcast());
+    }
+    if let Some(container) = node.downcast_ref::<gsk::ContainerNode>() {
+        let children: Vec<gsk::RenderNode> = (0..container.n_children()).map(|index| container.child(index)).collect();
+        let marked: Vec<Option<gsk::RenderNode>> =
+            children.iter().map(|child| mark_parts(child, scale, max_pixels)).collect();
+        if marked.iter().all(Option::is_none) {
+            return None;
+        }
+        let children: Vec<gsk::RenderNode> =
+            marked.into_iter().zip(children).map(|(marked, child)| marked.unwrap_or(child)).collect();
+        Some(gsk::ContainerNode::new(&children).upcast())
+    } else if let Some(transform) = node.downcast_ref::<gsk::TransformNode>() {
+        let by = transform.transform();
+        if !matches!(by.category(), gsk::TransformCategory::Identity | gsk::TransformCategory::_2dTranslate) {
+            return None;
+        }
+        let child = mark_parts(&transform.child(), scale, max_pixels)?;
+        Some(gsk::TransformNode::new(&child, Some(&by)).upcast())
+    } else if let Some(clip) = node.downcast_ref::<gsk::ClipNode>() {
+        let child = mark_parts(&clip.child(), scale, max_pixels)?;
+        Some(gsk::ClipNode::new(&child, &clip.clip()).upcast())
+    } else if let Some(clip) = node.downcast_ref::<gsk::RoundedClipNode>() {
+        let child = mark_parts(&clip.child(), scale, max_pixels)?;
+        Some(gsk::RoundedClipNode::new(&child, &clip.clip()).upcast())
+    } else {
+        None
+    }
+}

@@ -158,6 +158,7 @@ mod imp {
         pub(super) attach_menu: TemplateChild<gio::MenuModel>,
         #[template_child]
         pub(super) send_options_menu: TemplateChild<gio::MenuModel>,
+        pub(super) resting: crate::utils::render_node::RestingImage,
     }
 
     #[glib::object_subclass]
@@ -593,7 +594,19 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for ChatActionBar {}
+    impl WidgetImpl for ChatActionBar {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            // The bar lies over the history and is drawn again in every
+            // frame of a scroll. Longer than a cursor blinks, so the bar
+            // that is typed in stays as it is.
+            self.resting.snapshot(&*self.obj(), snapshot, 700, |snapshot| self.parent_snapshot(snapshot));
+        }
+
+        fn unmap(&self) {
+            self.resting.forget();
+            self.parent_unmap();
+        }
+    }
 }
 
 glib::wrapper! {

@@ -121,6 +121,32 @@ fn budget_between_frames() -> i64 {
     10_000
 }
 
+/// The list's size and the time slot it was looked at in, with its origin
+/// on the surface then.
+type KnownOrigin = ((i32, i32, i64), f32, f32);
+
+/// How long the list's place in the window is taken as known, in µs.
+const ORIGIN_PERIOD_US: i64 = 250_000;
+
+/// Whether rows outside the viewport that are drawn from an image, or will
+/// never be, are left out of the snapshot (`PAPER_PLANE_HISTORY_CULL=0`
+/// snapshots every mapped row, as before). Rows are mapped a screen ahead
+/// on each side, so two of three are not on screen.
+fn cull_rows() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_number("PAPER_PLANE_HISTORY_CULL").is_none_or(|value| value != 0.0))
+}
+
+/// Whether a row that is too large for one image has its smaller parts
+/// marked (`PAPER_PLANE_ROW_CACHE_PARTS=0`: such a row is drawn as it is).
+fn mark_parts() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_number("PAPER_PLANE_ROW_CACHE_PARTS").is_none_or(|value| value != 0.0))
+}
+
+/// What a row may draw outside its own box (a shadow), in pixels.
+const CULL_MARGIN: f32 = 48.0;
+
 /// How long before the next frame is due the work between frames stops.
 const FRAME_MARGIN_US: i64 = 1_500;
 
@@ -155,7 +181,8 @@ fn row_cache() -> bool {
     *ON.get_or_init(|| env_number("PAPER_PLANE_ROW_CACHE").is_none_or(|value| value != 0.0))
 }
 
-const CACHE_MARK: &str = "pp-cache";
+const CACHE_MARK: &str = crate::utils::render_node::CACHE_MARK;
+use crate::utils::render_node::node_key;
 /// How long a row's content has to stay as it is before it is marked, in
 /// µs. A row that animates never gets there.
 const MARK_REST_US: i64 = 120_000;
@@ -174,23 +201,6 @@ fn mark_max_pixels() -> f32 {
     *PIXELS.get_or_init(|| env_number("PAPER_PLANE_ROW_CACHE_PIXELS").map_or(400_000.0, |value| value.max(0.0) as f32))
 }
 
-/// What tells one content of a row from another: the addresses of the
-/// render nodes GTK keeps for the row's child. A snapshot takes a container
-/// node apart and makes a new one of its children, and puts a new transform
-/// node around what is not at the origin, so those two kinds are looked
-/// through. Only valid while the caller holds on to `node`.
-fn node_key(node: &gsk::RenderNode) -> u64 {
-    fn mix(key: u64, node: &gsk::RenderNode) -> u64 {
-        if let Some(transform) = node.downcast_ref::<gsk::TransformNode>() {
-            mix(key, &transform.child())
-        } else if let Some(container) = node.downcast_ref::<gsk::ContainerNode>() {
-            (0..container.n_children()).fold(key.rotate_left(7) ^ 0x9e37, |key, index| mix(key, &container.child(index)))
-        } else {
-            (key ^ node.as_ptr() as u64).wrapping_mul(0x100_0000_01b3)
-        }
-    }
-    mix(0xcbf2_9ce4_8422_2325, node)
-}
 
 /// A row's content as it was marked: the nodes, and the mark around them.
 #[derive(Debug)]
@@ -278,6 +288,13 @@ mod item_imp {
         pub(super) live: RefCell<Option<gsk::RenderNode>>,
         pub(super) live_since: Cell<i64>,
         pub(super) marked: RefCell<Option<Marked>>,
+        /// Too large for an image as it is now: see `mark_max_pixels`.
+        pub(super) plain: Cell<bool>,
+        /// Top and height in the list, as last placed.
+        pub(super) placed: Cell<(f32, f32)>,
+        /// Off screen, drawn from images, and left where it was last
+        /// placed: see `allocate`.
+        pub(super) parked: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -332,6 +349,7 @@ mod item_imp {
             self.marked.take();
             if !self.live.borrow().as_ref().is_some_and(same) {
                 self.live_since.set(glib::monotonic_time());
+                self.plain.set(false);
             }
             snapshot.append_node(&node);
             // Holding the node keeps its address from being used again.
@@ -362,6 +380,7 @@ impl HistoryListItem {
     fn forget_picture(&self) {
         self.imp().live.take();
         self.imp().marked.take();
+        self.imp().plain.set(false);
     }
 }
 
@@ -421,6 +440,8 @@ mod imp {
         pub(super) edge_frames: Cell<u32>,
         /// The idle source that realises rows between two frames.
         pub(super) between_frames: RefCell<Option<glib::SourceId>>,
+        /// The list's origin on the surface, by size and time slot.
+        pub(super) origin: Cell<Option<KnownOrigin>>,
         /// The timer that marks rows that have rested, see `row_cache`.
         pub(super) marker: RefCell<Option<glib::SourceId>>,
         /// Where the view was at the last move and when, and how fast
@@ -429,6 +450,8 @@ mod imp {
         pub(super) speed: Cell<f64>,
         /// Rows marked since the start.
         pub(super) marks: Cell<u32>,
+        /// Rows marked by their parts, since the start.
+        pub(super) part_marks: Cell<u32>,
     }
 
     impl Default for HistoryList {
@@ -462,9 +485,11 @@ mod imp {
                 edge_frames: Default::default(),
                 marker: Default::default(),
                 between_frames: Default::default(),
+                origin: Default::default(),
                 speed_from: Default::default(),
                 speed: Default::default(),
                 marks: Default::default(),
+                part_marks: Default::default(),
             }
         }
     }
@@ -594,6 +619,30 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             self.allocate(width, height);
+        }
+
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            if !row_cache() || !cull_rows() {
+                self.parent_snapshot(snapshot);
+                return;
+            }
+            let obj = self.obj();
+            let height = obj.height() as f32;
+            // The rows are the only children that are drawn.
+            for item in self.rows.borrow().iter() {
+                if !item.is_child_visible() {
+                    continue;
+                }
+                let imp = item.imp();
+                let (top, row_height) = imp.placed.get();
+                let on_screen = top + row_height > -CULL_MARGIN && top < height + CULL_MARGIN;
+                // A row that still waits for its mark is snapshotted
+                // wherever it is: that is where the mark is decided.
+                let waits = !imp.plain.get() && imp.marked.borrow().is_none();
+                if on_screen || waits {
+                    obj.snapshot_child(item, snapshot);
+                }
+            }
         }
 
         fn unmap(&self) {
@@ -1298,9 +1347,24 @@ mod imp {
                 .flatten()
                 .and_then(|native| {
                     let scale = native.surface()?.scale();
-                    let origin = self.obj().compute_point(&native, &graphene::Point::zero())?;
-                    let (left, top) = native.surface_transform();
-                    (scale.fract() != 0.0).then_some((scale as f32, left as f32 + origin.x(), top as f32 + origin.y()))
+                    if scale.fract() == 0.0 {
+                        return None;
+                    }
+                    // Where the list is in the window: the walk up the
+                    // tree is 0.4 ms on a OnePlus 6T, and the answer only
+                    // changes with the layout around the list.
+                    let key = (width, height, started / ORIGIN_PERIOD_US);
+                    let origin = match self.origin.get() {
+                        Some((known, x, y)) if known == key => (x, y),
+                        _ => {
+                            let origin = self.obj().compute_point(&native, &graphene::Point::zero())?;
+                            let (left, top) = native.surface_transform();
+                            let origin = (left as f32 + origin.x(), top as f32 + origin.y());
+                            self.origin.set(Some((key, origin.0, origin.1)));
+                            origin
+                        }
+                    };
+                    Some((scale as f32, origin.0, origin.1))
                 });
             let mut allocated = 0;
             for (item, row_height) in rows.iter().zip(heights) {
@@ -1311,9 +1375,11 @@ mod imp {
                     item.set_child_visible(near);
                 }
                 if !near {
+                    item.imp().parked.set(false);
                     continue;
                 }
-                if item.imp().laid_out.replace(Some((lane, row_height))) != Some((lane, row_height)) {
+                let fresh = item.imp().laid_out.replace(Some((lane, row_height))) != Some((lane, row_height));
+                if fresh {
                     allocated += 1;
                 }
                 // A marked row's image has the pixels the row has on
@@ -1323,6 +1389,21 @@ mod imp {
                     let snap = |at: f32| (at * scale).round() / scale;
                     (snap(left + x) - left, snap(top + y) - top)
                 });
+                let imp = item.imp();
+                imp.placed.set((y, row_height as f32));
+                // A row that is off screen and not snapshotted there (see
+                // `snapshot`) is placed once, out of sight, and stays
+                // there until it comes near: two of three mapped rows.
+                let off_screen = y + row_height as f32 <= -CULL_MARGIN || y >= height as f32 + CULL_MARGIN;
+                let idle = cull_rows()
+                    && row_cache()
+                    && off_screen
+                    && !fresh
+                    && (imp.plain.get() || imp.marked.borrow().is_some());
+                if idle && imp.parked.get() {
+                    continue;
+                }
+                imp.parked.set(idle);
                 let transform = gsk::Transform::new().translate(&graphene::Point::new(x, y));
                 item.allocate(lane, row_height, -1, Some(transform));
             }
@@ -1443,7 +1524,7 @@ mod imp {
             let mut waiting = false;
             for item in rows.iter() {
                 let imp = item.imp();
-                if !item.is_child_visible() || imp.marked.borrow().is_some() {
+                if !item.is_child_visible() || imp.plain.get() || imp.marked.borrow().is_some() {
                     continue;
                 }
                 let Some(content) = imp.live.borrow().clone() else {
@@ -1455,7 +1536,18 @@ mod imp {
                 }
                 let bounds = content.bounds();
                 if bounds.width() * scale * bounds.height() * scale > mark_max_pixels() {
-                    imp.live.take();
+                    // Too large as a whole: its parts that are not.
+                    let parts = mark_parts()
+                        .then(|| crate::utils::render_node::mark_parts(&content, scale, mark_max_pixels()))
+                        .flatten();
+                    match parts {
+                        Some(mark) => {
+                            imp.marked.replace(Some(Marked { content, mark }));
+                            item.queue_draw();
+                            self.part_marks.set(self.part_marks.get() + 1);
+                        }
+                        None => imp.plain.set(true),
+                    }
                     continue;
                 }
                 let mark = gsk::DebugNode::new(&content, CACHE_MARK.into()).upcast();
@@ -1780,9 +1872,10 @@ impl HistoryList {
         let mapped = rows.iter().filter(|item| item.is_child_visible()).count();
         let marked = rows.iter().filter(|item| item.imp().marked.borrow().is_some()).count();
         format!(
-            "row_cache: on={} rows_mapped={mapped} marked={marked} marks={}",
+            "row_cache: on={} rows_mapped={mapped} marked={marked} marks={} part_marks={}",
             row_cache(),
             imp.marks.get(),
+            imp.part_marks.get(),
         )
     }
 
