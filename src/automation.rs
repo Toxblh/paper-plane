@@ -494,15 +494,23 @@ impl Application {
             "auto-bench",
             Some(glib::VariantTy::new("(dd)").unwrap()),
             |app, p| match p.and_then(glib::Variant::get::<(f64, f64)>) {
-                Some((speed, seconds)) => app.auto_bench(speed, seconds, false),
+                Some((speed, seconds)) => app.auto_bench(speed, seconds, 0.0, false),
                 None => log::warn!("auto-bench: missing or invalid parameters"),
+            },
+        );
+        self.add_auto_action(
+            "auto-bench-seen",
+            Some(glib::VariantTy::new("(ddd)").unwrap()),
+            |app, p| match p.and_then(glib::Variant::get::<(f64, f64, f64)>) {
+                Some((speed, seconds, span)) => app.auto_bench(speed, seconds, span.abs(), false),
+                None => log::warn!("auto-bench-seen: missing or invalid parameters"),
             },
         );
         self.add_auto_action(
             "auto-bench-list",
             Some(glib::VariantTy::new("(dd)").unwrap()),
             |app, p| match p.and_then(glib::Variant::get::<(f64, f64)>) {
-                Some((speed, seconds)) => app.auto_bench(speed, seconds, true),
+                Some((speed, seconds)) => app.auto_bench(speed, seconds, 0.0, true),
                 None => log::warn!("auto-bench-list: missing or invalid parameters"),
             },
         );
@@ -1796,11 +1804,17 @@ impl Application {
     /// With `chat_list` the chat list on screen is scrolled instead of the
     /// open chat (`auto-bench-list`).
     ///
+    /// With a `span` (logical px, `auto-bench-seen`) the scroll turns round
+    /// after that distance instead of at the ends, so after the first pass
+    /// it goes back and forth over content that was shown before: what a
+    /// finger does most. The first pass there and back is left out of the
+    /// statistics.
+    ///
     /// `work_ms` is the main thread's time inside each frame, from the frame
     /// clock's `before-paint` to its `after-paint`, as in the frame
     /// statistics; `cpu_ms_per_frame` is all the CPU time the main thread
     /// used during the run, between frames too, over the frames painted.
-    fn auto_bench(&self, speed: f64, seconds: f64, chat_list: bool) {
+    fn auto_bench(&self, speed: f64, seconds: f64, span: f64, chat_list: bool) {
         use std::cell::Cell;
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -1813,8 +1827,12 @@ impl Application {
             direction: f64,
             turns: u32,
             travelled: f64,
+            /// Distance from where the run started, in the first direction.
+            offset: f64,
             layouts: Rc<Cell<u32>>,
             work: Rc<RefCell<Vec<f64>>>,
+            /// Frames over the budget by the phase that took most of them.
+            over_phase: Rc<Cell<[u32; 2]>>,
             cpu_start_ns: u64,
         }
         fn report(run: &Run, speed: f64, seconds: f64, tail: &str) -> String {
@@ -1824,16 +1842,26 @@ impl Application {
             let total: f64 = sorted.iter().sum();
             let mean = if sorted.is_empty() { 0.0 } else { total / sorted.len() as f64 };
             let mut work = run.work.borrow().clone();
+            let over = work.iter().filter(|ms| **ms > 16.7).count();
+            let over_budget = work.iter().filter(|ms| **ms > utils::frame_stats::BUDGET_MS).count();
+            // The longest few, so that one frame a suspend fell into can be
+            // told from the rest.
+            let mut top = work.clone();
+            top.sort_by(|a, b| b.total_cmp(a));
+            let top = top.iter().take(5).map(|ms| format!("{ms:.1}")).collect::<Vec<_>>().join(" ");
             let work = utils::frame_stats::Summary::of(&mut work);
             let cpu_ms = utils::stall_stats::thread_cpu_ns().saturating_sub(run.cpu_start_ns) as f64 / 1e6;
             let tail = format!(
-                "work_ms mean {:.2} p50 {:.2} p95 {:.2} p99 {:.2} max {:.2} frames {}\ncpu_ms_per_frame: {:.2}\n{tail}",
+                "work_ms mean {:.2} p50 {:.2} p95 {:.2} p99 {:.2} max {:.2} frames {}\nwork_over_16_7ms: {} longest: {top}\nwork_over_4ms: {over_budget} (before-draw:{} draw:{})\ncpu_ms_per_frame: {:.2}\n{tail}",
                 work.mean,
                 work.p50,
                 work.p95,
                 work.p99,
                 work.max,
                 work.count,
+                over,
+                run.over_phase.get()[0],
+                run.over_phase.get()[1],
                 if work.count > 0 { cpu_ms / work.count as f64 } else { 0.0 },
             );
             format!(
@@ -1888,16 +1916,40 @@ impl Application {
         let layout_watch = window.frame_clock().map(|clock| {
             let layouts = run.borrow().layouts.clone();
             let work = run.borrow().work.clone();
+            let over_phase = run.borrow().over_phase.clone();
             let began = Rc::new(Cell::new(None::<std::time::Instant>));
+            // Where the frame was after its update and after its layout.
+            let marks = Rc::new(Cell::new((0.0f64, 0.0f64)));
+            let since = |began: &Cell<Option<std::time::Instant>>| {
+                began.get().map_or(0.0, |began| began.elapsed().as_secs_f64() * 1000.0)
+            };
             let handlers = vec![
-                clock.connect_layout(move |_| layouts.set(layouts.get() + 1)),
+                clock.connect_update({
+                    let (began, marks) = (began.clone(), marks.clone());
+                    move |_| marks.set((since(&began), since(&began)))
+                }),
+                clock.connect_layout({
+                    let (began, marks) = (began.clone(), marks.clone());
+                    move |_| {
+                        layouts.set(layouts.get() + 1);
+                        marks.set((marks.get().0, since(&began)));
+                    }
+                }),
                 clock.connect_before_paint({
                     let began = began.clone();
                     move |_| began.set(Some(std::time::Instant::now()))
                 }),
                 clock.connect_after_paint(move |_| {
                     if let Some(began) = began.take() {
-                        work.borrow_mut().push(began.elapsed().as_secs_f64() * 1000.0);
+                        let ms = began.elapsed().as_secs_f64() * 1000.0;
+                        work.borrow_mut().push(ms);
+                        if ms > utils::frame_stats::BUDGET_MS {
+                            // Before the drawing, or the drawing.
+                            let before = marks.get().1;
+                            let mut counts = over_phase.get();
+                            counts[usize::from(ms - before > before)] += 1;
+                            over_phase.set(counts);
+                        }
                     }
                 }),
             ];
@@ -1941,6 +1993,7 @@ impl Application {
             return;
         }
 
+        let first_direction = if speed < 0.0 { -1.0 } else { 1.0 };
         window.add_tick_callback(move |_, clock| {
             let now = clock.frame_time();
             let mut state = run.borrow_mut();
@@ -1952,14 +2005,27 @@ impl Application {
                     let (lower, upper) = (adjustment.lower(), adjustment.upper() - adjustment.page_size());
                     let step = speed.abs() * state.direction * dt / 1000.0;
                     let value = (adjustment.value() + step).clamp(lower, upper.max(lower));
-                    if value <= lower && state.direction < 0.0 {
-                        state.direction = 1.0;
+                    let moved = value - adjustment.value();
+                    state.offset += moved * first_direction;
+                    let turn = if span > 0.0 {
+                        // Out to `span`, back to where it started, and again.
+                        let out = state.direction == first_direction;
+                        (out && (state.offset >= span || moved == 0.0)) || (!out && (state.offset <= 0.0 || moved == 0.0))
+                    } else {
+                        (value <= lower && state.direction < 0.0) || (value >= upper && state.direction > 0.0)
+                    };
+                    if turn {
+                        state.direction = -state.direction;
                         state.turns += 1;
-                    } else if value >= upper && state.direction > 0.0 {
-                        state.direction = -1.0;
-                        state.turns += 1;
+                        if span > 0.0 && state.turns == 2 {
+                            // Everything from here on was shown before.
+                            state.intervals.clear();
+                            state.work.borrow_mut().clear();
+                            state.over_phase.set([0; 2]);
+                            state.cpu_start_ns = utils::stall_stats::thread_cpu_ns();
+                        }
                     }
-                    state.travelled += (value - adjustment.value()).abs();
+                    state.travelled += moved.abs();
                     drop(state);
                     adjustment.set_value(value);
                 }

@@ -40,6 +40,9 @@
 #   build-aux/dev-drive.sh bench SPEED SECONDS # frame statistics of the main window; SPEED px/s scrolls the
 #                                              # open chat (negative = older first), 0 counts idle frames;
 #                                              # also the main thread's work per frame and its CPU time
+#   build-aux/dev-drive.sh bench-seen SPEED SECONDS SPAN
+#                                              # the same, turning round every SPAN px: back and forth over
+#                                              # content already shown (the first pass is not counted)
 #   build-aux/dev-drive.sh bench-list SPEED SECONDS
 #                                              # the same for the chat list on screen
 #   build-aux/dev-drive.sh window VERB         # close | hide | minimize | present the main window
@@ -206,6 +209,11 @@ case "$cmd" in
     bench|bench-list)
         secs="${2:-10}"
         f=$(request_artifact bench.txt "$(( ${secs%.*} + 8 ))" "auto-$cmd" "[<(double $1, double $secs)>]")
+        cat "$f"
+        ;;
+    bench-seen)
+        secs="${2:-10}"
+        f=$(request_artifact bench.txt "$(( ${secs%.*} + 8 ))" auto-bench-seen "[<(double $1, double $secs, double ${3:-2400})>]")
         cat "$f"
         ;;
     window)

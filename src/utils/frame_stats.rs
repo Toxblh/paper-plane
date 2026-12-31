@@ -185,7 +185,16 @@ pub(crate) struct Period {
     gaps: usize,
     layouts: usize,
     kinds: [usize; 4],
+    /// Frames that took longer than [`BUDGET_MS`], by the part that took
+    /// most of them: before the drawing (tick callbacks, style validation
+    /// and layout: a tick callback added after this watcher runs after its
+    /// mark for the update, so the two are not told apart), and the
+    /// drawing (snapshot and the renderer).
+    over_budget: [usize; 2],
 }
+
+/// What a frame may take on a 240 Hz display, in ms.
+pub(crate) const BUDGET_MS: f64 = 4.0;
 
 impl Period {
     pub(crate) fn frames(&self) -> usize {
@@ -203,6 +212,9 @@ impl Period {
         layout: bool,
         kind: Kind,
     ) {
+        if work_ms > BUDGET_MS {
+            self.over_budget[usize::from(draw_ms > work_ms - draw_ms)] += 1;
+        }
         match interval_ms {
             Some(ms) if ms > GAP_MS => self.gaps += 1,
             Some(ms) => self.intervals.push(ms),
@@ -243,7 +255,8 @@ pub(crate) fn format_line(period: &mut Period, refresh_ms: f64, tail: &str) -> S
     format!(
         "frame-stats: kind={} frames={frames} ivl_ms mean={:.1} p50={:.1} p95={:.1} p99={:.1} \
          max={:.1} over20={} over34={} gaps={} work_ms p50={:.1} p95={:.1} max={:.1} \
-         draw_ms p50={:.1} p95={:.1} max={:.1} layouts={} refresh_ms={refresh_ms:.2} \
+         draw_ms p50={:.1} p95={:.1} max={:.1} layouts={} over4={} \
+         (before-draw:{} draw:{}) refresh_ms={refresh_ms:.2} \
          kinds={kinds} {tail}",
         kind.name(),
         ivl.mean,
@@ -261,6 +274,9 @@ pub(crate) fn format_line(period: &mut Period, refresh_ms: f64, tail: &str) -> S
         draw.p95,
         draw.max,
         period.layouts,
+        period.over_budget.iter().sum::<usize>(),
+        period.over_budget[0],
+        period.over_budget[1],
     )
 }
 
@@ -286,6 +302,7 @@ struct Watcher {
     flush_timer: RefCell<Option<glib::SourceId>>,
     /// Monotonic time (µs) of `before-paint` and of the end of layout.
     frame_start: Cell<i64>,
+    update_end: Cell<Option<i64>>,
     layout_end: Cell<Option<i64>>,
     painted: Cell<bool>,
     /// Frame time (µs) of the previous painted frame.
@@ -415,6 +432,7 @@ fn watch(window: &gtk::Window) {
         period: RefCell::default(),
         flush_timer: RefCell::default(),
         frame_start: Cell::new(0),
+        update_end: Cell::new(None),
         layout_end: Cell::new(None),
         painted: Cell::new(false),
         last_frame: Cell::new(None),
@@ -465,13 +483,23 @@ impl Watcher {
                 move |_| {
                     if let Some(watcher) = weak.upgrade() {
                         watcher.frame_start.set(glib::monotonic_time());
+                        watcher.update_end.set(None);
                         watcher.layout_end.set(None);
                         watcher.painted.set(false);
                     }
                 }
             }),
-            // Connected after GDK's own handlers of these two signals, so
-            // this runs when the layout pass, and the rendering, are done.
+            // Connected after GTK's own handlers of these three signals, so
+            // this runs when the tick callbacks and the style validation,
+            // the layout pass, and the rendering, are done.
+            clock.connect_update({
+                let weak = weak.clone();
+                move |_| {
+                    if let Some(watcher) = weak.upgrade() {
+                        watcher.update_end.set(Some(glib::monotonic_time()));
+                    }
+                }
+            }),
             clock.connect_layout({
                 let weak = weak.clone();
                 move |_| {
@@ -529,7 +557,7 @@ impl Watcher {
         let frame_time = clock.frame_time();
         let start = self.frame_start.get();
         let work_ms = (now - start) as f64 / 1000.0;
-        let draw_ms = (now - self.layout_end.get().unwrap_or(start)) as f64 / 1000.0;
+        let draw_ms = (now - self.layout_end.get().or(self.update_end.get()).unwrap_or(start)) as f64 / 1000.0;
         let interval_ms = self
             .last_frame
             .replace(Some(frame_time))
@@ -1213,8 +1241,8 @@ mod tests {
         period.push(None, 3.0, 2.0, true, Kind::Single);
         period.push(Some(16.0), 4.0, 3.0, false, Kind::Scroll);
         period.push(Some(34.5), 5.0, 4.0, false, Kind::Scroll);
-        period.push(Some(GAP_MS + 1.0), 6.0, 5.0, true, Kind::Single);
-        period.push(Some(17.0), 7.0, 6.0, false, Kind::Scroll);
+        period.push(Some(GAP_MS + 1.0), 6.0, 1.0, true, Kind::Single);
+        period.push(Some(17.0), 7.0, 1.0, false, Kind::Scroll);
         assert_eq!(period.frames(), 5);
         assert_eq!(period.main_kind(), Kind::Scroll);
 
@@ -1223,7 +1251,8 @@ mod tests {
             line,
             "frame-stats: kind=scroll frames=5 ivl_ms mean=22.5 p50=17.0 p95=34.5 p99=34.5 \
              max=34.5 over20=1 over34=1 gaps=1 work_ms p50=5.0 p95=7.0 max=7.0 \
-             draw_ms p50=4.0 p95=6.0 max=6.0 layouts=2 refresh_ms=16.67 \
+             draw_ms p50=2.0 p95=4.0 max=4.0 layouts=2 over4=3 \
+             (before-draw:2 draw:1) refresh_ms=16.67 \
              kinds=transition:0,scroll:3,anim:0,single:2 page=chat low_gfx=1 narrow=1"
         );
     }
