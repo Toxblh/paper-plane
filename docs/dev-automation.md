@@ -83,7 +83,8 @@ build-aux/dev-drive.sh describe 987654321 123456789
 | `auto-long-press` | `s` target | replay a touch long press on a widget → `longpress.txt`; a message is pressed in the middle of its bubble |
 | `auto-double-click` | `s` message | replay a double click on a message of the open chat → `doubleclick.txt` |
 | `auto-secondary-click` | `s` message | replay a right click on a message → `secondaryclick.txt` (message rows have no button-3 gesture of their own, so this reports what it found) |
-| `auto-bench` | `(dd)` px/s, seconds | frame statistics of the main window while the open chat scrolls at that speed (negative = older first, turns at the ends); `0` only counts frames → `bench.txt` |
+| `auto-bench` | `(dd)` px/s, seconds | frame statistics of the main window while the open chat scrolls at that speed (negative = older first, turns at the ends); `0` only counts frames; also the main thread's work per frame (`work_ms`) and CPU time → `bench.txt` |
+| `auto-bench-list` | `(dd)` px/s, seconds | the same while the chat list on screen scrolls → `bench.txt` |
 | `auto-window` | `s` verb | `close`, `hide`, `minimize` or `present` the main window → `window.txt` |
 
 `auto-click` with `message:ID` opens that message in the media viewer.

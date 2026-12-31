@@ -494,8 +494,16 @@ impl Application {
             "auto-bench",
             Some(glib::VariantTy::new("(dd)").unwrap()),
             |app, p| match p.and_then(glib::Variant::get::<(f64, f64)>) {
-                Some((speed, seconds)) => app.auto_bench(speed, seconds),
+                Some((speed, seconds)) => app.auto_bench(speed, seconds, false),
                 None => log::warn!("auto-bench: missing or invalid parameters"),
+            },
+        );
+        self.add_auto_action(
+            "auto-bench-list",
+            Some(glib::VariantTy::new("(dd)").unwrap()),
+            |app, p| match p.and_then(glib::Variant::get::<(f64, f64)>) {
+                Some((speed, seconds)) => app.auto_bench(speed, seconds, true),
+                None => log::warn!("auto-bench-list: missing or invalid parameters"),
             },
         );
         self.add_auto_action(
@@ -1784,7 +1792,15 @@ impl Application {
     /// the main thread needs per frame (layout and snapshot, not the GPU).
     /// With speed 0 nothing is driven and the frames the window paints on its
     /// own are counted, which is the idle redraw rate.
-    fn auto_bench(&self, speed: f64, seconds: f64) {
+    ///
+    /// With `chat_list` the chat list on screen is scrolled instead of the
+    /// open chat (`auto-bench-list`).
+    ///
+    /// `work_ms` is the main thread's time inside each frame, from the frame
+    /// clock's `before-paint` to its `after-paint`, as in the frame
+    /// statistics; `cpu_ms_per_frame` is all the CPU time the main thread
+    /// used during the run, between frames too, over the frames painted.
+    fn auto_bench(&self, speed: f64, seconds: f64, chat_list: bool) {
         use std::cell::Cell;
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -1798,6 +1814,8 @@ impl Application {
             turns: u32,
             travelled: f64,
             layouts: Rc<Cell<u32>>,
+            work: Rc<RefCell<Vec<f64>>>,
+            cpu_start_ns: u64,
         }
         fn report(run: &Run, speed: f64, seconds: f64, tail: &str) -> String {
             let mut sorted = run.intervals.clone();
@@ -1805,6 +1823,19 @@ impl Application {
             let at = |q: f64| sorted.get(((sorted.len() as f64 - 1.0) * q).round() as usize).copied().unwrap_or(0.0);
             let total: f64 = sorted.iter().sum();
             let mean = if sorted.is_empty() { 0.0 } else { total / sorted.len() as f64 };
+            let mut work = run.work.borrow().clone();
+            let work = utils::frame_stats::Summary::of(&mut work);
+            let cpu_ms = utils::stall_stats::thread_cpu_ns().saturating_sub(run.cpu_start_ns) as f64 / 1e6;
+            let tail = format!(
+                "work_ms mean {:.2} p50 {:.2} p95 {:.2} p99 {:.2} max {:.2} frames {}\ncpu_ms_per_frame: {:.2}\n{tail}",
+                work.mean,
+                work.p50,
+                work.p95,
+                work.p99,
+                work.max,
+                work.count,
+                if work.count > 0 { cpu_ms / work.count as f64 } else { 0.0 },
+            );
             format!(
                 "speed_px_s: {speed}\nseconds: {seconds}\nframes: {}\nfps: {:.1}\ninterval_ms mean {:.2} p50 {:.2} p95 {:.2} p99 {:.2} max {:.2}\nover_20ms: {}\nover_34ms: {}\nover_100ms: {}\ntravelled_px: {:.0}\nturns: {}\nlayout_passes: {}\n{tail}",
                 sorted.len() + usize::from(run.start.is_some()),
@@ -1825,27 +1856,61 @@ impl Application {
 
         let window = self.main_window();
         let history = utils::descendant::<_, ui::ChatHistory>(&window);
-        let adjustment = history
-            .as_ref()
-            .and_then(utils::descendant::<_, gtk::ScrolledWindow>)
-            .map(|scrolled| scrolled.vadjustment());
+        let adjustment = if chat_list {
+            // One list per folder page is kept, and the neighbours of the
+            // one on screen are mapped too: take the longest of the mapped.
+            let mut found: Option<gtk::Adjustment> = None;
+            let range = |adjustment: &gtk::Adjustment| adjustment.upper() - adjustment.page_size() - adjustment.lower();
+            utils::for_each_descendant::<_, ui::SidebarChatList>(&window, &mut |list| {
+                let adjustment = utils::descendant::<_, gtk::ScrolledWindow>(list)
+                    .filter(|_| list.is_mapped())
+                    .map(|scrolled| scrolled.vadjustment());
+                if let Some(adjustment) = adjustment
+                    && found.as_ref().is_none_or(|best| range(&adjustment) > range(best))
+                {
+                    found = Some(adjustment);
+                }
+            });
+            found
+        } else {
+            history
+                .as_ref()
+                .and_then(utils::descendant::<_, gtk::ScrolledWindow>)
+                .map(|scrolled| scrolled.vadjustment())
+        };
         let run = Rc::new(RefCell::new(Run {
             direction: if speed < 0.0 { -1.0 } else { 1.0 },
+            cpu_start_ns: utils::stall_stats::thread_cpu_ns(),
             ..Default::default()
         }));
         // Layout passes of the frame clock: more than one per frame, or any
         // at all while nothing moves, is a widget that keeps asking for a resize.
         let layout_watch = window.frame_clock().map(|clock| {
             let layouts = run.borrow().layouts.clone();
-            let handler = clock.connect_layout(move |_| layouts.set(layouts.get() + 1));
-            (clock, handler)
+            let work = run.borrow().work.clone();
+            let began = Rc::new(Cell::new(None::<std::time::Instant>));
+            let handlers = vec![
+                clock.connect_layout(move |_| layouts.set(layouts.get() + 1)),
+                clock.connect_before_paint({
+                    let began = began.clone();
+                    move |_| began.set(Some(std::time::Instant::now()))
+                }),
+                clock.connect_after_paint(move |_| {
+                    if let Some(began) = began.take() {
+                        work.borrow_mut().push(began.elapsed().as_secs_f64() * 1000.0);
+                    }
+                }),
+            ];
+            (clock, handlers)
         });
         let layout_watch = Rc::new(RefCell::new(layout_watch));
         let finish = {
             let (app, run, history) = (self.clone(), run.clone(), history.clone());
             move || {
-                if let Some((clock, handler)) = layout_watch.borrow_mut().take() {
-                    clock.disconnect(handler);
+                if let Some((clock, handlers)) = layout_watch.borrow_mut().take() {
+                    for handler in handlers {
+                        clock.disconnect(handler);
+                    }
                 }
                 let tail = history.as_ref().map(|h| h.debug_state()).unwrap_or_default();
                 let tail: String = tail.lines().take(12).collect::<Vec<_>>().join("\n");

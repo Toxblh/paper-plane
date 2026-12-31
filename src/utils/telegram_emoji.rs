@@ -472,7 +472,7 @@ pub(crate) fn snapshot_sized(
         } else {
             gsk::ScalingFilter::Trilinear
         };
-        snapshot.append_scaled_texture(&texture, filter, &fitted);
+        super::render_node::append_texture_fitted(snapshot, &texture, filter, &fitted);
         return;
     }
     let color = widget.as_ref().color();

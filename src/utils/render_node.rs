@@ -16,6 +16,38 @@ thread_local! {
     static SYMBOLIC_TEXTURES: RefCell<SymbolicTextures> = RefCell::default();
 }
 
+/// Whether pictures drawn at another size than their own go into the render
+/// tree as texture-scale nodes, as they did before
+/// (`PAPER_PLANE_SCALED_TEXTURES=1`, to compare).
+fn scaled_texture_nodes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_SCALED_TEXTURES").is_some_and(|value| value == "1"))
+}
+
+/// Appends `texture` drawn into `bounds`, whatever its own size.
+///
+/// A texture-scale node (`append_scaled_texture`) is scaled at the size of
+/// its bounds in logical pixels: on a surface with a scale the GPU renderers
+/// first draw it into a texture of that size, in every frame, and then
+/// enlarge the result
+/// (`gsk_gpu_node_processor_add_texture_scale_node()`, GTK 4.24). At 2.5×
+/// that is one more render pass per picture and frame and a picture with a
+/// sixth of the pixels it could have. A plain texture node is sampled where
+/// it lands, at the resolution of the surface, through its mipmaps when it
+/// is shrunk to less than half; `filter` only matters for the old way.
+pub(crate) fn append_texture_fitted(
+    snapshot: &gtk::Snapshot,
+    texture: &impl IsA<gdk::Texture>,
+    filter: gsk::ScalingFilter,
+    bounds: &gtk::graphene::Rect,
+) {
+    if scaled_texture_nodes() {
+        snapshot.append_scaled_texture(texture, filter, bounds);
+    } else {
+        snapshot.append_texture(texture, bounds);
+    }
+}
+
 /// The symbolic `icon` at `size` logical pixels in `color`, as a picture
 /// drawn once per size, scale and colour.
 ///

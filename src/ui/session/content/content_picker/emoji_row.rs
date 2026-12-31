@@ -281,7 +281,8 @@ mod imp {
                             side,
                         );
                         match &cell.texture {
-                            Some(texture) => snapshot.append_scaled_texture(
+                            Some(texture) => utils::render_node::append_texture_fitted(
+                                snapshot,
                                 texture,
                                 gsk::ScalingFilter::Trilinear,
                                 &bounds,

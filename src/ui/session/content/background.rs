@@ -1080,7 +1080,7 @@ mod imp {
             let tile = graphene::Rect::new(0.0, 0.0, pattern.tile.0, pattern.tile.1);
             snapshot.push_opacity(pattern.look.intensity as f64);
             snapshot.push_repeat(bounds, Some(&tile));
-            snapshot.append_scaled_texture(&pattern.texture, gsk::ScalingFilter::Trilinear, &tile);
+            utils::render_node::append_texture_fitted(snapshot, &pattern.texture, gsk::ScalingFilter::Trilinear, &tile);
             snapshot.pop();
             snapshot.pop();
         }
@@ -1098,7 +1098,8 @@ mod imp {
                 wallpaper.height() as f32,
             );
             snapshot.push_clip(bounds);
-            snapshot.append_scaled_texture(
+            utils::render_node::append_texture_fitted(
+                snapshot,
                 wallpaper,
                 gsk::ScalingFilter::Trilinear,
                 &graphene::Rect::new(x, y, w, h),
