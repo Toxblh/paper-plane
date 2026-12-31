@@ -4,7 +4,9 @@ mod chat_folder;
 mod chat_list;
 mod folder_pager;
 mod mini_thumbnail;
+mod perf;
 mod row;
+mod row_pool;
 mod search;
 mod selection;
 mod swipe;
@@ -195,6 +197,18 @@ mod imp {
             klass.install_action("sidebar.topics-back", None, move |widget, _, _| {
                 widget.pop_to_chats();
             });
+
+            // What a frame of the chat list costs (`perf.rs`).
+            if crate::config::PROFILE == "Devel" {
+                klass.install_action(
+                    "sidebar.bench",
+                    Some(glib::VariantTy::STRING),
+                    |widget, _, target| match target.and_then(|t| t.str()).and_then(perf::parse) {
+                        Some((pixels, frames)) => perf::run(widget.upcast_ref(), pixels, frames),
+                        None => log::warn!("sidebar.bench: expected PIXELS_PER_FRAME:FRAMES"),
+                    },
+                );
+            }
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
