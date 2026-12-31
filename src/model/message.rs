@@ -70,6 +70,9 @@ mod imp {
         pub(super) can_be_deleted_for_all_users: Cell<bool>,
         /// Whether `getMessageProperties` was already asked for this message.
         pub(super) properties_requested: Cell<bool>,
+        /// The last `getMessageProperties` answer: what the menus gate
+        /// their rows with (forward, pin, reply, link…).
+        pub(super) properties: RefCell<Option<tdlib::types::MessageProperties>>,
         #[property(get, set, construct_only)]
         pub(super) sending_state: RefCell<Option<model::BoxedMessageSendingState>>,
         #[property(get, set, construct_only)]
@@ -232,27 +235,40 @@ impl Message {
                     message.imp().properties_requested.set(false);
                     return;
                 };
-                let imp = message.imp();
-                if imp.can_be_edited.get() != props.can_be_edited {
-                    imp.can_be_edited.set(props.can_be_edited);
-                    message.notify_can_be_edited();
-                }
-                if imp.can_be_deleted_only_for_self.get() != props.can_be_deleted_only_for_self {
-                    imp.can_be_deleted_only_for_self
-                        .set(props.can_be_deleted_only_for_self);
-                    message.notify_can_be_deleted_only_for_self();
-                }
-                if imp.can_be_saved.get() != props.can_be_saved {
-                    imp.can_be_saved.set(props.can_be_saved);
-                    message.notify_can_be_saved();
-                }
-                if imp.can_be_deleted_for_all_users.get() != props.can_be_deleted_for_all_users {
-                    imp.can_be_deleted_for_all_users
-                        .set(props.can_be_deleted_for_all_users);
-                    message.notify_can_be_deleted_for_all_users();
-                }
+                message.set_properties(props);
             }
         ));
+    }
+
+    /// What TDLib last said this message allows, `None` until the first
+    /// answer.
+    pub(crate) fn properties(&self) -> Option<tdlib::types::MessageProperties> {
+        self.imp().properties.borrow().clone()
+    }
+
+    /// Takes a `getMessageProperties` answer (the one asked for here, or a
+    /// fresher one a menu fetched as it opened).
+    pub(crate) fn set_properties(&self, props: tdlib::types::MessageProperties) {
+        let imp = self.imp();
+        if imp.can_be_edited.get() != props.can_be_edited {
+            imp.can_be_edited.set(props.can_be_edited);
+            self.notify_can_be_edited();
+        }
+        if imp.can_be_deleted_only_for_self.get() != props.can_be_deleted_only_for_self {
+            imp.can_be_deleted_only_for_self
+                .set(props.can_be_deleted_only_for_self);
+            self.notify_can_be_deleted_only_for_self();
+        }
+        if imp.can_be_saved.get() != props.can_be_saved {
+            imp.can_be_saved.set(props.can_be_saved);
+            self.notify_can_be_saved();
+        }
+        if imp.can_be_deleted_for_all_users.get() != props.can_be_deleted_for_all_users {
+            imp.can_be_deleted_for_all_users
+                .set(props.can_be_deleted_for_all_users);
+            self.notify_can_be_deleted_for_all_users();
+        }
+        imp.properties.replace(Some(props));
     }
 
     /// Forum topic id this message belongs to, if TDLib tagged it with one.
@@ -332,6 +348,9 @@ impl Message {
         if self.id() != td_message.id {
             imp.id.set(td_message.id);
             self.notify_id();
+            // The message has left the outbox: what was allowed for the
+            // pending copy (nothing but deleting it) no longer holds.
+            imp.properties_requested.set(false);
         }
 
         if self.is_outgoing() != td_message.is_outgoing {

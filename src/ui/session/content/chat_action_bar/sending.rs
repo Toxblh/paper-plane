@@ -119,6 +119,15 @@ impl ChatActionBar {
     /// reply was started from a text selection.
     pub(super) fn reply_to(&self) -> Option<tdlib::enums::InputMessageReplyTo> {
         let imp = self.imp();
+        if let ChatActionBarState::ReplyingExternal(chat_id, message_id) = imp.state.get() {
+            return Some(tdlib::enums::InputMessageReplyTo::ExternalMessage(
+                tdlib::types::InputMessageReplyToExternalMessage {
+                    chat_id,
+                    message_id,
+                    ..Default::default()
+                },
+            ));
+        }
         let message_id = imp.state.get().replying();
         (message_id != 0).then(|| {
             tdlib::enums::InputMessageReplyTo::Message(tdlib::types::InputMessageReplyToMessage {
@@ -178,7 +187,9 @@ impl ChatActionBar {
         .await;
         match result {
             Ok(tdlib::enums::Message::Message(message)) => {
-                if let ChatActionBarState::Replying(_) = self.imp().state.get() {
+                if let ChatActionBarState::Replying(_) | ChatActionBarState::ReplyingExternal(..) =
+                    self.imp().state.get()
+                {
                     self.set_state(ChatActionBarState::Composing);
                 }
                 Some(message)
@@ -420,22 +431,33 @@ impl ChatActionBar {
     /// "Send when online" needs someone whose presence can be watched: a
     /// private chat with another real user.
     pub(super) fn update_send_option_actions(&self) {
-        let when_online = self.chat().is_some_and(|chat| match chat.chat_type() {
-            model::ChatType::Private(user) => {
-                !chat.is_own_chat()
-                    && matches!(user.user_type().0, tdlib::enums::UserType::Regular)
-            }
-            model::ChatType::Secret(_)
-            | model::ChatType::BasicGroup(_)
-            | model::ChatType::Supergroup(_) => false,
-        });
-        self.action_set_enabled("chat-action-bar.send-when-online", when_online);
-
-        // Secret chats cannot hold scheduled messages at all.
-        let can_schedule = self
+        let options = self
             .chat()
-            .is_some_and(|chat| !matches!(chat.chat_type(), model::ChatType::Secret(_)));
-        self.action_set_enabled("chat-action-bar.send-scheduled", can_schedule);
+            .map(|chat| {
+                let partner_offline_since_known = match chat.chat_type() {
+                    model::ChatType::Private(user) => {
+                        matches!(user.user_type().0, tdlib::enums::UserType::Regular)
+                            && matches!(user.status().0, tdlib::enums::UserStatus::Offline(_))
+                    }
+                    model::ChatType::Secret(_)
+                    | model::ChatType::BasicGroup(_)
+                    | model::ChatType::Supergroup(_) => false,
+                };
+                panel::send_options(&panel::SendOptionsInput {
+                    own_chat: chat.is_own_chat(),
+                    secret: matches!(chat.chat_type(), model::ChatType::Secret(_)),
+                    partner_offline_since_known,
+                })
+            })
+            .unwrap_or_default();
+        for (action, option) in [
+            ("chat-action-bar.send-scheduled", panel::SendOption::Schedule),
+            ("chat-action-bar.set-reminder", panel::SendOption::SetReminder),
+            ("chat-action-bar.send-when-online", panel::SendOption::WhenOnline),
+            ("chat-action-bar.send-silently", panel::SendOption::WithoutSound),
+        ] {
+            self.action_set_enabled(action, options.contains(&option));
+        }
     }
 
     // -----------------------------------------------------------------------

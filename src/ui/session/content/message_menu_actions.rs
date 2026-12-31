@@ -10,6 +10,7 @@ use gtk::glib;
 
 use crate::model;
 use crate::strings;
+use crate::ui;
 use crate::utils;
 
 /// Languages accepted by `translateText.to_language_code` (TDLib 1.8.66),
@@ -58,6 +59,50 @@ pub(crate) fn has_translatable_text(content: &tdlib::enums::MessageContent) -> b
         other => super::captioned_media_caption(other)
             .is_some_and(|caption| !caption.text.trim().is_empty()),
     }
+}
+
+/// Whether "Translate" is worth a row: the mobile clients leave it out for
+/// text in the interface language. No language detector is at hand here,
+/// so the writing system stands in for the language.
+pub(crate) fn worth_translating(content: &tdlib::enums::MessageContent) -> bool {
+    let text = match content {
+        tdlib::enums::MessageContent::MessageText(data) => data.text.text.clone(),
+        other => super::captioned_media_caption(other)
+            .map(|caption| caption.text.clone())
+            .unwrap_or_default(),
+    };
+    let language = glib::language_names()
+        .first()
+        .map(|name| name.to_string())
+        .unwrap_or_default();
+    differs_from_interface_script(&text, &language)
+}
+
+/// Whether most letters of `text` are outside the writing system of the
+/// interface `language` (a locale name such as `ru_RU.UTF-8`).
+pub(crate) fn differs_from_interface_script(text: &str, language: &str) -> bool {
+    fn is_cyrillic(c: char) -> bool {
+        ('\u{0400}'..='\u{052F}').contains(&c)
+    }
+    fn is_latin(c: char) -> bool {
+        c.is_ascii_alphabetic() || ('\u{00C0}'..='\u{024F}').contains(&c)
+    }
+    let code = language
+        .split(['_', '.', '@', '-'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let own: fn(char) -> bool = match code.as_str() {
+        "ru" | "uk" | "be" | "bg" | "sr" | "mk" | "kk" | "ky" | "tg" | "mn" => is_cyrillic,
+        // Scripts not told apart here: keep the row.
+        "ar" | "fa" | "he" | "zh" | "ja" | "ko" | "hi" | "th" | "el" | "ka" | "hy" => {
+            return true;
+        }
+        _ => is_latin,
+    };
+    let letters = text.chars().filter(|c| c.is_alphabetic()).count();
+    let own_letters = text.chars().filter(|c| own(*c)).count();
+    letters > 0 && own_letters * 2 < letters
 }
 
 /// The saved-animation input of a GIF message, for "Save to GIFs".
@@ -412,6 +457,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn translate_is_for_text_in_another_script() {
+        assert!(!differs_from_interface_script("Привет, как дела?", "ru_RU.UTF-8"));
+        assert!(differs_from_interface_script("See you at nine", "ru_RU.UTF-8"));
+        assert!(!differs_from_interface_script("See you at nine", "en_GB.UTF-8"));
+        assert!(differs_from_interface_script("Привет", "en"));
+        // Mostly one's own script with a foreign word in it.
+        assert!(!differs_from_interface_script("Смотри карту маршрута на example.org", "ru"));
+        // Nothing to translate in digits and emoji.
+        assert!(!differs_from_interface_script("12:30 🙂", "ru"));
+        // Scripts that are not told apart keep the row.
+        assert!(differs_from_interface_script("こんにちは", "ja_JP"));
+    }
+
+    #[test]
     fn locale_names_map_to_translation_codes() {
         assert_eq!(ui_language_code(&["ru_RU.UTF-8", "ru_RU", "ru", "C"]), "ru");
         assert_eq!(ui_language_code(&["en_GB.UTF-8"]), "en");
@@ -445,4 +504,87 @@ mod tests {
         assert!(read_date_label(&tdlib::enums::MessageReadDate::TooOld).is_none());
         assert!(read_date_label(&tdlib::enums::MessageReadDate::UserPrivacyRestricted).is_none());
     }
+}
+
+/// "Cancel Sending": drops a message that is still in the outbox.
+pub(crate) fn cancel_sending(_anchor: &gtk::Widget, message: &model::Message) {
+    let chat = message.chat_();
+    let (chat_id, message_id) = (chat.id(), message.id());
+    let client_id = chat.session_().client_().id();
+    utils::spawn(async move {
+        if let Err(e) =
+            tdlib::functions::delete_messages(chat_id, vec![message_id], true, client_id).await
+        {
+            log::warn!("Failed to cancel sending a message: {e:?}");
+        }
+    });
+}
+
+/// "Reply" where the user cannot write (a channel post for a subscriber):
+/// asks for the chat to answer in.
+pub(crate) fn reply_in_another_chat(anchor: &gtk::Widget, message: &model::Message) {
+    let Some(session) = utils::ancestor::<_, ui::Session>(anchor) else {
+        return;
+    };
+    let parent = anchor.root().and_downcast::<gtk::Window>();
+    ui::ForwardWindow::new_for_reply(
+        parent.as_ref(),
+        &session,
+        message.chat_().id(),
+        message.id(),
+    )
+    .present();
+}
+
+/// "View N Replies" / "View Thread": opens the thread the message starts or
+/// belongs to.
+pub(crate) fn view_thread(anchor: &gtk::Widget, message: &model::Message) {
+    let Some(history) = utils::ancestor::<_, ui::ChatHistory>(anchor) else {
+        return;
+    };
+    // The message that has the replies is the head of its thread.
+    if message.interaction_info().reply_count() > 0 {
+        history.open_thread(message);
+        return;
+    }
+    let chat = message.chat_();
+    let (chat_id, message_id) = (chat.id(), message.id());
+    let client_id = chat.session_().client_().id();
+    utils::spawn(async move {
+        match tdlib::functions::get_message_thread(chat_id, message_id, client_id).await {
+            Ok(tdlib::enums::MessageThreadInfo::MessageThreadInfo(info)) => {
+                // The thread's head is the oldest of the returned messages.
+                match info.messages.last() {
+                    Some(head) if info.chat_id == chat_id => {
+                        history.jump_to_thread(head.id, Some(message_id));
+                    }
+                    _ => log::warn!("The thread of message {message_id} has no head here"),
+                }
+            }
+            Err(e) => {
+                log::warn!("Failed to get a message thread: {e:?}");
+                utils::show_toast(&history, e.message);
+            }
+        }
+    });
+}
+
+/// "View in Topic": opens the forum topic of a message seen in the forum's
+/// one-chat view, at that message.
+pub(crate) fn view_in_topic(anchor: &gtk::Widget, message: &model::Message) {
+    let Some(history) = utils::ancestor::<_, ui::ChatHistory>(anchor) else {
+        return;
+    };
+    if let Some(forum_topic_id) = message.topic_forum_id() {
+        history.open_topic(&message.chat_(), forum_topic_id, Some(message.id()));
+    }
+}
+
+/// How many reactions `message` has in all (the "N Reactions" row).
+pub(crate) fn reactions_total(message: &model::Message) -> u32 {
+    let reactions = message.interaction_info().reactions();
+    (0..reactions.n_items())
+        .filter_map(|position| reactions.item(position).and_downcast::<model::MessageReaction>())
+        .map(|reaction| reaction.total_count().max(0) as u32)
+        .sum()
 }

@@ -21,6 +21,8 @@ mod imp {
         pub(super) is_channel: OnceCell<bool>,
         #[property(get)]
         pub(super) username: RefCell<String>,
+        /// The chat has an active username of any kind: it is public.
+        pub(super) is_public: Cell<bool>,
         #[property(get)]
         pub(super) member_count: Cell<i32>,
         #[property(get)]
@@ -70,6 +72,7 @@ impl From<tdlib::types::Supergroup> for Supergroup {
 
         let imp = obj.imp();
 
+        imp.is_public.set(has_active_username(&td_supergroup));
         imp.username.replace(
             td_supergroup
                 .usernames
@@ -151,7 +154,13 @@ impl Supergroup {
         self.notify_is_forum();
     }
 
+    /// Whether the group or channel can be found by a username.
+    pub(crate) fn is_public(&self) -> bool {
+        self.imp().is_public.get()
+    }
+
     pub(crate) fn update(&self, td_supergroup: tdlib::types::Supergroup) {
+        self.imp().is_public.set(has_active_username(&td_supergroup));
         self.set_username(
             td_supergroup
                 .usernames
@@ -167,4 +176,11 @@ impl Supergroup {
         );
         self.set_is_forum(td_supergroup.is_forum);
     }
+}
+
+fn has_active_username(td_supergroup: &tdlib::types::Supergroup) -> bool {
+    td_supergroup
+        .usernames
+        .as_ref()
+        .is_some_and(|usernames| !usernames.active_usernames.is_empty())
 }

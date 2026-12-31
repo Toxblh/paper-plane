@@ -130,6 +130,7 @@ impl MessageMenuReactions {
                     .top_reactions
                     .iter()
                     .chain(available.recent_reactions.iter())
+                    .chain(available.popular_reactions.iter())
                     .map(|ar| model::reaction_type_key(&ar.r#type))
                     .collect();
                 let favorite = favorite.map(|b| b.0).filter(|reaction_type| {
@@ -143,7 +144,10 @@ impl MessageMenuReactions {
                 let ordered = favorite
                     .into_iter()
                     .chain(available.top_reactions.into_iter().map(|ar| ar.r#type))
-                    .chain(available.recent_reactions.into_iter().map(|ar| ar.r#type));
+                    .chain(available.recent_reactions.into_iter().map(|ar| ar.r#type))
+                    // An account that has not reacted yet has neither: the
+                    // popular ones fill the strip then, as on Android.
+                    .chain(available.popular_reactions.into_iter().map(|ar| ar.r#type));
                 for reaction_type in ordered {
                     if types.len() >= MAX_QUICK_REACTIONS {
                         break;

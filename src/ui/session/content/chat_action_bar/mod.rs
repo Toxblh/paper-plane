@@ -125,6 +125,8 @@ mod imp {
         #[template_child]
         pub(super) mute_button: TemplateChild<gtk::Button>,
         #[template_child]
+        pub(super) bot_start_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub(super) action_bar_stack: TemplateChild<gtk::Stack>,
         #[template_child]
         pub(super) link_preview_revealer: TemplateChild<gtk::Revealer>,
@@ -241,6 +243,10 @@ mod imp {
             klass.install_action("chat-action-bar.send-scheduled", None, |widget, _, _| {
                 widget.send_scheduled();
             });
+            // "Schedule" under the name it has in Saved Messages.
+            klass.install_action("chat-action-bar.set-reminder", None, |widget, _, _| {
+                widget.send_scheduled();
+            });
             klass.install_action("chat-action-bar.show-scheduled", None, |widget, _, _| {
                 widget.show_scheduled_messages();
             });
@@ -327,6 +333,36 @@ mod imp {
                 None,
                 |widget, _, _| async move {
                     widget.toggle_mute().await;
+                },
+            );
+            // "Start" and "Restart bot": a stopped bot is unblocked first.
+            klass.install_action_async(
+                "chat-action-bar.bot-start",
+                None,
+                |widget, _, _| async move {
+                    let Some(chat) = widget.chat() else {
+                        return;
+                    };
+                    let model::ChatType::Private(user) = chat.chat_type() else {
+                        return;
+                    };
+                    if chat.is_blocked() {
+                        let sender =
+                            tdlib::enums::MessageSender::User(tdlib::types::MessageSenderUser {
+                                user_id: user.id(),
+                            });
+                        if let Err(e) = tdlib::functions::set_message_sender_block_list(
+                            sender,
+                            None,
+                            chat.session_().client_().id(),
+                        )
+                        .await
+                        {
+                            utils::show_toast(&widget, e.message);
+                            return;
+                        }
+                    }
+                    crate::ui::session::chat_actions::send_command(&widget, &chat, "/start");
                 },
             );
             klass.install_action_async(
@@ -583,6 +619,17 @@ impl ChatActionBar {
         let chat_signal_group = glib::SignalGroup::new::<model::Chat>();
         chat_signal_group.connect_notify_local(
             Some("notification-settings"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.update_stack_page();
+                }
+            ),
+        );
+        // A bot's bar turns from "Start" into the entry with the first message.
+        chat_signal_group.connect_notify_local(
+            Some("last-message"),
             clone!(
                 #[weak(rename_to = obj)]
                 self,
@@ -1241,6 +1288,7 @@ impl ChatActionBar {
             for action in [
                 "chat-action-bar.send-silently",
                 "chat-action-bar.send-scheduled",
+                "chat-action-bar.set-reminder",
                 "chat-action-bar.send-when-online",
             ] {
                 self.action_set_enabled(action, false);
@@ -1359,6 +1407,12 @@ impl ChatActionBar {
             can_send_basic_messages: chat.permissions().0.can_send_basic_messages,
             peer_gone,
             is_blocked: chat.is_blocked(),
+            is_bot: matches!(
+                chat.chat_type(),
+                model::ChatType::Private(user)
+                    if matches!(user.user_type().0, tdlib::enums::UserType::Bot(_))
+            ),
+            history_empty: chat.last_message().is_none(),
             topic_closed: imp.topic_closed.get(),
             comments_mode: imp.comments_mode.get(),
             editing: matches!(imp.state.get(), ChatActionBarState::Editing(_)),
@@ -1383,6 +1437,14 @@ impl ChatActionBar {
                 self.set_visible(true);
             }
             None => self.set_visible(false),
+        }
+
+        match panels.main {
+            panel::PanelKind::BotStart => imp.bot_start_button.set_label(&gettext("Start")),
+            panel::PanelKind::BotRestart => {
+                imp.bot_start_button.set_label(&gettext("Restart bot"))
+            }
+            _ => {}
         }
 
         if panels.main == panel::PanelKind::Mute {

@@ -58,7 +58,7 @@
                   </object>
                 </child>
                 <child type="title">
-                  <object class="GtkBox">
+                  <object class="GtkBox" id="header_title_box">
                     <property name="orientation">vertical</property>
                     <property name="valign">center</property>
                     <child>
@@ -119,9 +119,9 @@
                   </object>
                 </child>
                 <child type="end">
-                  <object class="GtkMenuButton">
+                  <object class="GtkMenuButton" id="header_menu_button">
                     <property name="icon-name">view-more-symbolic</property>
-                    <property name="menu-model">chat-menu-model</property>
+                    <property name="tooltip-text" translatable="yes">More</property>
                   </object>
                 </child>
                 <child type="end">
@@ -363,72 +363,11 @@
         <child type="top">
           <object class="GtkBox" id="selection_bar">
             <property name="visible">False</property>
-            <property name="spacing">6</property>
+            <property name="spacing">2</property>
             <style>
               <class name="toolbar"/>
+              <class name="selection-bar"/>
             </style>
-            <child>
-              <object class="GtkButton">
-                <property name="action-name">chat-history.selection-forward</property>
-                <property name="valign">center</property>
-                <property name="tooltip-text" translatable="yes">Forward</property>
-                <property name="child">
-                  <object class="AdwButtonContent">
-                    <property name="icon-name">mail-forward-symbolic</property>
-                    <property name="label" translatable="yes">Forward</property>
-                    <property name="can-shrink">True</property>
-                  </object>
-                </property>
-                <style>
-                  <class name="flat"/>
-                </style>
-              </object>
-            </child>
-            <child>
-              <object class="GtkButton">
-                <property name="action-name">chat-history.selection-copy</property>
-                <property name="valign">center</property>
-                <property name="tooltip-text" translatable="yes">Copy Text</property>
-                <property name="child">
-                  <object class="AdwButtonContent">
-                    <property name="icon-name">edit-copy-symbolic</property>
-                    <property name="label" translatable="yes">Copy Text</property>
-                    <property name="can-shrink">True</property>
-                  </object>
-                </property>
-                <style>
-                  <class name="flat"/>
-                </style>
-              </object>
-            </child>
-            <child>
-              <object class="GtkButton">
-                <property name="action-name">chat-history.selection-delete</property>
-                <property name="valign">center</property>
-                <property name="tooltip-text" translatable="yes">Delete</property>
-                <property name="child">
-                  <object class="AdwButtonContent">
-                    <property name="icon-name">user-trash-symbolic</property>
-                    <property name="label" translatable="yes">Delete</property>
-                    <property name="can-shrink">True</property>
-                  </object>
-                </property>
-                <style>
-                  <class name="flat"/>
-                  <class name="destructive-action"/>
-                </style>
-              </object>
-            </child>
-            <child>
-              <object class="GtkLabel" id="selection_count_label">
-                <property name="hexpand">True</property>
-                <property name="xalign">0.5</property>
-                <property name="ellipsize">end</property>
-                <style>
-                  <class name="heading"/>
-                </style>
-              </object>
-            </child>
             <child>
               <object class="GtkButton">
                 <property name="icon-name">window-close-symbolic</property>
@@ -438,6 +377,78 @@
                 <style>
                   <class name="flat"/>
                   <class name="circular"/>
+                </style>
+              </object>
+            </child>
+            <child>
+              <object class="GtkLabel" id="selection_count_label">
+                <property name="hexpand">True</property>
+                <property name="xalign">0</property>
+                <property name="margin-start">6</property>
+                <property name="ellipsize">end</property>
+                <style>
+                  <class name="heading"/>
+                </style>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton" id="selection_reply_button">
+                <property name="icon-name">mail-reply-sender-symbolic</property>
+                <property name="action-name">chat-history.selection-reply</property>
+                <property name="valign">center</property>
+                <property name="tooltip-text" translatable="yes">Reply</property>
+                <style>
+                  <class name="flat"/>
+                  <class name="circular"/>
+                </style>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton" id="selection_edit_button">
+                <property name="icon-name">edit-symbolic</property>
+                <property name="action-name">chat-history.selection-edit</property>
+                <property name="valign">center</property>
+                <property name="tooltip-text" translatable="yes">Edit</property>
+                <style>
+                  <class name="flat"/>
+                  <class name="circular"/>
+                </style>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton" id="selection_copy_button">
+                <property name="icon-name">edit-copy-symbolic</property>
+                <property name="action-name">chat-history.selection-copy</property>
+                <property name="valign">center</property>
+                <property name="tooltip-text" translatable="yes">Copy</property>
+                <style>
+                  <class name="flat"/>
+                  <class name="circular"/>
+                </style>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton">
+                <property name="icon-name">mail-forward-symbolic</property>
+                <property name="action-name">chat-history.selection-forward</property>
+                <property name="valign">center</property>
+                <property name="tooltip-text" translatable="yes">Forward</property>
+                <style>
+                  <class name="flat"/>
+                  <class name="circular"/>
+                </style>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton" id="selection_delete_button">
+                <property name="icon-name">user-trash-symbolic</property>
+                <property name="action-name">chat-history.selection-delete</property>
+                <property name="valign">center</property>
+                <property name="tooltip-text" translatable="yes">Delete</property>
+                <style>
+                  <class name="flat"/>
+                  <class name="circular"/>
+                  <class name="destructive-action"/>
                 </style>
               </object>
             </child>
@@ -669,79 +680,4 @@
       </object>
     </child>
   </template>
-  <menu id="chat-menu-model">
-    <section>
-      <item>
-        <attribute name="label" translatable="yes">View Info</attribute>
-        <attribute name="action">chat-history.view-info</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Call</attribute>
-        <attribute name="action">chat-history.call</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Video Call</attribute>
-        <attribute name="action">chat-history.video-call</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Start Video Chat</attribute>
-        <attribute name="action">chat-history.start-video-chat</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Scheduled Messages</attribute>
-        <attribute name="action">chat-history.show-scheduled</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Boosts</attribute>
-        <attribute name="action">chat-history.show-boosts</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">View as Topics</attribute>
-        <attribute name="action">chat-history.view-as-topics</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">View Saved Topics</attribute>
-        <attribute name="action">session.show-saved-topics</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Show Pinned Panel</attribute>
-        <attribute name="action">chat-history.show-pinned</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Leave Chat</attribute>
-        <attribute name="action">chat-history.leave-chat</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-    </section>
-    <section>
-      <item>
-        <attribute name="label" translatable="yes">Encryption Key</attribute>
-        <attribute name="action">chat-history.show-encryption-key</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Set Self-Destruct Timer</attribute>
-        <attribute name="action">chat-history.set-self-destruct-timer</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Close Secret Chat</attribute>
-        <attribute name="action">chat-history.close-secret-chat</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">Delete Secret Chat</attribute>
-        <attribute name="action">chat-history.delete-secret-chat</attribute>
-        <attribute name="hidden-when">action-disabled</attribute>
-      </item>
-    </section>
-  </menu>
 </interface>

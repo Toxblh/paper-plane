@@ -2618,6 +2618,210 @@ msgstr "Умеренно тёмный тон кожи"
 msgid "Dark skin tone"
 msgstr "Тёмный тон кожи"
 
+msgid "Copy"
+msgstr "Копировать"
+
+msgid "Cancel Sending"
+msgstr "Отменить отправку"
+
+msgid "View Replies"
+msgstr "Показать ответы"
+
+msgid "View {n} Reply"
+msgid_plural "View {n} Replies"
+msgstr[0] "Показать {n} ответ"
+msgstr[1] "Показать {n} ответа"
+msgstr[2] "Показать {n} ответов"
+
+msgid "View Thread"
+msgstr "Показать обсуждение"
+
+msgid "View in Topic"
+msgstr "Показать в теме"
+
+msgid "{n} Reaction"
+msgid_plural "{n} Reactions"
+msgstr[0] "{n} реакция"
+msgstr[1] "{n} реакции"
+msgstr[2] "{n} реакций"
+
+msgid "Seen"
+msgstr "Просмотрено"
+
+msgid "Add to Favorites"
+msgstr "Добавить в избранное"
+
+msgid "Delete from Favorites"
+msgstr "Удалить из избранного"
+
+msgid "Delete Message"
+msgstr "Удалить сообщение"
+
+msgid "Delete {n} Message"
+msgid_plural "Delete {n} Messages"
+msgstr[0] "Удалить {n} сообщение"
+msgstr[1] "Удалить {n} сообщения"
+msgstr[2] "Удалить {n} сообщений"
+
+msgid "Are you sure you want to delete this message?"
+msgstr "Вы точно хотите удалить это сообщение?"
+
+msgid "Are you sure you want to delete these messages?"
+msgstr "Вы точно хотите удалить эти сообщения?"
+
+msgid "Are you sure you want to delete this message for everyone?"
+msgstr "Вы точно хотите удалить это сообщение у всех?"
+
+msgid "Are you sure you want to delete these messages for everyone?"
+msgstr "Вы точно хотите удалить эти сообщения у всех?"
+
+msgid "Also delete for {name}"
+msgstr "Также удалить для {name}"
+
+msgid "Delete for all members"
+msgstr "Удалить у всех участников"
+
+msgid "Unsend My Messages"
+msgstr "Удалить мои сообщения у всех"
+
+msgid "Reply In…"
+msgstr "Ответить в…"
+
+msgid "Report"
+msgstr "Пожаловаться"
+
+msgid "Translate"
+msgstr "Перевести"
+
+msgid "Quote"
+msgstr "Цитировать"
+
+msgid "Select Text"
+msgstr "Выделить текст"
+
+msgid "Save As…"
+msgstr "Сохранить как…"
+
+msgid "Copy Image"
+msgstr "Копировать изображение"
+
+msgid "Show in Folder"
+msgstr "Показать в папке"
+
+msgid "Save to GIFs"
+msgstr "Сохранить в GIF"
+
+msgid "Stop Poll"
+msgstr "Остановить опрос"
+
+msgid "View as Chats"
+msgstr "Показать как чаты"
+
+msgid "Boost Channel"
+msgstr "Проголосовать за канал"
+
+msgid "Boost Group"
+msgstr "Проголосовать за группу"
+
+msgid "Add to contacts"
+msgstr "Добавить в контакты"
+
+msgid "Share my contact"
+msgstr "Поделиться моим контактом"
+
+msgid "Set self-destruct timer"
+msgstr "Установить таймер самоуничтожения"
+
+msgid "View as topics"
+msgstr "Показать как темы"
+
+msgid "Clear history"
+msgstr "Очистить историю"
+
+msgid "Leave Group"
+msgstr "Покинуть группу"
+
+msgid "Leave channel"
+msgstr "Покинуть канал"
+
+msgid "Delete and leave group"
+msgstr "Удалить и покинуть группу"
+
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "Help"
+msgstr "Помощь"
+
+msgid "Delete and Block"
+msgstr "Удалить и заблокировать"
+
+msgid "Disable sound"
+msgstr "Отключить звук"
+
+msgid "Enable sound"
+msgstr "Включить звук"
+
+msgid "Mute for 1 hour"
+msgstr "Отключить на 1 час"
+
+msgid "Mute for…"
+msgstr "Отключить на…"
+
+msgid "Mute forever"
+msgstr "Отключить навсегда"
+
+msgid "More"
+msgstr "Ещё"
+
+msgid "Period"
+msgstr "Срок"
+
+msgid "Delete and Block?"
+msgstr "Удалить и заблокировать?"
+
+msgid "The chat with {name} will be deleted and the bot blocked."
+msgstr "Чат с ботом {name} будет удалён, а бот заблокирован."
+
+msgid "_Delete and Block"
+msgstr "_Удалить и заблокировать"
+
+msgid "Start"
+msgstr "Запустить"
+
+msgid "Restart bot"
+msgstr "Перезапустить бота"
+
+msgid "Set a _Reminder"
+msgstr "Задать _напоминание"
+
+msgid "Show _General Topic"
+msgstr "Показать _общую тему"
+
+msgid "Discuss"
+msgstr "Обсудить"
+
+msgid "Leave"
+msgstr "Покинуть"
+
+msgid "Stop"
+msgstr "Остановить"
+
+msgid "Restart"
+msgstr "Перезапустить"
+
+msgid "Video Call"
+msgstr "Видеозвонок"
+
+msgid "Start Video Chat"
+msgstr "Начать видеочат"
+
+msgid "Scheduled Messages"
+msgstr "Отложенные сообщения"
+
+msgid "Close Secret Chat"
+msgstr "Закрыть секретный чат"
+
 #~ msgid ""
 #~ "Added registered categories to te desktop file to fix a build error on "
 #~ "Flathub."

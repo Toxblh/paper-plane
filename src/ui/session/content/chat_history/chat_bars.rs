@@ -278,7 +278,7 @@ impl ChatHistory {
         ));
     }
 
-    async fn run_bar_action(&self, chat: &model::Chat, action: BarAction) {
+    pub(super) async fn run_bar_action(&self, chat: &model::Chat, action: BarAction) {
         let session = chat.session_();
         let client_id = session.client_().id();
         let chat_id = chat.id();

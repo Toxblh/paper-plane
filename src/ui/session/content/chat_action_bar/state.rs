@@ -17,6 +17,9 @@ pub(super) enum ChatActionBarState {
     #[default]
     Composing,
     Replying(i64),
+    /// Replying to a message of another chat (chat id, message id): how a
+    /// channel post is answered by someone who cannot write in the channel.
+    ReplyingExternal(i64, i64),
     Editing(i64),
 }
 
@@ -121,6 +124,27 @@ impl ChatActionBar {
                         .set_text(Some(&gettext("Deleted Message")));
                 }
 
+                imp.top_bar_image
+                    .set_icon_name(Some("mail-reply-sender-symbolic"));
+                imp.top_bar_revealer.set_reveal_child(true);
+            }
+            ReplyingExternal(chat_id, message_id) => {
+                let origin = self
+                    .chat()
+                    .and_then(|chat| chat.session_().try_chat(chat_id));
+                imp.top_bar_title_label.set_text(Some(
+                    &origin
+                        .as_ref()
+                        .map(|chat| chat.title())
+                        .unwrap_or_else(|| gettext("Unknown")),
+                ));
+                // The message is at hand when the reply was started from
+                // its chat; a draft restored later may not have it.
+                let preview = origin
+                    .and_then(|chat| chat.message(message_id))
+                    .map(|message| strings::message_content(&message))
+                    .unwrap_or_else(|| gettext("Message"));
+                imp.top_bar_message_label.set_text(Some(&preview));
                 imp.top_bar_image
                     .set_icon_name(Some("mail-reply-sender-symbolic"));
                 imp.top_bar_revealer.set_reveal_child(true);

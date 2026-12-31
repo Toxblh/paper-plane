@@ -34,6 +34,10 @@ pub(crate) struct PanelInput {
     /// Private chat: the peer account is deleted. Secret chat: it is closed.
     pub(crate) peer_gone: bool,
     pub(crate) is_blocked: bool,
+    /// The other side of a private chat is a bot.
+    pub(crate) is_bot: bool,
+    /// The chat has no messages (never started, or its history was cleared).
+    pub(crate) history_empty: bool,
     /// The open forum topic is closed for the user.
     pub(crate) topic_closed: bool,
     /// The composer writes comments into a channel thread; membership of the
@@ -57,6 +61,8 @@ impl Default for PanelInput {
             can_send_basic_messages: true,
             peer_gone: false,
             is_blocked: false,
+            is_bot: false,
+            history_empty: false,
             topic_closed: false,
             comments_mode: false,
             editing: false,
@@ -79,6 +85,10 @@ pub(crate) enum PanelKind {
     Restricted,
     TopicClosed,
     Unblock,
+    /// "Start": a bot nothing was written to yet.
+    BotStart,
+    /// "Restart bot": a bot the user stopped (blocked).
+    BotRestart,
     Delete,
     Mute,
     Join,
@@ -95,6 +105,7 @@ impl PanelKind {
             Self::Restricted => Some("restricted"),
             Self::TopicClosed => Some("topic-closed"),
             Self::Unblock => Some("unblock"),
+            Self::BotStart | Self::BotRestart => Some("bot-start"),
             Self::Delete => Some("delete"),
             Self::Mute => Some("mute"),
             Self::Join => Some("join"),
@@ -126,7 +137,13 @@ fn base_panel(input: &PanelInput) -> PanelKind {
             if input.peer_gone {
                 PanelKind::Delete
             } else if input.is_blocked {
-                PanelKind::Unblock
+                if input.is_bot {
+                    PanelKind::BotRestart
+                } else {
+                    PanelKind::Unblock
+                }
+            } else if input.is_bot && input.history_empty {
+                PanelKind::BotStart
             } else {
                 PanelKind::Entry
             }
@@ -275,6 +292,48 @@ pub(crate) fn attach_options(input: &AttachInput) -> AttachOptions {
     }
 }
 
+/// What the send button's menu depends on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct SendOptionsInput {
+    /// Saved Messages.
+    pub(crate) own_chat: bool,
+    pub(crate) secret: bool,
+    /// A chat with a person whose last seen time is known exactly and who
+    /// is offline now; "recently" and the like give nothing to wait for.
+    pub(crate) partner_offline_since_known: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SendOption {
+    Schedule,
+    /// "Schedule" of Saved Messages.
+    SetReminder,
+    WhenOnline,
+    WithoutSound,
+}
+
+/// The send button's menu, top to bottom, as Android's
+/// `ChatActivityEnterView.onSendLongClick`.
+pub(crate) fn send_options(input: &SendOptionsInput) -> Vec<SendOption> {
+    let mut options = Vec::new();
+    // Secret chats cannot hold scheduled messages at all.
+    if !input.secret {
+        options.push(if input.own_chat {
+            SendOption::SetReminder
+        } else {
+            SendOption::Schedule
+        });
+        if !input.own_chat && input.partner_offline_since_known {
+            options.push(SendOption::WhenOnline);
+        }
+    }
+    // A note to oneself makes no sound anyway.
+    if !input.own_chat {
+        options.push(SendOption::WithoutSound);
+    }
+    options
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +345,56 @@ mod tests {
     #[test]
     fn private_chat_shows_the_entry() {
         assert_eq!(panels(&input()).main, PanelKind::Entry);
+    }
+
+    #[test]
+    fn the_send_menu_by_chat() {
+        use SendOption::*;
+        let mut input = SendOptionsInput::default();
+        assert_eq!(send_options(&input), [Schedule, WithoutSound]);
+        input.partner_offline_since_known = true;
+        assert_eq!(send_options(&input), [Schedule, WhenOnline, WithoutSound]);
+        let saved = SendOptionsInput {
+            own_chat: true,
+            partner_offline_since_known: true,
+            ..Default::default()
+        };
+        assert_eq!(send_options(&saved), [SetReminder]);
+        let secret = SendOptionsInput {
+            secret: true,
+            partner_offline_since_known: true,
+            ..Default::default()
+        };
+        assert_eq!(send_options(&secret), [WithoutSound]);
+    }
+
+    #[test]
+    fn a_bot_is_started_and_restarted_from_the_bar() {
+        let fresh = PanelInput {
+            is_bot: true,
+            history_empty: true,
+            ..input()
+        };
+        assert_eq!(panels(&fresh).main, PanelKind::BotStart);
+        let talking = PanelInput {
+            is_bot: true,
+            ..input()
+        };
+        assert_eq!(panels(&talking).main, PanelKind::Entry);
+        let stopped = PanelInput {
+            is_bot: true,
+            is_blocked: true,
+            ..input()
+        };
+        assert_eq!(panels(&stopped).main, PanelKind::BotRestart);
+        // An empty chat with a person is written to as usual.
+        let person = PanelInput {
+            history_empty: true,
+            ..input()
+        };
+        assert_eq!(panels(&person).main, PanelKind::Entry);
+        assert_eq!(PanelKind::BotStart.stack_page(), Some("bot-start"));
+        assert_eq!(PanelKind::BotRestart.stack_page(), Some("bot-start"));
     }
 
     #[test]

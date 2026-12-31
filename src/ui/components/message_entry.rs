@@ -1454,11 +1454,12 @@ fn format_menu() -> gtk::gio::Menu {
 
     let section = gtk::gio::Menu::new();
     for (label, target) in [
+        // The order of the mobile clients' selection menu.
         (gettext("_Bold"), "bold"),
         (gettext("_Italic"), "italic"),
-        (gettext("_Underline"), "underline"),
-        (gettext("_Strikethrough"), "strike"),
         (gettext("_Monospace"), "code"),
+        (gettext("_Strikethrough"), "strike"),
+        (gettext("_Underline"), "underline"),
         (gettext("S_poiler"), "spoiler"),
         (gettext("_Quote"), "quote"),
     ] {

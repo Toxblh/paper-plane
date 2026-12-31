@@ -36,35 +36,7 @@ impl World {
             }
             "getMessageProperties" => {
                 let message = self.message(chat_id, message_id)?;
-                let outgoing = message.is_outgoing;
-                let scheduled = message.scheduling_state.is_some();
-                let has_text = matches!(message.content, enums::MessageContent::MessageText(_));
-                let checklist = matches!(message.content, enums::MessageContent::MessageChecklist(_));
-                let has_thread = message
-                    .interaction_info
-                    .as_ref()
-                    .is_some_and(|info| info.reply_info.is_some());
-                Reply::new(obj(
-                    "messageProperties",
-                    j!({
-                        "can_be_copied": true,
-                        "can_be_deleted_only_for_self": true,
-                        "can_be_deleted_for_all_users": outgoing || chat_id > 0,
-                        "can_be_edited": outgoing && has_text,
-                        "can_be_forwarded": !scheduled,
-                        "can_be_pinned": !scheduled,
-                        "can_be_replied": !scheduled,
-                        "can_be_replied_in_another_chat": !scheduled,
-                        "can_be_saved": true,
-                        "can_edit_scheduling_state": scheduled,
-                        "can_get_link": chat_id < 0,
-                        "can_get_message_thread": has_thread,
-                        "can_get_read_date": outgoing && chat_id > 0 && chat_id != ME,
-                        "can_get_viewers": outgoing && chat_id == GROUP_CHAT,
-                        "can_add_tasks": checklist,
-                        "can_mark_tasks_as_done": checklist,
-                    }),
-                ))
+                Reply::new(self.message_properties(chat_id, message))
             }
             "getChatScheduledMessages" => {
                 let mut list = self.scheduled.get(&chat_id).cloned().unwrap_or_default();

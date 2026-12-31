@@ -12,6 +12,7 @@ mod media_viewer;
 mod message_delete_dialog;
 mod message_menu;
 mod message_menu_actions;
+mod message_menu_items;
 mod message_menu_people;
 mod message_menu_reactions;
 mod message_merge;

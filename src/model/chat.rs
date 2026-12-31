@@ -738,6 +738,25 @@ impl Chat {
         .await
     }
 
+    /// Whether a notification of this chat makes a sound: off only when the
+    /// chat itself picked the silent sound.
+    pub(crate) fn is_sound_enabled(&self) -> bool {
+        let settings = self.notification_settings().0;
+        settings.use_default_sound || settings.sound_id != 0
+    }
+
+    /// Turns the notification sound of this chat off (the silent sound) or
+    /// back to the default, keeping every other notification setting.
+    pub(crate) async fn set_sound_enabled(&self, enabled: bool) -> Result<(), tdlib::types::Error> {
+        let settings = with_sound(self.notification_settings().0, enabled);
+        tdlib::functions::set_chat_notification_settings(
+            self.id(),
+            settings,
+            self.session_().client_().id(),
+        )
+        .await
+    }
+
     pub(crate) fn is_own_chat(&self) -> bool {
         self.chat_type().user() == Some(self.session_().me_())
     }
@@ -1320,6 +1339,18 @@ fn with_mute_for(
 ) -> tdlib::types::ChatNotificationSettings {
     settings.mute_for = seconds.max(0);
     settings.use_default_mute_for = seconds <= 0 && scope_mute_for == 0;
+    settings
+}
+
+/// `settings` with the sound switched: sound 0 is TDLib's "no sound".
+fn with_sound(
+    mut settings: tdlib::types::ChatNotificationSettings,
+    enabled: bool,
+) -> tdlib::types::ChatNotificationSettings {
+    settings.use_default_sound = enabled;
+    if !enabled {
+        settings.sound_id = 0;
+    }
     settings
 }
 

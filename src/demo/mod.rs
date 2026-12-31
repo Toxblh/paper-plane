@@ -29,6 +29,7 @@ mod late;
 mod messages;
 mod premium;
 mod profile;
+mod roles;
 mod schema;
 mod search;
 mod settings;
@@ -353,6 +354,7 @@ impl World {
         world.populate_late_lab();
         world.populate_emoji_lab();
         world.populate_feed();
+        world.populate_roles();
         world.finish_fixtures();
         world.populate_storm();
         world
