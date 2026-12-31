@@ -111,6 +111,13 @@ use crate::types::MessageId;
 use crate::ui;
 use crate::utils;
 
+/// How long no frame must have been painted for [`Session::schedule_prebuild`]
+/// to build something, and how often it looks.
+const PREBUILD_QUIET: std::time::Duration = std::time::Duration::from_millis(400);
+/// How many times it looks before it leaves the building to the first use
+/// (two minutes).
+const PREBUILD_TRIES: u32 = 300;
+
 mod imp {
     use super::*;
 
@@ -150,6 +157,14 @@ mod imp {
         pub(super) content_picker_popover: RefCell<Option<gtk::Popover>>,
         pub(super) popup_content_picker: RefCell<Option<ui::ContentPicker>>,
         pub(super) content_picker_close_timeout: RefCell<Option<glib::SourceId>>,
+        /// The settings dialog, kept between its uses (see [`ui::kept`]).
+        pub(super) preferences: RefCell<Option<ui::PreferencesWindow>>,
+        /// The timer of [`Session::schedule_prebuild`].
+        pub(super) prebuild_source: RefCell<Option<glib::SourceId>>,
+        /// The frame counter at the last look of that timer, and how many
+        /// looks are left.
+        pub(super) prebuild_frame: Cell<i64>,
+        pub(super) prebuild_tries: Cell<u32>,
     }
 
     #[glib::object_subclass]
@@ -162,7 +177,16 @@ mod imp {
             klass.bind_template();
 
             klass.install_action("session.show-preferences", None, move |widget, _, _| {
-                let preferences = ui::PreferencesWindow::new(widget);
+                let preferences = match widget.imp().preferences.borrow().clone() {
+                    Some(preferences) => {
+                        ui::kept::hit(ui::kept::Kind::Preferences);
+                        preferences
+                    }
+                    None => {
+                        ui::kept::miss(ui::kept::Kind::Preferences);
+                        widget.build_preferences()
+                    }
+                };
                 preferences.present(Some(widget));
             });
             klass.install_action("session.new-group", None, |widget, _, _| {
@@ -375,6 +399,10 @@ mod imp {
                 popover.unparent();
             }
             self.popup_content_picker.borrow_mut().take();
+            if let Some(source) = self.prebuild_source.take() {
+                source.remove();
+            }
+            self.preferences.take();
         }
     }
 
@@ -537,9 +565,112 @@ impl Session {
         // The window is only known once the view is in it; another account's
         // view leaving the window takes the classes with it, so re-apply
         // whenever this one comes on screen.
-        self.connect_map(|obj| obj.apply_adaptive_layout());
-        self.connect_unrealize(|obj| obj.set_window_touch_classes(false));
+        self.connect_map(|obj| {
+            obj.apply_adaptive_layout();
+            obj.schedule_prebuild();
+        });
+        self.connect_unrealize(|obj| {
+            obj.set_window_touch_classes(false);
+            obj.drop_kept();
+        });
         self.apply_adaptive_layout();
+    }
+
+    /// Makes the settings dialog and keeps it, unless keeping is off.
+    fn build_preferences(&self) -> ui::PreferencesWindow {
+        let _span = utils::frame_log::span("preferences.build");
+        let preferences = ui::PreferencesWindow::new(self);
+        if ui::kept::enabled(ui::kept::Kind::Preferences) {
+            self.imp().preferences.replace(Some(preferences.clone()));
+        }
+        preferences
+    }
+
+    /// Lets go of what is kept for this view: the settings dialog holds the
+    /// view, so the two would keep each other alive after the view left its
+    /// window (a log-out, another account). Built again on the next use.
+    fn drop_kept(&self) {
+        let imp = self.imp();
+        if let Some(source) = imp.prebuild_source.take() {
+            source.remove();
+        }
+        if let Some(preferences) = imp.preferences.take() {
+            preferences.force_close();
+        }
+    }
+
+    /// Builds what the first use of an action would otherwise build inside
+    /// its own frames, at a moment when nothing moves: the settings dialog
+    /// and the emoji page of the picker. One of them per quiet moment, since
+    /// each is a single piece of work (about 10 ms on a laptop core, several
+    /// times that on a phone) that would cost frames of a scroll or of a
+    /// transition. "Quiet" is no frame painted for [`PREBUILD_QUIET`]; after
+    /// [`PREBUILD_TRIES`] looks without one the first use builds, as before.
+    fn schedule_prebuild(&self) {
+        let imp = self.imp();
+        if imp.prebuild_source.borrow().is_some() || !self.has_prebuild_work() {
+            return;
+        }
+        imp.prebuild_tries.set(PREBUILD_TRIES);
+        imp.prebuild_frame.set(-1);
+        let source = glib::timeout_add_local_full(
+            PREBUILD_QUIET,
+            glib::Priority::LOW,
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    let imp = obj.imp();
+                    let tries = imp.prebuild_tries.get().saturating_sub(1);
+                    imp.prebuild_tries.set(tries);
+                    let frame = obj
+                        .frame_clock()
+                        .filter(|_| obj.is_mapped())
+                        .map(|clock| clock.frame_counter());
+                    let quiet = frame.is_some_and(|frame| imp.prebuild_frame.replace(frame) == frame);
+                    if quiet {
+                        obj.prebuild_one();
+                    }
+                    if tries == 0 || !obj.has_prebuild_work() {
+                        imp.prebuild_source.replace(None);
+                        return glib::ControlFlow::Break;
+                    }
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+        imp.prebuild_source.replace(Some(source));
+    }
+
+    fn has_prebuild_work(&self) -> bool {
+        let imp = self.imp();
+        (ui::kept::enabled(ui::kept::Kind::Preferences) && imp.preferences.borrow().is_none())
+            || (ui::kept::enabled(ui::kept::Kind::Picker) && !imp.content_picker.is_emoji_built())
+    }
+
+    fn prebuild_one(&self) {
+        let imp = self.imp();
+        if ui::kept::enabled(ui::kept::Kind::Picker) && !imp.content_picker.is_emoji_built() {
+            let _span = utils::frame_log::span("picker.prebuild");
+            // The panel under the composer is as wide as this view.
+            let width = if imp.picker_in_chat_page.get() {
+                self.width()
+            } else {
+                imp.content_picker.width()
+            };
+            imp.content_picker.prebuild(width);
+            // Without an account there is nothing to build from yet; leave
+            // it to the first use rather than try again and again.
+            if !imp.content_picker.is_emoji_built() {
+                imp.prebuild_tries.set(0);
+            }
+        } else if ui::kept::enabled(ui::kept::Kind::Preferences)
+            && imp.preferences.borrow().is_none()
+        {
+            self.build_preferences();
+        }
     }
 
     /// Takes what is not on screen out of the style validation every touch

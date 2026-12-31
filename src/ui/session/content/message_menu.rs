@@ -399,8 +399,15 @@ mod imp {
         /// The menu's content (reactions bar + card): the popover's child,
         /// lent to the bottom sheet while that is open.
         pub(super) container: OnceCell<gtk::Box>,
-        /// The open bottom sheet and the scroller holding the content in it.
+        /// The bottom sheet and the scroller holding the content in it. The
+        /// sheet is kept between its uses, with the content in it (see
+        /// [`ui::kept`]): moving the content between the popover and a new
+        /// sheet restyles every node of it, twice per use.
         pub(super) sheet: RefCell<Option<(adw::Dialog, gtk::ScrolledWindow)>>,
+        /// Whether the sheet is presented.
+        pub(super) sheet_open: Cell<bool>,
+        /// The separators between the blocks of rows, made once.
+        pub(super) separators: RefCell<Vec<gtk::Separator>>,
         /// The card the rows are laid out in, in the order
         /// `message_menu_items::entries` gives for the bound message.
         pub(super) card: OnceCell<gtk::Box>,
@@ -468,7 +475,9 @@ mod imp {
         }
 
         fn dispose(&self) {
-            if let Some((sheet, _)) = self.sheet.take() {
+            if let Some((sheet, _)) = self.sheet.take()
+                && self.sheet_open.replace(false)
+            {
                 sheet.force_close();
             }
         }
@@ -505,10 +514,13 @@ impl MessageMenu {
     /// `pointing` (in `anchor`'s coordinates), or a bottom sheet when the
     /// window is narrow. The caller has already called [`Self::rebind`].
     pub(crate) fn present_for(&self, anchor: &impl IsA<gtk::Widget>, pointing: &gdk::Rectangle) {
-        // A sheet still open (or closing) for the previous message gives the
-        // content back and ends that message's spotlight; the caller
-        // highlights the new one afterwards.
-        if self.reclaim_container(true) {
+        // A sheet still open (or closing) for the previous message ends that
+        // message's spotlight; the caller highlights the new one afterwards.
+        let as_sheet = shows_as_sheet(anchor.upcast_ref());
+        if as_sheet && ui::kept::enabled(ui::kept::Kind::MenuSheet) {
+            self.close_kept_sheet();
+        } else if self.reclaim_container(true) {
+            // The popover takes the content back from a sheet.
             self.on_closed();
         }
 
@@ -519,7 +531,7 @@ impl MessageMenu {
         self.unparent();
         self.set_parent(anchor);
 
-        if shows_as_sheet(anchor.upcast_ref()) {
+        if as_sheet {
             self.present_sheet(anchor.upcast_ref());
         } else {
             self.popup();
@@ -533,6 +545,7 @@ impl MessageMenu {
             .sheet
             .borrow()
             .as_ref()
+            .filter(|_| self.imp().sheet_open.get())
             .map(|(sheet, _)| sheet.clone());
         match sheet {
             Some(sheet) => {
@@ -542,11 +555,35 @@ impl MessageMenu {
         }
     }
 
+    /// Closes the kept sheet at once if it is presented, with what its
+    /// `closed` does.
+    fn close_kept_sheet(&self) {
+        let imp = self.imp();
+        if !imp.sheet_open.get() {
+            return;
+        }
+        let sheet = imp.sheet.borrow().as_ref().map(|(sheet, _)| sheet.clone());
+        if let Some(sheet) = sheet {
+            // Emits `closed`, which clears `sheet_open`.
+            sheet.force_close();
+        }
+    }
+
     fn present_sheet(&self, anchor: &gtk::Widget) {
         let imp = self.imp();
         let Some(container) = imp.container.get() else {
             return;
         };
+
+        // The sheet of the last use, with the content still in it.
+        let kept = imp.sheet.borrow().as_ref().map(|(sheet, _)| sheet.clone());
+        if let Some(sheet) = kept {
+            ui::kept::hit(ui::kept::Kind::MenuSheet);
+            imp.sheet_open.set(true);
+            sheet.present(Some(anchor));
+            return;
+        }
+        ui::kept::miss(ui::kept::Kind::MenuSheet);
 
         self.set_child(gtk::Widget::NONE);
         let scroller = gtk::ScrolledWindow::builder()
@@ -590,12 +627,16 @@ impl MessageMenu {
                     .as_ref()
                     .is_some_and(|(current, _)| current == sheet);
                 if is_current {
-                    menu.reclaim_container(false);
+                    menu.imp().sheet_open.set(false);
+                    if !ui::kept::enabled(ui::kept::Kind::MenuSheet) {
+                        menu.reclaim_container(false);
+                    }
                     menu.on_closed();
                 }
             }
         ));
         imp.sheet.replace(Some((sheet.clone(), scroller)));
+        imp.sheet_open.set(true);
         sheet.present(Some(anchor));
     }
 
@@ -607,6 +648,7 @@ impl MessageMenu {
         let Some((sheet, scroller)) = imp.sheet.take() else {
             return false;
         };
+        let was_open = imp.sheet_open.replace(false);
         scroller.set_child(gtk::Widget::NONE);
         if let (Some(reactions), Some(container)) = (imp.reactions.get(), imp.container.get()) {
             reactions.set_homogeneous(false);
@@ -618,10 +660,11 @@ impl MessageMenu {
             }
             self.set_child(Some(container));
         }
-        if close {
+        if close && was_open {
             sheet.force_close();
         }
-        true
+        // A kept sheet that was not on show has nothing to end.
+        was_open || !ui::kept::enabled(ui::kept::Kind::MenuSheet)
     }
 
     /// Undoes the spotlight dimming applied when the menu was opened (see
@@ -691,25 +734,64 @@ impl MessageMenu {
         };
         // Nothing moves under the pointer when a late answer changes nothing.
         if unchanged && card.first_child().is_some() {
+            ui::kept::hit(ui::kept::Kind::MenuRows);
             return;
         }
-        while let Some(child) = card.first_child() {
-            card.remove(&child);
-        }
         let rows = imp.rows.borrow();
+        let mut separators = imp.separators.borrow_mut();
+        let mut used_separators = 0;
+        let mut wanted: Vec<gtk::Widget> = Vec::new();
         for entry in entries(&context) {
             match entry {
                 Entry::Item(item) => {
                     if let Some((_, button, _)) = rows.iter().find(|(row, ..)| *row == item) {
-                        card.append(button);
+                        wanted.push(button.clone().upcast());
                     }
                 }
                 Entry::Separator => {
-                    let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
-                    separator.add_css_class("message-menu-separator");
-                    card.append(&separator);
+                    if used_separators == separators.len() {
+                        let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+                        separator.add_css_class("message-menu-separator");
+                        separators.push(separator);
+                    }
+                    wanted.push(separators[used_separators].clone().upcast());
+                    used_separators += 1;
                 }
             }
+        }
+        if !ui::kept::enabled(ui::kept::Kind::MenuRows) {
+            // As before: every row leaves the card and comes back.
+            while let Some(child) = card.first_child() {
+                card.remove(&child);
+            }
+        }
+        // Only what differs is touched: a row that stays where it is keeps
+        // its style and its layout, and most messages of a chat have the
+        // same rows.
+        let mut changed = false;
+        let mut child = card.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            if !wanted.contains(&widget) {
+                card.remove(&widget);
+                changed = true;
+            }
+        }
+        let mut previous: Option<gtk::Widget> = None;
+        for widget in &wanted {
+            if widget.parent().is_none() {
+                card.insert_child_after(widget, previous.as_ref());
+                changed = true;
+            } else if widget.prev_sibling() != previous {
+                card.reorder_child_after(widget, previous.as_ref());
+                changed = true;
+            }
+            previous = Some(widget.clone());
+        }
+        if changed {
+            ui::kept::miss(ui::kept::Kind::MenuRows);
+        } else {
+            ui::kept::hit(ui::kept::Kind::MenuRows);
         }
     }
 

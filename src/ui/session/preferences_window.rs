@@ -99,6 +99,15 @@ mod imp {
                     "active",
                 )
                 .build();
+
+            // The session keeps the dialog between its uses: the next one
+            // starts where a new dialog would, on the first page, at its top.
+            self.obj().connect_closed(|obj| {
+                while obj.pop_subpage() {}
+                if let Some(page) = obj.visible_page() {
+                    page.scroll_to_top();
+                }
+            });
         }
     }
 

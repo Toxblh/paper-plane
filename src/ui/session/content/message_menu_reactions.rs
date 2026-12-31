@@ -31,6 +31,14 @@ mod imp {
         /// shown in a bottom sheet, outside the menu's widget tree, so the
         /// menu cannot be found as an ancestor.
         pub(super) menu: glib::WeakRef<ui::MessageMenu>,
+        /// The reactions the buttons on show stand for, as keys, in order.
+        /// The next message of the same chat mostly offers the same ones,
+        /// and then the buttons stay (see [`ui::kept`]).
+        pub(super) shown: RefCell<Vec<String>>,
+        /// The generation whose answer the buttons on show are right for:
+        /// until the answer for the bound message is in, they are the last
+        /// message's and a click on one is not taken.
+        pub(super) settled: Cell<u64>,
     }
 
     #[glib::object_subclass]
@@ -86,8 +94,11 @@ impl MessageMenuReactions {
         let generation = imp.generation.get().wrapping_add(1);
         imp.generation.set(generation);
 
-        while let Some(child) = self.first_child() {
-            self.remove(&child);
+        let keep = ui::kept::enabled(ui::kept::Kind::MenuReactions);
+        if !keep {
+            while let Some(child) = self.first_child() {
+                self.remove(&child);
+            }
         }
 
         let chat = message.chat_();
@@ -163,6 +174,19 @@ impl MessageMenuReactions {
                 }
                 obj.set_visible(true);
 
+                let keys: Vec<String> = types.iter().map(model::reaction_type_key).collect();
+                if keep && obj.first_child().is_some() && *obj.imp().shown.borrow() == keys {
+                    ui::kept::hit(ui::kept::Kind::MenuReactions);
+                    obj.imp().settled.set(generation);
+                    return;
+                }
+                ui::kept::miss(ui::kept::Kind::MenuReactions);
+                while let Some(child) = obj.first_child() {
+                    obj.remove(&child);
+                }
+                obj.imp().shown.replace(keys);
+                obj.imp().settled.set(generation);
+
                 for reaction_type in types {
                     let icon = super::message_row::reaction_icon_widget(
                         reaction_type.clone(),
@@ -177,6 +201,10 @@ impl MessageMenuReactions {
                         #[weak]
                         obj,
                         move |_| {
+                            let imp = obj.imp();
+                            if imp.settled.get() != imp.generation.get() {
+                                return;
+                            }
                             if let Some(message) = obj.imp().message.borrow().clone() {
                                 super::message_row::toggle_reaction(
                                     &message,
