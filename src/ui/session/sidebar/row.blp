@@ -17,7 +17,14 @@ template $PaplSidebarRow {
 
   // Sizes are those of Telegram for Android's `DialogCell` (dp = px here):
   // the text column starts 76 px from the row's edge (11 + 52 + 13).
+  //
+  // Every box here is a `rowbox` in CSS, not a `box`. GTK moves a recycled
+  // row among the list's children, which tells everything below it that its
+  // parent's siblings changed, and the theme has rules for `box` that depend
+  // on those: each `box` of the row then got a new style, ten times a row,
+  // which was most of what a row coming on screen cost.
   Box content {
+    css-name: "rowbox";
     spacing: 13;
 
     $PaplSidebarAvatar sidebar_avatar {
@@ -29,6 +36,7 @@ template $PaplSidebarRow {
     }
 
     Box {
+      css-name: "rowbox";
       orientation: vertical;
       spacing: 6;
       valign: start;
@@ -36,15 +44,18 @@ template $PaplSidebarRow {
       styles ["chat-row-text"]
 
       Box {
+        css-name: "rowbox";
         spacing: 6;
 
         $PaplChatTitle title {
+          css-name: "rowbox";
           hexpand: true;
 
           styles ["chat-row-title"]
         }
 
         Box {
+          css-name: "rowbox";
           spacing: 3;
           valign: center;
 
@@ -65,20 +76,24 @@ template $PaplSidebarRow {
       // Under the title: the preview lines, and beside their first line
       // the badges.
       Box preview_block {
+        css-name: "rowbox";
         spacing: 6;
 
         Box {
+          css-name: "rowbox";
         orientation: vertical;
         spacing: 2;
         hexpand: true;
 
         Box forum_chips_box {
+          css-name: "rowbox";
           visible: false;
           spacing: 8;
 
           styles ["chat-row-topics"]
 
           Box forum_chip_1 {
+            css-name: "rowbox";
             spacing: 4;
 
             Label forum_chip_1_icon {
@@ -101,6 +116,7 @@ template $PaplSidebarRow {
           }
 
           Box forum_chip_2 {
+            css-name: "rowbox";
             spacing: 4;
 
             Label forum_chip_2_icon {
@@ -138,6 +154,7 @@ template $PaplSidebarRow {
           // As tall as a badge, so that the two share a centre line
           // whatever the font.
           Box message_line {
+            css-name: "rowbox";
             spacing: 4;
             hexpand: true;
             valign: start;
@@ -163,20 +180,24 @@ template $PaplSidebarRow {
             }
 
             Box typing_indicator {
+              css-name: "rowbox";
               visible: false;
               valign: center;
 
               styles ["typing-dots"]
 
               Box {
+                css-name: "rowbox";
                 styles ["typing-dot"]
               }
 
               Box {
+                css-name: "rowbox";
                 styles ["typing-dot"]
               }
 
               Box {
+                css-name: "rowbox";
                 styles ["typing-dot"]
               }
             }
@@ -203,6 +224,7 @@ template $PaplSidebarRow {
           // of the official clients: reactions, mentions, unread count; the
           // pin shows when there is none of them. All share `.chat-row-badge`.
           Box badges_box {
+            css-name: "rowbox";
             spacing: 4;
             halign: end;
             valign: start;

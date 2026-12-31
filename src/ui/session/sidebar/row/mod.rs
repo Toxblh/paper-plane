@@ -13,6 +13,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
+use super::perf;
 use crate::model;
 use crate::ui;
 use crate::utils;
@@ -254,10 +255,12 @@ mod imp {
 
             let obj = &*self.obj();
             let _timer = utils::stall_stats::scope("sidebar.row.setup");
+            let _perf = perf::timer(perf::Stat::RowSetup);
 
             obj.setup_expressions();
             obj.create_signal_groups();
             obj.follow_list_view();
+            obj.make_style_contexts();
 
             // Ctrl+click opens the chat in a separate window. Handled in the capture phase
             // so it beats the chat list's single-click-activate; a plain click is denied
@@ -390,10 +393,17 @@ mod imp {
         }
 
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            let _perf = perf::timer(perf::Stat::RowMeasure);
             self.content.measure(orientation, for_size)
         }
 
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let _perf = perf::timer(perf::Stat::RowSnapshot);
+            self.parent_snapshot(snapshot);
+        }
+
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            let _perf = perf::timer(perf::Stat::RowAllocate);
             // At rest the content fills the row; a swipe moves it sideways
             // and uncovers the action buttons beside it.
             let offset = self.swipe.offset().round();
@@ -506,6 +516,27 @@ impl Row {
                         log::warn!("Error on reading the chat's mentions: {e:?}");
                     }
                 }
+            });
+        }
+    }
+
+    /// Gives every widget of the row its style context now.
+    ///
+    /// GTK makes that (deprecated, but still its own) object when a widget is
+    /// first realized, which for a row is when it first comes on screen, and
+    /// making it tells the widget that its style sheets changed: every style
+    /// of the row, computed when the row was measured, is computed a second
+    /// time in that frame (45 nodes; 1.3 ms on a laptop core). Made here,
+    /// before any style exists, the same notice costs nothing.
+    fn make_style_contexts(&self) {
+        if perf::off("early-style") {
+            return;
+        }
+        #[allow(deprecated)]
+        {
+            let _ = self.style_context();
+            utils::for_each_descendant::<_, gtk::Widget>(self, &mut |widget| {
+                let _ = widget.style_context();
             });
         }
     }
@@ -812,6 +843,11 @@ impl Row {
             "sidebar.row.bind"
         } else {
             "sidebar.row.unbind"
+        });
+        let _perf = perf::timer(if item.is_some() {
+            perf::Stat::RowBind
+        } else {
+            perf::Stat::RowUnbind
         });
 
         imp.item_signal_group.get().unwrap().set_target(item);

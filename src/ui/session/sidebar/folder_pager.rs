@@ -31,6 +31,7 @@ use gtk::glib;
 use gtk::graphene;
 use gtk::gsk;
 
+use super::perf;
 use super::swipe;
 use crate::model;
 use crate::ui;
@@ -213,7 +214,13 @@ mod imp {
             (minimum, natural, -1, -1)
         }
 
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let _timer = perf::timer(perf::Stat::PagerSnapshot);
+            self.parent_snapshot(snapshot);
+        }
+
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            let _timer = perf::timer(perf::Stat::PagerAllocate);
             let mirror = if self.obj().direction() == gtk::TextDirection::Rtl {
                 -1.0
             } else {
