@@ -732,8 +732,9 @@ impl Application {
                     .into_iter()
                     .flatten()
                     .map(|m| {
-                        let mut preview = format!("{:?}", m.content);
-                        preview.truncate(80);
+                        // By characters: a byte cut can land inside an emoji.
+                        let preview: String =
+                            format!("{:?}", m.content).chars().take(80).collect();
                         format!("{}\t{}", m.id, preview)
                     })
                     .collect::<Vec<_>>()
