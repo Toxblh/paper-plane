@@ -164,7 +164,7 @@ thread_local! {
 }
 
 /// The already-resolved sticker of a custom emoji, if any.
-fn cached_custom_emoji_sticker(
+pub(crate) fn cached_custom_emoji_sticker(
     client_id: i32,
     custom_emoji_id: i64,
 ) -> Option<tdlib::types::Sticker> {
@@ -198,6 +198,42 @@ pub(crate) async fn resolve_custom_emoji_sticker(
             None
         }
     }
+}
+
+/// Resolves several custom emoji at once: one `getCustomEmojiStickers` for the
+/// ids that are not known yet, none when all are. For text with custom emoji,
+/// which is bound again on every scroll past it.
+pub(crate) async fn resolve_custom_emoji_stickers(
+    client_id: i32,
+    custom_emoji_ids: &[i64],
+) -> Vec<(i64, tdlib::types::Sticker)> {
+    let mut resolved = Vec::with_capacity(custom_emoji_ids.len());
+    let mut unknown = Vec::new();
+    for &id in custom_emoji_ids {
+        match cached_custom_emoji_sticker(client_id, id) {
+            Some(sticker) => resolved.push((id, sticker)),
+            None => unknown.push(id),
+        }
+    }
+    if unknown.is_empty() {
+        return resolved;
+    }
+    match tdlib::functions::get_custom_emoji_stickers(unknown, client_id).await {
+        Ok(tdlib::enums::Stickers::Stickers(result)) => {
+            for sticker in result.stickers {
+                let tdlib::enums::StickerFullType::CustomEmoji(full_type) = &sticker.full_type
+                else {
+                    continue;
+                };
+                let id = full_type.custom_emoji_id;
+                CUSTOM_EMOJI_STICKERS
+                    .with(|cache| cache.borrow_mut().insert((client_id, id), sticker.clone()));
+                resolved.push((id, sticker));
+            }
+        }
+        Err(e) => log::debug!("Failed to resolve custom emoji: {}", e.message),
+    }
+    resolved
 }
 
 /// Returns the textual label of a reaction: the emoji itself for standard

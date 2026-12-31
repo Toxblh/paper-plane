@@ -1,7 +1,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::collections::VecDeque;
 use std::rc::Rc;
 use std::rc::Weak;
 use std::sync::OnceLock;
@@ -15,21 +14,52 @@ use gtk::glib;
 
 use crate::model;
 use crate::utils;
+use crate::utils::mem_cache;
+use crate::utils::mem_cache::Kind;
+use crate::utils::texture_cache::LruBytes;
 
 const MAX_CONCURRENT_STICKER_DOWNLOADS: usize = 8;
 const MAX_CONCURRENT_STICKER_DECODES: usize = 4;
-const PREVIEW_CACHE_CAPACITY: usize = 256;
+/// The previews that are kept whatever the byte budget says: the pool was
+/// bounded by this count alone before it had a budget.
+const PREVIEW_CACHE_MIN_ENTRIES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct PreviewKey {
+    /// File ids are per client.
+    pub(super) client_id: i32,
     pub(super) file_id: i32,
     pub(super) size: i32,
 }
 
-#[derive(Default)]
+/// Which pool keeps a preview. Custom emoji of message text and of chat
+/// titles have their own, so that a scroll through the sticker picker (many
+/// large previews) does not evict what every chat screen draws.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum PreviewPool {
+    Stickers,
+    CustomEmoji,
+}
+
+impl PreviewPool {
+    fn kind(self) -> Kind {
+        match self {
+            PreviewPool::Stickers => Kind::Stickers,
+            PreviewPool::CustomEmoji => Kind::CustomEmoji,
+        }
+    }
+
+    fn other(self) -> Self {
+        match self {
+            PreviewPool::Stickers => PreviewPool::CustomEmoji,
+            PreviewPool::CustomEmoji => PreviewPool::Stickers,
+        }
+    }
+}
+
 struct PreviewCache {
-    textures: HashMap<PreviewKey, gdk::Texture>,
-    order: VecDeque<PreviewKey>,
+    stickers: LruBytes<PreviewKey, gdk::Texture>,
+    custom_emoji: LruBytes<PreviewKey, gdk::Texture>,
     waiters: HashMap<PreviewKey, Vec<PreviewWaiter>>,
 }
 
@@ -38,39 +68,80 @@ struct PreviewWaiter {
     demand: Weak<Cell<bool>>,
 }
 
+/// What a preview keeps alive: its RGBA pixels and their copy on the GPU.
+fn preview_cost(texture: &gdk::Texture) -> usize {
+    texture.width().max(0) as usize * texture.height().max(0) as usize * 8
+}
+
 impl PreviewCache {
-    fn get(&mut self, key: PreviewKey) -> Option<gdk::Texture> {
-        let texture = self.textures.get(&key)?.clone();
-        self.touch(key);
+    fn new(stickers_budget: usize, custom_emoji_budget: usize) -> Self {
+        Self {
+            stickers: LruBytes::new(stickers_budget).with_min_entries(PREVIEW_CACHE_MIN_ENTRIES),
+            custom_emoji: LruBytes::new(custom_emoji_budget)
+                .with_min_entries(PREVIEW_CACHE_MIN_ENTRIES),
+            waiters: HashMap::new(),
+        }
+    }
+
+    fn pool(&mut self, pool: PreviewPool) -> &mut LruBytes<PreviewKey, gdk::Texture> {
+        match pool {
+            PreviewPool::Stickers => &mut self.stickers,
+            PreviewPool::CustomEmoji => &mut self.custom_emoji,
+        }
+    }
+
+    /// The texture from `pool`, or from the other pool: the same file at the
+    /// same size is one texture wherever it was decoded for. It is then kept
+    /// by `pool` as well, which costs a reference, not a copy.
+    fn get(&mut self, pool: PreviewPool, key: PreviewKey) -> Option<gdk::Texture> {
+        if let Some(texture) = self.pool(pool).get(&key) {
+            return Some(texture);
+        }
+        let texture = self.pool(pool.other()).get(&key)?;
+        self.insert(pool, key, texture.clone());
         Some(texture)
     }
 
-    fn touch(&mut self, key: PreviewKey) {
-        self.order.retain(|candidate| *candidate != key);
-        self.order.push_back(key);
-    }
-
-    fn insert(&mut self, key: PreviewKey, texture: gdk::Texture) {
-        self.textures.insert(key, texture);
-        self.touch(key);
-        while self.order.len() > PREVIEW_CACHE_CAPACITY {
-            if let Some(evicted) = self.order.pop_front() {
-                self.textures.remove(&evicted);
-            }
-        }
+    fn insert(&mut self, pool: PreviewPool, key: PreviewKey, texture: gdk::Texture) {
+        let cost = preview_cost(&texture);
+        self.pool(pool).insert(key, texture, cost);
     }
 }
 
 thread_local! {
-    static PREVIEW_CACHE: RefCell<PreviewCache> = RefCell::default();
+    static PREVIEW_CACHE: RefCell<PreviewCache> = {
+        for pool in [PreviewPool::Stickers, PreviewPool::CustomEmoji] {
+            mem_cache::register(mem_cache::Pool {
+                kind: pool.kind(),
+                used: Box::new(move || {
+                    PREVIEW_CACHE.with(|cache| cache.borrow_mut().pool(pool).used())
+                }),
+                set_budget: Box::new(move |budget| {
+                    PREVIEW_CACHE.with(|cache| cache.borrow_mut().pool(pool).set_budget(budget))
+                }),
+                clear: Box::new(move || {
+                    PREVIEW_CACHE.with(|cache| cache.borrow_mut().pool(pool).clear())
+                }),
+            });
+        }
+        RefCell::new(PreviewCache::new(
+            mem_cache::budget(Kind::Stickers),
+            mem_cache::budget(Kind::CustomEmoji),
+        ))
+    };
 }
 
-pub(super) fn cached_texture(key: PreviewKey) -> Option<gdk::Texture> {
-    PREVIEW_CACHE.with(|cache| cache.borrow_mut().get(key))
+/// The cached preview, if there is one. Free and synchronous.
+pub(crate) fn cached_texture(pool: PreviewPool, key: PreviewKey) -> Option<gdk::Texture> {
+    let texture = PREVIEW_CACHE.with(|cache| cache.borrow_mut().get(pool, key));
+    if texture.is_some() {
+        mem_cache::hit(pool.kind());
+    }
+    texture
 }
 
-pub(super) fn cache_texture(key: PreviewKey, texture: gdk::Texture) {
-    PREVIEW_CACHE.with(|cache| cache.borrow_mut().insert(key, texture));
+pub(super) fn cache_texture(pool: PreviewPool, key: PreviewKey, texture: gdk::Texture) {
+    PREVIEW_CACHE.with(|cache| cache.borrow_mut().insert(pool, key, texture));
 }
 
 fn limiter(slots: usize) -> (async_channel::Sender<()>, async_channel::Receiver<()>) {
@@ -173,16 +244,18 @@ pub(super) async fn download_sticker_path(
 }
 
 async fn load_preview_texture(
+    pool: PreviewPool,
     file: tdlib::types::File,
     target_size: i32,
     session: &model::ClientStateSession,
     demand: Rc<Cell<bool>>,
 ) -> Result<gdk::Texture, String> {
     let key = PreviewKey {
+        client_id: session.client_().id(),
         file_id: file.id,
         size: target_size,
     };
-    if let Some(texture) = cached_texture(key) {
+    if let Some(texture) = cached_texture(pool, key) {
         return Ok(texture);
     }
 
@@ -202,13 +275,15 @@ async fn load_preview_texture(
         }
     });
     if initiate {
+        // One miss per load, however many rows wait for it.
+        mem_cache::miss(pool.kind());
         let session = session.clone();
         utils::spawn(async move {
             let result = load_preview_texture_uncached(key, file, target_size, &session).await;
             PREVIEW_CACHE.with(|cache| {
                 let mut cache = cache.borrow_mut();
                 if let Ok(texture) = &result {
-                    cache.insert(key, texture.clone());
+                    cache.insert(pool, key, texture.clone());
                 }
                 for waiter in cache.waiters.remove(&key).unwrap_or_default() {
                     if waiter.demand.upgrade().is_some_and(|demand| demand.get()) {
@@ -233,7 +308,46 @@ pub(crate) async fn load_picker_preview(
         target_size,
         !matches!(&sticker.format, tdlib::enums::StickerFormat::Webp),
     );
-    load_preview_texture(file, target_size, session, demand).await
+    load_preview_texture(PreviewPool::Stickers, file, target_size, session, demand).await
+}
+
+/// What [`load_custom_emoji_preview`] keeps for `sticker` at `target_size`,
+/// if it is there: for a synchronous look in a draw or bind path.
+pub(crate) fn custom_emoji_preview(
+    sticker: &tdlib::types::Sticker,
+    target_size: i32,
+    client_id: i32,
+) -> Option<gdk::Texture> {
+    let file = select_preview_file(
+        sticker.thumbnail.as_ref(),
+        &sticker.sticker,
+        target_size,
+        !matches!(&sticker.format, tdlib::enums::StickerFormat::Webp),
+    );
+    cached_texture(
+        PreviewPool::CustomEmoji,
+        PreviewKey {
+            client_id,
+            file_id: file.id,
+            size: target_size,
+        },
+    )
+}
+
+/// Like [`load_picker_preview`], kept in the pool of custom emoji.
+pub(crate) async fn load_custom_emoji_preview(
+    sticker: &tdlib::types::Sticker,
+    target_size: i32,
+    session: &model::ClientStateSession,
+    demand: Rc<Cell<bool>>,
+) -> Result<gdk::Texture, String> {
+    let file = select_preview_file(
+        sticker.thumbnail.as_ref(),
+        &sticker.sticker,
+        target_size,
+        !matches!(&sticker.format, tdlib::enums::StickerFormat::Webp),
+    );
+    load_preview_texture(PreviewPool::CustomEmoji, file, target_size, session, demand).await
 }
 
 pub(crate) async fn load_picker_file_preview(
@@ -242,7 +356,7 @@ pub(crate) async fn load_picker_file_preview(
     session: &model::ClientStateSession,
     demand: Rc<Cell<bool>>,
 ) -> Result<gdk::Texture, String> {
-    load_preview_texture(file, target_size, session, demand).await
+    load_preview_texture(PreviewPool::Stickers, file, target_size, session, demand).await
 }
 
 fn preview_is_demanded(key: PreviewKey) -> bool {
@@ -334,31 +448,66 @@ fn log_preview_timing(
 mod tests {
     use super::*;
 
-    #[test]
-    fn preview_cache_evicts_oldest_entry() {
-        let mut cache = PreviewCache::default();
-        for file_id in 0..=PREVIEW_CACHE_CAPACITY as i32 {
-            cache.order.push_back(PreviewKey { file_id, size: 64 });
+    fn texture(side: i32) -> gdk::Texture {
+        let bytes = glib::Bytes::from_owned(vec![0u8; (side * side * 4) as usize]);
+        gdk::MemoryTexture::new(
+            side,
+            side,
+            gdk::MemoryFormat::R8g8b8a8,
+            &bytes,
+            side as usize * 4,
+        )
+        .upcast()
+    }
+
+    fn key(file_id: i32) -> PreviewKey {
+        PreviewKey {
+            client_id: 1,
+            file_id,
+            size: 64,
         }
-        while cache.order.len() > PREVIEW_CACHE_CAPACITY {
-            cache.order.pop_front();
-        }
-        assert_eq!(cache.order.front().unwrap().file_id, 1);
     }
 
     #[test]
-    fn preview_cache_returns_inserted_texture() {
-        let mut cache = PreviewCache::default();
-        let key = PreviewKey {
-            file_id: 7,
-            size: 64,
+    fn preview_cache_keeps_its_minimum_over_the_budget() {
+        // A budget of one preview: the former count still holds.
+        let mut cache = PreviewCache::new(preview_cost(&texture(8)), usize::MAX);
+        for file_id in 0..=PREVIEW_CACHE_MIN_ENTRIES as i32 {
+            cache.insert(PreviewPool::Stickers, key(file_id), texture(8));
+        }
+        assert!(cache.get(PreviewPool::Stickers, key(0)).is_none());
+        assert!(cache.get(PreviewPool::Stickers, key(1)).is_some());
+        assert!(
+            cache
+                .get(PreviewPool::Stickers, key(PREVIEW_CACHE_MIN_ENTRIES as i32))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn preview_cache_returns_inserted_texture_per_client() {
+        let mut cache = PreviewCache::new(usize::MAX, usize::MAX);
+        cache.insert(PreviewPool::Stickers, key(7), texture(1));
+        assert!(cache.get(PreviewPool::Stickers, key(7)).is_some());
+        let other_client = PreviewKey {
+            client_id: 2,
+            ..key(7)
         };
-        let bytes = glib::Bytes::from_static(&[0u8, 0, 0, 255]);
-        let texture: gdk::Texture =
-            gdk::MemoryTexture::new(1, 1, gdk::MemoryFormat::R8g8b8a8, &bytes, 4).upcast();
-        cache.insert(key, texture);
-        assert!(cache.get(key).is_some());
-        assert_eq!(cache.order.len(), 1);
+        assert!(cache.get(PreviewPool::Stickers, other_client).is_none());
+    }
+
+    #[test]
+    fn a_preview_decoded_for_one_pool_serves_the_other() {
+        let mut cache = PreviewCache::new(usize::MAX, usize::MAX);
+        let picture = texture(2);
+        cache.insert(PreviewPool::Stickers, key(3), picture.clone());
+        assert_eq!(
+            cache.get(PreviewPool::CustomEmoji, key(3)).as_ref(),
+            Some(&picture)
+        );
+        // Now it is the custom emoji pool's too: the picker cannot evict it.
+        cache.stickers.clear();
+        assert!(cache.get(PreviewPool::CustomEmoji, key(3)).is_some());
     }
 
     #[test]

@@ -243,11 +243,17 @@ impl MediaCell {
 
         let generation = imp.generation.get();
         let session = message.chat_().session_();
+        let size = Some(CELL_SIZE as u32 * 2);
+        // A cell that scrolls back paints its picture in this call.
+        if let Some(texture) = super::cached_texture(&session, &file, size) {
+            imp.picture.set_paintable(Some(&texture));
+            imp.loaded.set(true);
+            return;
+        }
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
-                let size = Some(CELL_SIZE as u32 * 2);
                 let texture = super::load_texture(&session, &file, size).await;
                 let imp = obj.imp();
                 // Scrolled away or rebound while the image was loading.

@@ -5,7 +5,6 @@ use gettextrs::gettext;
 use glib::clone;
 use gtk::CompositeTemplate;
 use gtk::gdk;
-use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -179,10 +178,11 @@ impl ui::MessageBaseExt for MessageAudio {
             imp.subtitle_label.set_label(&subtitle);
 
             // The blurred mini cover is inline data: show it right away.
-            if let Some(texture) = audio.album_cover_minithumbnail.as_ref().and_then(|mini| {
-                gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(&mini.data)))
-                    .ok()
-            }) {
+            if let Some(texture) = audio
+                .album_cover_minithumbnail
+                .as_ref()
+                .and_then(utils::texture_cache::minithumbnail)
+            {
                 imp.cover.set_paintable(Some(&texture));
             }
             imp.cover_file.replace(
@@ -312,6 +312,12 @@ impl MessageAudio {
             #[weak(rename_to = obj)]
             self,
             async move {
+                // One decoded cover per file, for every row of the album.
+                let key = utils::texture_cache::TextureKey::fitted(
+                    session.client_().id(),
+                    file.id,
+                    Some(176),
+                );
                 let path = if file.local.is_downloading_completed && !file.local.path.is_empty() {
                     file.local.path
                 } else {
@@ -326,11 +332,9 @@ impl MessageAudio {
                 if path.is_empty() || !obj.is_cover_current(generation) {
                     return;
                 }
-                let decoded = gio::spawn_blocking(move || {
-                    utils::decode_image_from_path_at_size(&path, Some(176))
-                })
-                .await;
-                if let Ok(Ok(texture)) = decoded
+                let decoded =
+                    utils::texture_cache::load(utils::texture_cache::Pool::Media, key, path).await;
+                if let Some(texture) = decoded
                     && obj.is_cover_current(generation)
                 {
                     obj.imp().cover.set_paintable(Some(&texture));

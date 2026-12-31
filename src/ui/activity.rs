@@ -92,7 +92,6 @@ pub(crate) const FOCUS_GRACE: Duration = Duration::from_secs(3);
 const UPOWER_STATE_DISCHARGING: u32 = 2;
 const UPOWER_STATE_PENDING_DISCHARGE: u32 = 6;
 
-const MIB: usize = 1024 * 1024;
 const GIB: u64 = 1024 * 1024 * 1024;
 
 /// What the gate needs to know about one toplevel.
@@ -196,16 +195,6 @@ pub(crate) fn power_saving_for(inputs: PowerInputs) -> bool {
                     .is_some_and(|percent| percent <= f64::from(inputs.battery_threshold));
             !inputs.animations_enabled || inputs.power_saver_profile || battery_low
         }
-    }
-}
-
-/// The byte budget of the shared Lottie frame cache for a machine with
-/// `total_ram` bytes of memory: 32 MiB up to 4 GiB (the phones), else the
-/// 96 MiB the cache was written for. Unknown memory is taken as a desktop.
-pub(crate) fn frame_cache_budget_for(total_ram: Option<u64>) -> usize {
-    match total_ram {
-        Some(ram) if ram <= 4 * GIB => 32 * MIB,
-        _ => 96 * MIB,
     }
 }
 
@@ -531,7 +520,9 @@ pub(crate) fn init() {
     // The list model lives as long as GTK does; keep the handler with it.
     std::mem::forget(toplevels);
 
-    rlt::set_frame_cache_budget(frame_cache_budget_for(total_ram()));
+    // The frame cache of animated stickers is one of the pools of the memory
+    // cache setting (32 MiB at least on a phone, 96 MiB elsewhere).
+    rlt::set_frame_cache_budget(utils::mem_cache::budget(utils::mem_cache::Kind::Lottie));
 
     sync_windows();
     reevaluate(true);
@@ -1005,15 +996,6 @@ mod tests {
             assert_eq!(PowerSavingMode::from_setting(mode.as_setting()), mode);
         }
         assert_eq!(PowerSavingMode::from_setting("?"), PowerSavingMode::Auto);
-    }
-
-    #[test]
-    fn frame_cache_budget_follows_the_memory() {
-        // A PinePhone Pro reports a little less than its 4 GiB.
-        assert_eq!(frame_cache_budget_for(Some(3_900_000_000)), 32 * MIB);
-        assert_eq!(frame_cache_budget_for(Some(4 * GIB)), 32 * MIB);
-        assert_eq!(frame_cache_budget_for(Some(6 * GIB)), 96 * MIB);
-        assert_eq!(frame_cache_budget_for(None), 96 * MIB);
     }
 
     #[test]

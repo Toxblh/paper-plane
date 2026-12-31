@@ -45,6 +45,8 @@ impl ContentPicker {
             let item = model.item(p).and_downcast::<glib::BoxedAnyObject>()?;
             match &*item.borrow::<EmojiRow>() {
                 EmojiRow::Header { name, .. } => Some(name.clone()),
+                // No heading above it: "recently used".
+                EmojiRow::Recent(_) if p == 0 => Some(super::RECENT_SECTION.to_owned()),
                 _ => None,
             }
         })

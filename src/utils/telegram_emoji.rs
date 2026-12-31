@@ -11,8 +11,10 @@
 //! thread; until it lands the caller draws a placeholder ([`snapshot`] does
 //! both). Requests made while a batch is decoding form the next batch, so a
 //! screenful of new emoji costs the main thread a few wake-ups, not one per
-//! emoji. Decoded textures are shared by every widget and kept in a bounded
-//! LRU pool; one that a widget still shows outlives its eviction.
+//! emoji. Decoded textures are shared by every widget and kept in an LRU pool
+//! that, by default, is large enough for the whole set (see
+//! [`super::cache_core::pool_budget`]): a picture is decoded once per run.
+//! One that a widget still shows outlives its eviction.
 //!
 //! A sequence the pack does not have ([`lookup`] returns `None`) is left to
 //! the font.
@@ -36,6 +38,8 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::mem_cache;
+use super::mem_cache::Kind;
 use super::texture_cache::LruBytes;
 
 const PACK_RESOURCE: &str = "/io/github/toxblh/strizh/emoji/telegram-emoji.pack";
@@ -46,9 +50,6 @@ const PACK_HEADER: usize = 16;
 /// without it, or with it in another place.
 const EMOJI_SELECTOR: char = '\u{fe0f}';
 
-/// Budget of the decoded pool: about 400 pictures of 72×72 RGBA, more than a
-/// picker page and a chat screen show together.
-const CACHE_BUDGET: usize = 8 * 1024 * 1024;
 /// Pictures decoded per worker job. Small enough that the first ones of a
 /// screenful appear before the last are decoded.
 const BATCH: usize = 48;
@@ -211,23 +212,45 @@ thread_local! {
     static LOADER: RefCell<Loader> = RefCell::default();
 }
 
+/// Runs `f` on the decoded pool, if there is one yet and nothing is using
+/// the loader (the pool is only resized or measured from outside a lookup).
+fn with_pool<R: Default>(f: impl FnOnce(&mut LruBytes<u16, gdk::Texture>) -> R) -> R {
+    LOADER
+        .try_with(|loader| {
+            let mut loader = loader.try_borrow_mut().ok()?;
+            loader.cache.as_mut().map(f)
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
 fn texture_cost(texture: &gdk::Texture) -> usize {
     texture.width().max(0) as usize * texture.height().max(0) as usize * 4
 }
 
 impl Loader {
+    fn cache(&mut self) -> &mut LruBytes<u16, gdk::Texture> {
+        self.cache.get_or_insert_with(|| {
+            mem_cache::register(mem_cache::Pool {
+                kind: Kind::Emoji,
+                used: Box::new(|| with_pool(|cache| cache.used())),
+                set_budget: Box::new(|budget| with_pool(|cache| cache.set_budget(budget))),
+                clear: Box::new(|| with_pool(|cache| cache.clear())),
+            });
+            LruBytes::new(mem_cache::budget(Kind::Emoji))
+        })
+    }
+
     fn cached(&mut self, cell: u16) -> Option<gdk::Texture> {
-        let cache = self
-            .cache
-            .get_or_insert_with(|| LruBytes::new(CACHE_BUDGET));
-        if let Some(texture) = cache.get(&cell) {
+        if let Some(texture) = self.cache().get(&cell) {
             return Some(texture);
         }
         let texture = self.alive.get(&cell)?.upgrade();
         match &texture {
             // Back in use: worth keeping again.
             Some(texture) => {
-                cache.insert(cell, texture.clone(), texture_cost(texture));
+                self.cache().insert(cell, texture.clone(), texture_cost(texture));
             }
             None => {
                 self.alive.remove(&cell);
@@ -252,12 +275,15 @@ impl Loader {
 pub(crate) fn texture(cell: Cell16, widget: &impl IsA<gtk::Widget>) -> Option<gdk::Texture> {
     let start_worker = LOADER.with_borrow_mut(|loader| {
         if let Some(texture) = loader.cached(cell.0) {
+            mem_cache::hit(Kind::Emoji);
             return Err(Some(texture));
         }
         if loader.broken.contains(&cell.0) {
             return Err(None);
         }
         let waiters = loader.waiting.entry(cell.0).or_insert_with(|| {
+            // One miss per decode, however many frames ask while it runs.
+            mem_cache::miss(Kind::Emoji);
             loader.queue.push(cell.0);
             Vec::new()
         });
@@ -316,10 +342,7 @@ async fn decode_queue() {
                     Some(texture) => {
                         loader.alive.insert(cell, texture.downgrade());
                         let cost = texture_cost(&texture);
-                        loader
-                            .cache
-                            .get_or_insert_with(|| LruBytes::new(CACHE_BUDGET))
-                            .insert(cell, texture, cost);
+                        loader.cache().insert(cell, texture, cost);
                     }
                     None => loader.broken.push(cell),
                 }
@@ -339,17 +362,117 @@ async fn decode_queue() {
     }
 }
 
+/// Edge of the pictures of the pack, in pixels.
+pub(crate) const SOURCE_SIDE: f64 = 72.0;
+/// From this share of [`SOURCE_SIDE`] on, a picture that may grow is drawn
+/// pixel for pixel instead of a little smaller: at 2× a 34 px cell picture
+/// (68 device px) is shown at 36 px, each source pixel on one of the screen.
+const NATIVE_SNAP: f64 = 0.88;
+
+thread_local! {
+    /// A scale set by the automation bridge for its scaled screenshots.
+    static SCALE_OVERRIDE: Cell<f64> = const { Cell::new(0.0) };
+    /// The scale of the surface last drawn on, for a widget that is in no
+    /// window yet when it sizes its emoji.
+    static LAST_SCALE: Cell<f64> = const { Cell::new(0.0) };
+}
+
+/// Makes every picture size itself for `scale` device pixels per logical
+/// one, whatever the screen has (0 ends it). For the automation bridge,
+/// which renders the window at another scale than the screen's.
+pub(crate) fn set_scale_override(scale: f64) {
+    SCALE_OVERRIDE.set(scale.max(0.0));
+}
+
+/// Device pixels per logical pixel where `widget` is drawn: fractional where
+/// the compositor says so (2.5 on a OnePlus 6T).
+pub(crate) fn device_scale(widget: &impl IsA<gtk::Widget>) -> f64 {
+    let forced = SCALE_OVERRIDE.get();
+    if forced > 0.0 {
+        return forced;
+    }
+    let widget = widget.as_ref();
+    if widget.native().is_some() {
+        let scale = super::texture_cache::pixel_scale(widget);
+        LAST_SCALE.set(scale);
+        return scale;
+    }
+    match LAST_SCALE.get() {
+        scale if scale > 0.0 => scale,
+        _ => f64::from(widget.scale_factor().max(1)),
+    }
+}
+
+/// The largest edge, in logical pixels, a picture has on the surface of
+/// `widget` without being enlarged: 28.8 at 2.5×, 36 at 2×, 72 at 1×.
+pub(crate) fn max_side(widget: &impl IsA<gtk::Widget>) -> f64 {
+    SOURCE_SIDE / device_scale(widget)
+}
+
+/// The edge a picture that wants `wanted` logical pixels is drawn with at
+/// `scale`, and whether that is pixel for pixel. The pack has 72 px pictures
+/// and nothing larger (Telegram Desktop's; Android's own are 64 px), so
+/// 72 device pixels is the most: an enlarged picture is a soft one. `grow`
+/// lets a picture a little under that take it (see [`NATIVE_SNAP`]).
+pub(crate) fn crisp_side(wanted: f64, scale: f64, grow: bool) -> (f64, bool) {
+    let device = wanted * scale;
+    let snap = if grow { SOURCE_SIDE * NATIVE_SNAP } else { SOURCE_SIDE - 0.5 };
+    if device >= snap {
+        (SOURCE_SIDE / scale, true)
+    } else {
+        // Whole device pixels: the edges of the picture are sharp too.
+        (device.round().max(1.0) / scale, false)
+    }
+}
+
 /// Draws `cell` into `bounds` for `widget`: the picture, or until it is
 /// decoded a faint dot in the text colour (as Telegram's clients do).
+///
+/// The picture is never enlarged past its 72 px: where `bounds` ask for
+/// more device pixels it is drawn pixel for pixel in their middle.
 pub(crate) fn snapshot(
     snapshot: &gtk::Snapshot,
     cell: Cell16,
     bounds: &graphene::Rect,
     widget: &impl IsA<gtk::Widget>,
 ) {
+    snapshot_sized(snapshot, cell, bounds, widget, false);
+}
+
+/// [`snapshot`] for a picture that stands alone (a picker cell, a reaction):
+/// with `grow` it may be drawn a little larger than `bounds` to come out
+/// pixel for pixel.
+pub(crate) fn snapshot_sized(
+    snapshot: &gtk::Snapshot,
+    cell: Cell16,
+    bounds: &graphene::Rect,
+    widget: &impl IsA<gtk::Widget>,
+    grow: bool,
+) {
     if let Some(texture) = texture(cell, widget) {
-        // Trilinear: the 72 px picture is drawn at 20 to 40 px on a 1× screen.
-        snapshot.append_scaled_texture(&texture, gsk::ScalingFilter::Trilinear, bounds);
+        let scale = device_scale(widget);
+        let wanted = f64::from(bounds.width().min(bounds.height()));
+        let (side, native) = crisp_side(wanted, scale, grow);
+        let side = side as f32;
+        // On whole device pixels of the widget: its own place is on whole
+        // logical ones, so at 2× and 3× the edges land on the grid too.
+        let snap = |v: f32| ((f64::from(v) * scale).round() / scale) as f32;
+        let fitted = graphene::Rect::new(
+            snap(bounds.x() + (bounds.width() - side) / 2.0),
+            snap(bounds.y() + (bounds.height() - side) / 2.0),
+            side,
+            side,
+        );
+        // Pixel for pixel the nearest source pixel is the right one wherever
+        // the picture lands (a list scrolled by an odd pixel at 2.5× puts it
+        // half a device pixel off, which linear sampling would smear).
+        // Smaller, it is filtered through its mipmaps.
+        let filter = if native {
+            gsk::ScalingFilter::Nearest
+        } else {
+            gsk::ScalingFilter::Trilinear
+        };
+        snapshot.append_scaled_texture(&texture, filter, &fitted);
         return;
     }
     let color = widget.as_ref().color();
@@ -384,6 +507,22 @@ pub(crate) fn lone_emoji_scale(count: usize) -> Option<f64> {
         3 => Some(1.7),
         _ => None,
     }
+}
+
+/// [`lone_emoji_scale`] for the text of `widget`, whose lines are
+/// `line_height` Pango units tall: no larger than the pictures are on its
+/// screen, and at least the size of running text.
+pub(crate) fn lone_emoji_scale_for(
+    count: usize,
+    line_height: i32,
+    widget: &impl IsA<gtk::Widget>,
+) -> Option<f64> {
+    let scale = lone_emoji_scale(count)?;
+    if line_height <= 0 {
+        return Some(scale);
+    }
+    let line = f64::from(line_height) / f64::from(pango::SCALE);
+    Some(scale.min(max_side(widget) / line).max(1.0))
 }
 
 /// Reserves a square for every emoji of `emoji` (byte ranges of the text
@@ -509,7 +648,7 @@ mod imp {
             let side = width.min(height);
             let bounds =
                 graphene::Rect::new((width - side) / 2.0, (height - side) / 2.0, side, side);
-            super::snapshot(snapshot, cell, &bounds, &*obj);
+            super::snapshot_sized(snapshot, cell, &bounds, &*obj, true);
         }
     }
 }
@@ -681,6 +820,29 @@ mod tests {
         // © without the selector stays text, with it is a picture.
         assert!(find_in_text("© 2026").is_empty());
         assert_eq!(find_in_text("©️ 2026").len(), 1);
+    }
+
+    #[test]
+    fn pictures_are_never_enlarged() {
+        // OnePlus 6T (2.5×): a 34 px cell picture would need 85 device px.
+        assert_eq!(crisp_side(34.0, 2.5, true), (28.8, true));
+        assert_eq!(crisp_side(34.0, 3.0, true), (24.0, true));
+        // PinePhone Pro (2×): 68 device px is near enough to go 1:1.
+        assert_eq!(crisp_side(34.0, 2.0, true), (36.0, true));
+        // In text nothing grows: 20 px stays 20 px, filtered.
+        assert_eq!(crisp_side(20.0, 2.5, false), (20.0, false));
+        assert_eq!(crisp_side(34.0, 2.0, false), (34.0, false));
+        // A desktop screen shows the asked size.
+        assert_eq!(crisp_side(34.0, 1.0, true), (34.0, false));
+        // Whatever is asked, at most 72 device pixels come out.
+        for scale in [1.0, 1.25, 1.5, 2.0, 2.5, 3.0] {
+            for wanted in [12.0, 20.0, 28.8, 30.0, 34.0, 48.0, 112.0] {
+                for grow in [false, true] {
+                    let (side, _) = crisp_side(wanted, scale, grow);
+                    assert!(side * scale <= SOURCE_SIDE + 1e-9, "{wanted} at {scale}");
+                }
+            }
+        }
     }
 
     #[test]

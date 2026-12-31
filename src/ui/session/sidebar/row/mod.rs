@@ -7,7 +7,6 @@ use std::time::Duration;
 use std::time::Instant;
 
 use glib::clone;
-use glib::closure;
 use gtk::CompositeTemplate;
 use gtk::gdk;
 use gtk::glib;
@@ -110,15 +109,15 @@ mod imp {
         #[template_child]
         pub(super) typing_indicator: TemplateChild<gtk::Box>,
         #[template_child]
-        pub(super) status_stack: TemplateChild<gtk::Stack>,
+        pub(super) sender_line_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) pin_icon: TemplateChild<gtk::Image>,
         #[template_child]
-        pub(super) unread_mention_label: TemplateChild<gtk::Label>,
+        pub(super) unread_mention_icon: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) unread_count_label: TemplateChild<gtk::Label>,
         #[template_child]
-        pub(super) unread_reaction_icon: TemplateChild<gtk::Label>,
+        pub(super) unread_reaction_icon: TemplateChild<gtk::Image>,
     }
 
     #[glib::object_subclass]
@@ -257,6 +256,7 @@ mod imp {
 
             obj.setup_expressions();
             obj.create_signal_groups();
+            obj.follow_list_view();
 
             // Ctrl+click opens the chat in a separate window. Handled in the capture phase
             // so it beats the chat list's single-click-activate; a plain click is denied
@@ -534,14 +534,6 @@ impl Row {
         }
     }
 
-    /// Shows the heart badge while the chat holds unread reactions.
-    fn update_unread_reaction_icon(&self) {
-        let unread = self
-            .item()
-            .is_some_and(|item| item.chat_().unread_reaction_count() > 0);
-        self.imp().unread_reaction_icon.set_visible(unread);
-    }
-
     fn setup_expressions(&self) {
         let imp = self.imp();
         let item_expression = Self::this_expression("item");
@@ -550,18 +542,6 @@ impl Row {
         // Chat title (name + verification/source/mute badges), rendered by the
         // shared title widget.
         chat_expression.bind(&*imp.title, "chat", Some(self));
-
-        // Chat unread count
-        chat_expression
-            .chain_property::<model::Chat>("unread-count")
-            .chain_closure::<String>(closure!(|_: Self, unread_count: i32| {
-                if unread_count > 0 {
-                    unread_count.to_string()
-                } else {
-                    String::new()
-                }
-            }))
-            .bind(&*imp.unread_count_label, "label", Some(self));
     }
 
     fn create_signal_groups(&self) {
@@ -577,7 +557,7 @@ impl Row {
                     if obj.defers() {
                         return;
                     }
-                    obj.update_status_stack();
+                    obj.update_badges();
                     obj.update_actions();
                 }
             ),
@@ -594,7 +574,7 @@ impl Row {
                     if obj.defers() {
                         return;
                     }
-                    obj.update_status_stack();
+                    obj.update_badges();
                     obj.update_actions();
                 }
             ),
@@ -608,7 +588,7 @@ impl Row {
                     if obj.defers() {
                         return;
                     }
-                    obj.update_status_stack();
+                    obj.update_badges();
                     obj.update_actions();
                 }
             ),
@@ -622,7 +602,7 @@ impl Row {
                     if obj.defers() {
                         return;
                     }
-                    obj.update_status_stack();
+                    obj.update_badges();
                 }
             ),
         );
@@ -635,7 +615,7 @@ impl Row {
                     if obj.defers() {
                         return;
                     }
-                    obj.update_unread_reaction_icon();
+                    obj.update_badges();
                 }
             ),
         );
@@ -873,8 +853,7 @@ impl Row {
         self.update_subtitle_prefix_label();
         self.update_minithumbnail();
         self.update_subtitle_label();
-        self.update_status_stack();
-        self.update_unread_reaction_icon();
+        self.update_badges();
         self.update_unread_count_style();
         self.update_actions();
         self.update_forum_chips();

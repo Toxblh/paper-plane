@@ -79,6 +79,10 @@ mod imp {
         pub(super) cell_size: Cell<i32>,
         pub(super) sticker_size: Cell<i32>,
         pub(super) columns: Cell<i32>,
+        /// The row is as wide as its cells and never narrower: a strip that
+        /// scrolls sideways (the stickers suggested above the composer). A
+        /// picker row, in contrast, shares whatever width it is given.
+        pub(super) fixed_cells: Cell<bool>,
         /// Whether to fetch vector outlines for skeleton placeholders. Disabled for
         /// dense custom-emoji rows, where thousands of `get_sticker_outline` calls
         /// would swamp TDLib for no visible benefit at that size.
@@ -111,6 +115,7 @@ mod imp {
                 cell_size: Cell::new(DEFAULT_CELL_SIZE),
                 sticker_size: Cell::new(DEFAULT_STICKER_SIZE),
                 columns: Cell::new(DEFAULT_COLUMNS),
+                fixed_cells: Cell::new(false),
                 load_outlines: Cell::new(true),
                 animate: Cell::new(true),
                 ticking: Cell::new(false),
@@ -322,7 +327,14 @@ mod hover_layout {
                 // the whole sidebar) can shrink freely; the picker re-chunks to fewer
                 // columns as it narrows. Natural is the full width for the current column
                 // count so it fills the panel when there's room.
-                (cell_size, cell_size * row.imp().columns.get(), -1, -1)
+                let natural = cell_size * row.imp().columns.get();
+                if row.imp().fixed_cells.get() {
+                    // Squeezed into a narrower strip the cells would be
+                    // drawn over one another.
+                    (natural, natural, -1, -1)
+                } else {
+                    (cell_size, natural, -1, -1)
+                }
             } else {
                 (cell_size, cell_size, -1, -1)
             }
@@ -417,6 +429,14 @@ impl StickerPickerRow {
         // to the viewport even when the `GtkListView` over-realizes or a scrolled-past
         // row lingers undisposed.
         obj
+    }
+
+    /// Makes the row keep its cells at `cell_size` whatever width it is
+    /// offered (see `fixed_cells`); for a strip inside a scrolled window.
+    pub(crate) fn set_fixed_cells(&self, fixed: bool) {
+        if self.imp().fixed_cells.replace(fixed) != fixed {
+            self.queue_resize();
+        }
     }
 
     /// Begins (or resumes) this row's work now that it is on screen: preview decode,

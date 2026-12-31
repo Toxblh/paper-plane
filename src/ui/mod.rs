@@ -37,6 +37,8 @@ pub(crate) use self::components::PhoneNumberInput;
 pub(crate) use self::components::Snow;
 pub(crate) use self::components::Sticker;
 pub(crate) use self::components::StickerPickerRow;
+pub(crate) use self::components::custom_emoji_preview;
+pub(crate) use self::components::load_custom_emoji_preview;
 pub(crate) use self::components::load_picker_file_preview;
 pub(crate) use self::components::load_picker_preview;
 pub(crate) use self::components::prefetch_sticker_previews;

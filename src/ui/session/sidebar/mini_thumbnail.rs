@@ -59,8 +59,9 @@ mod imp {
 
             let obj = self.obj();
             obj.set_overflow(gtk::Overflow::Hidden);
-            obj.set_height_request(16);
-            obj.set_width_request(16);
+            // Android `DialogCell.thumbSize`.
+            obj.set_height_request(18);
+            obj.set_width_request(18);
         }
     }
 

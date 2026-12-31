@@ -14,6 +14,7 @@
     <file preprocess="xml-stripblanks">icons/scalable/actions/pin-crossed-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/status/all-chats-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/status/avatar-map-marker-hull-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/status/badge-heart-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/status/chat-scam-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/status/chat-verified-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/status/map-marker-symbolic.svg</file>

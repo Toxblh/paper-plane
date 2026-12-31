@@ -84,6 +84,10 @@ mod imp {
         pub(super) big_emoji: Cell<bool>,
         pub(super) emoji_scale: Cell<f64>,
         pub(super) emoji_generation: Cell<u64>,
+        /// The generation whose custom emoji are being loaded, and the flag
+        /// that keeps their decodes wanted; both cleared on unmap.
+        pub(super) emoji_loading: Cell<Option<u64>>,
+        pub(super) emoji_demand: RefCell<Option<Rc<Cell<bool>>>>,
         /// The click gesture of spoilers and inline code, attached only while
         /// the text has either (see `update_click_gesture`).
         pub(super) click: RefCell<Option<gtk::GestureClick>>,
@@ -244,11 +248,13 @@ mod imp {
         fn map(&self) {
             self.parent_map();
             self.obj().update_spoiler_ticker();
+            self.obj().load_custom_emoji();
         }
 
         fn unmap(&self) {
             self.parent_unmap();
             self.obj().stop_spoiler_work();
+            self.obj().stop_custom_emoji_work();
         }
     }
 }
@@ -662,7 +668,12 @@ impl MessageLabel {
                 == text.trim_end().len();
         imp.emoji_scale.set(
             only_emoji
-                .then(|| utils::telegram_emoji::lone_emoji_scale(emoji.len()))
+                .then(|| {
+                    // No larger than the pictures are on this screen.
+                    let line =
+                        utils::telegram_emoji::square_side(&imp.label.pango_context());
+                    utils::telegram_emoji::lone_emoji_scale_for(emoji.len(), line, self)
+                })
                 .flatten()
                 .unwrap_or(1.0),
         );
@@ -820,6 +831,8 @@ impl MessageLabel {
             self.notify("label");
         }
         self.update_label();
+        self.stop_custom_emoji_work();
+        self.take_cached_custom_emoji();
         self.load_custom_emoji();
         self.update_spoiler_ticker();
         self.queue_draw();
@@ -961,47 +974,98 @@ impl MessageLabel {
 
     // --- Rich text: custom emoji ---
 
-    /// Resolves this label's custom-emoji ids to sticker preview textures.
-    fn load_custom_emoji(&self) {
+    /// The custom emoji of the text that have no texture yet.
+    fn missing_custom_emoji(&self) -> Vec<i64> {
         let imp = self.imp();
-        let Some(rich) = imp.rich.borrow().clone() else {
-            return;
+        let rich = imp.rich.borrow();
+        let Some(rich) = rich.as_ref() else {
+            return Vec::new();
         };
         if rich.custom_emoji.is_empty() {
+            return Vec::new();
+        }
+        let textures = imp.emoji_textures.borrow();
+        let mut ids: Vec<i64> = rich
+            .custom_emoji
+            .iter()
+            .map(|&(.., id)| id)
+            .filter(|id| !textures.contains_key(id))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// Takes the textures of this text's custom emoji that are already
+    /// decoded: memory lookups only, so that a row that is bound again (a
+    /// scroll back, a recycled row) paints them in its first frame and asks
+    /// nobody for anything.
+    fn take_cached_custom_emoji(&self) {
+        let imp = self.imp();
+        let ids = self.missing_custom_emoji();
+        if ids.is_empty() {
+            return;
+        }
+        let Some(client_id) = imp
+            .session
+            .borrow()
+            .as_ref()
+            .map(|session| session.client_().id())
+        else {
+            return;
+        };
+        let mut textures = imp.emoji_textures.borrow_mut();
+        for id in ids {
+            if let Some(texture) = model::cached_custom_emoji_sticker(client_id, id)
+                .and_then(|sticker| {
+                    ui::custom_emoji_preview(&sticker, EMOJI_TEXTURE_SIZE, client_id)
+                })
+            {
+                textures.insert(id, texture);
+            }
+        }
+    }
+
+    /// Resolves and decodes the custom emoji that are still missing. Only
+    /// while the label is mapped: a row out of sight asks for nothing, and
+    /// what it had asked for is dropped from the decode queue when it goes.
+    fn load_custom_emoji(&self) {
+        let imp = self.imp();
+        if !self.is_mapped() {
+            return;
+        }
+        let ids = self.missing_custom_emoji();
+        if ids.is_empty() {
             return;
         }
         let Some(session) = imp.session.borrow().clone() else {
             return;
         };
-
-        let mut ids: Vec<i64> = rich.custom_emoji.iter().map(|&(.., id)| id).collect();
-        ids.sort_unstable();
-        ids.dedup();
         let generation = imp.emoji_generation.get();
+        // Already loading these for this text.
+        if imp.emoji_loading.replace(Some(generation)) == Some(generation) {
+            return;
+        }
+        let demand = Rc::new(Cell::new(true));
+        imp.emoji_demand.replace(Some(demand.clone()));
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
                 let client_id = session.client_().id();
-                let Ok(tdlib::enums::Stickers::Stickers(data)) =
-                    tdlib::functions::get_custom_emoji_stickers(ids, client_id).await
-                else {
-                    return;
-                };
-                for sticker in data.stickers {
-                    if obj.imp().emoji_generation.get() != generation {
-                        return;
+                let stickers = model::resolve_custom_emoji_stickers(client_id, &ids).await;
+                for (emoji_id, sticker) in stickers {
+                    if obj.imp().emoji_generation.get() != generation || !demand.get() {
+                        break;
                     }
-                    let tdlib::enums::StickerFullType::CustomEmoji(full_type) = &sticker.full_type
-                    else {
-                        continue;
-                    };
-                    let emoji_id = full_type.custom_emoji_id;
-                    let demand = Rc::new(Cell::new(true));
-                    if let Ok(texture) =
-                        ui::load_picker_preview(&sticker, EMOJI_TEXTURE_SIZE, &session, demand)
-                            .await
+                    if let Ok(texture) = ui::load_custom_emoji_preview(
+                        &sticker,
+                        EMOJI_TEXTURE_SIZE,
+                        &session,
+                        demand.clone(),
+                    )
+                    .await
                         && obj.imp().emoji_generation.get() == generation
                     {
                         obj.imp()
@@ -1011,8 +1075,21 @@ impl MessageLabel {
                         obj.queue_draw();
                     }
                 }
+                let imp = obj.imp();
+                if imp.emoji_loading.get() == Some(generation) {
+                    imp.emoji_loading.set(None);
+                }
             }
         ));
+    }
+
+    /// Stops waiting for custom emoji decodes: the label went out of sight.
+    fn stop_custom_emoji_work(&self) {
+        let imp = self.imp();
+        if let Some(demand) = imp.emoji_demand.take() {
+            demand.set(false);
+        }
+        imp.emoji_loading.set(None);
     }
 
     // --- Rich text: drawing ---

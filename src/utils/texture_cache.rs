@@ -14,7 +14,6 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::hash_map::Entry;
 use std::hash::Hash;
 use std::hash::Hasher;
 
@@ -23,17 +22,12 @@ use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 
+use super::cache_core::Entered;
+use super::cache_core::Joiner;
 use super::image_decode::Resize;
 use super::image_decode::decode_image_from_path_resized;
-
-const MIB: usize = 1024 * 1024;
-
-/// Budget of the avatar pool. A 160×160 avatar costs ~0.18 MiB (see
-/// [`texture_cost`]), a 96×96 one ~0.06 MiB: 90 to 250 avatars.
-/// Override with `PAPER_PLANE_AVATAR_CACHE_MIB`.
-const AVATAR_BUDGET_MIB: usize = 16;
-/// Budget of the minithumbnail pool (40×40 px placeholders, ~11 KiB each).
-const MINITHUMBNAIL_BUDGET_MIB: usize = 2;
+use super::mem_cache;
+use super::mem_cache::Kind;
 
 /// An LRU map with a byte budget. Pure bookkeeping: the values are opaque and
 /// their cost is whatever the caller says.
@@ -42,6 +36,8 @@ pub(crate) struct LruBytes<K, V> {
     budget: usize,
     used: usize,
     clock: u64,
+    /// This many values are kept whatever they weigh.
+    min_entries: usize,
     entries: HashMap<K, Slot<V>>,
     /// Use stamp → key, oldest first.
     order: BTreeMap<u64, K>,
@@ -60,9 +56,17 @@ impl<K: Hash + Eq + Clone, V: Clone> LruBytes<K, V> {
             budget,
             used: 0,
             clock: 0,
+            min_entries: 0,
             entries: HashMap::new(),
             order: BTreeMap::new(),
         }
+    }
+
+    /// Never evicts below `count` values, whatever the budget: for a pool
+    /// whose values vary a lot in size and that used to be bounded by count.
+    pub(crate) fn with_min_entries(mut self, count: usize) -> Self {
+        self.min_entries = count;
+        self
     }
 
     fn tick(&mut self) -> u64 {
@@ -85,7 +89,8 @@ impl<K: Hash + Eq + Clone, V: Clone> LruBytes<K, V> {
     /// not kept; returns whether it was.
     pub(crate) fn insert(&mut self, key: K, value: V, bytes: usize) -> bool {
         self.remove(&key);
-        if bytes > self.budget {
+        // With a minimum of entries the newest always displaces the oldest.
+        if bytes > self.budget && self.min_entries == 0 {
             return false;
         }
         let stamp = self.tick();
@@ -111,7 +116,7 @@ impl<K: Hash + Eq + Clone, V: Clone> LruBytes<K, V> {
     }
 
     fn evict(&mut self) {
-        while self.used > self.budget {
+        while self.used > self.budget && self.entries.len() > self.min_entries {
             let Some((_, key)) = self.order.pop_first() else {
                 break;
             };
@@ -138,8 +143,8 @@ impl<K: Hash + Eq + Clone, V: Clone> LruBytes<K, V> {
         self.used = 0;
     }
 
-    #[cfg(test)]
-    fn used(&self) -> usize {
+    /// The bytes held, as their inserters counted them.
+    pub(crate) fn used(&self) -> usize {
         self.used
     }
 
@@ -163,7 +168,8 @@ pub(crate) enum Pool {
 }
 
 /// Identifies one decoded texture: a TDLib file (ids are per client) at the
-/// pixel box it was reduced for. `(0, 0)` is the undecimated image.
+/// pixel box it was reduced for. `(0, 0)` is the undecimated image, `(n, 0)`
+/// the image fitted inside a square of `n` pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct TextureKey {
     pub(crate) client_id: i32,
@@ -182,11 +188,22 @@ impl TextureKey {
         }
     }
 
+    /// The key of the file fitted, whole, inside a square of `max` pixels;
+    /// the undecimated image for `None`.
+    pub(crate) fn fitted(client_id: i32, file_id: i32, max: Option<u32>) -> Self {
+        Self {
+            client_id,
+            file_id,
+            width: max.unwrap_or(0),
+            height: 0,
+        }
+    }
+
     fn resize(&self) -> Resize {
-        if self.width == 0 || self.height == 0 {
-            Resize::None
-        } else {
-            Resize::Cover(self.width, self.height)
+        match (self.width, self.height) {
+            (0, _) => Resize::None,
+            (max, 0) => Resize::Max(max),
+            (width, height) => Resize::Cover(width, height),
         }
     }
 }
@@ -200,54 +217,12 @@ pub(crate) fn texture_cost(width: i32, height: i32) -> usize {
     width.max(0) as usize * height.max(0) as usize * (CPU_BYTES_PER_PIXEL + GPU_BYTES_PER_PIXEL)
 }
 
-/// The media pool budget for a machine with `total_ram` bytes: 32 MiB below
-/// 3 GiB, 64 MiB on the 4–6 GB phones (PinePhone Pro, OnePlus 6T), 128 MiB
-/// above. `None` (unknown) is treated as a phone.
-pub(crate) fn media_budget_for_ram(total_ram: Option<u64>) -> usize {
-    const GIB: u64 = 1024 * 1024 * 1024;
-    match total_ram {
-        Some(ram) if ram < 3 * GIB => 32 * MIB,
-        Some(ram) if ram >= 6 * GIB => 128 * MIB,
-        Some(_) | None => 64 * MIB,
-    }
-}
-
-/// `MemTotal` of `/proc/meminfo`, in bytes.
-fn parse_mem_total(meminfo: &str) -> Option<u64> {
-    let line = meminfo.lines().find(|line| line.starts_with("MemTotal:"))?;
-    let kib = line.split_whitespace().nth(1)?.parse::<u64>().ok()?;
-    Some(kib * 1024)
-}
-
-fn budget_from_env(variable: &str) -> Option<usize> {
-    std::env::var(variable)
-        .ok()?
-        .trim()
-        .parse::<usize>()
-        .ok()
-        .map(|mib| mib * MIB)
-}
-
-fn media_budget() -> usize {
-    budget_from_env("PAPER_PLANE_TEXTURE_CACHE_MIB").unwrap_or_else(|| {
-        let total_ram = std::fs::read_to_string("/proc/meminfo")
-            .ok()
-            .as_deref()
-            .and_then(parse_mem_total);
-        media_budget_for_ram(total_ram)
-    })
-}
-
-type Waiters = Vec<async_channel::Sender<Option<gdk::Texture>>>;
-
 struct State {
     avatars: RefCell<LruBytes<TextureKey, gdk::Texture>>,
     media: RefCell<LruBytes<TextureKey, gdk::Texture>>,
     minithumbnails: RefCell<LruBytes<(u64, usize), gdk::Texture>>,
     /// Decodes in flight, with everyone else who asked for the same texture.
-    pending: RefCell<HashMap<(Pool, TextureKey), Waiters>>,
-    /// Kept alive for its low-memory signal.
-    _memory_monitor: gio::MemoryMonitor,
+    pending: RefCell<Joiner<(Pool, TextureKey), Option<gdk::Texture>>>,
 }
 
 impl State {
@@ -259,24 +234,89 @@ impl State {
     }
 }
 
+impl Pool {
+    fn kind(self) -> Kind {
+        match self {
+            Pool::Avatars => Kind::Avatars,
+            Pool::Media => Kind::Media,
+        }
+    }
+}
+
 thread_local! {
     // Main-thread only: textures are handed to widgets, and the bookkeeping
     // needs no lock this way.
-    static STATE: State = State {
-        avatars: RefCell::new(LruBytes::new(
-            budget_from_env("PAPER_PLANE_AVATAR_CACHE_MIB").unwrap_or(AVATAR_BUDGET_MIB * MIB),
-        )),
-        media: RefCell::new(LruBytes::new(media_budget())),
-        minithumbnails: RefCell::new(LruBytes::new(MINITHUMBNAIL_BUDGET_MIB * MIB)),
-        pending: RefCell::default(),
-        _memory_monitor: watch_memory_pressure(),
+    static STATE: State = {
+        mem_cache::register(mem_cache::Pool {
+            kind: Kind::Avatars,
+            used: Box::new(|| STATE.with(|state| state.avatars.borrow().used())),
+            set_budget: Box::new(|budget| {
+                STATE.with(|state| state.avatars.borrow_mut().set_budget(budget))
+            }),
+            clear: Box::new(|| STATE.with(|state| state.avatars.borrow_mut().clear())),
+        });
+        mem_cache::register(mem_cache::Pool {
+            kind: Kind::Media,
+            used: Box::new(|| STATE.with(|state| state.media.borrow().used())),
+            set_budget: Box::new(|budget| {
+                STATE.with(|state| state.media.borrow_mut().set_budget(budget))
+            }),
+            clear: Box::new(|| STATE.with(|state| state.media.borrow_mut().clear())),
+        });
+        mem_cache::register(mem_cache::Pool {
+            kind: Kind::Minithumbnails,
+            used: Box::new(|| STATE.with(|state| state.minithumbnails.borrow().used())),
+            set_budget: Box::new(|budget| {
+                STATE.with(|state| state.minithumbnails.borrow_mut().set_budget(budget))
+            }),
+            clear: Box::new(|| STATE.with(|state| state.minithumbnails.borrow_mut().clear())),
+        });
+        State {
+            avatars: RefCell::new(LruBytes::new(mem_cache::budget(Kind::Avatars))),
+            media: RefCell::new(LruBytes::new(mem_cache::budget(Kind::Media))),
+            minithumbnails: RefCell::new(LruBytes::new(mem_cache::budget(Kind::Minithumbnails))),
+            pending: RefCell::default(),
+        }
     };
+}
+
+/// The cached texture, without counting the lookup.
+fn peek(pool: Pool, key: &TextureKey) -> Option<gdk::Texture> {
+    STATE.with(|state| state.pool(pool).borrow_mut().get(key))
 }
 
 /// The cached texture, if there is one. Free and synchronous: call it before
 /// showing a placeholder.
+///
+/// Only hits are counted here: a miss is counted by [`load`], once per
+/// decode, however many rows looked first.
 pub(crate) fn cached(pool: Pool, key: &TextureKey) -> Option<gdk::Texture> {
-    STATE.with(|state| state.pool(pool).borrow_mut().get(key))
+    let texture = peek(pool, key);
+    if texture.is_some() {
+        mem_cache::hit(pool.kind());
+    }
+    texture
+}
+
+/// Any cached texture of the file, the largest there is: something to show
+/// at once where the file is about to be decoded at another size (the media
+/// viewer opening a photo the chat shows). Looks through the pool, so not for
+/// a bind path.
+pub(crate) fn cached_any_size(pool: Pool, client_id: i32, file_id: i32) -> Option<gdk::Texture> {
+    STATE.with(|state| {
+        let mut cache = state.pool(pool).borrow_mut();
+        let key = cache
+            .keys()
+            .filter(|key| key.client_id == client_id && key.file_id == file_id)
+            // The undecimated image is the largest whatever its key says.
+            .max_by_key(|key| match (key.width, key.height) {
+                (0, _) => u64::MAX,
+                (width, 0) => u64::from(width) * u64::from(width),
+                (width, height) => u64::from(width) * u64::from(height),
+            })
+            .copied()?;
+        cache.get(&key)
+    })
 }
 
 /// Removes the pending entry when the decode ends or its future is dropped,
@@ -285,7 +325,7 @@ struct PendingGuard(Pool, TextureKey);
 
 impl Drop for PendingGuard {
     fn drop(&mut self) {
-        let _ = STATE.try_with(|state| state.pending.borrow_mut().remove(&(self.0, self.1)));
+        let _ = STATE.try_with(|state| state.pending.borrow_mut().abandon(&(self.0, self.1)));
     }
 }
 
@@ -301,23 +341,12 @@ pub(crate) async fn load(pool: Pool, key: TextureKey, path: String) -> Option<gd
         return None;
     }
 
-    let waiter = STATE.with(
-        |state| match state.pending.borrow_mut().entry((pool, key)) {
-            Entry::Occupied(mut entry) => {
-                let (sender, receiver) = async_channel::bounded(1);
-                entry.get_mut().push(sender);
-                Some(receiver)
-            }
-            Entry::Vacant(entry) => {
-                entry.insert(Vec::new());
-                None
-            }
-        },
-    );
-    if let Some(waiter) = waiter {
+    let entered = STATE.with(|state| state.pending.borrow_mut().enter((pool, key)));
+    if let Entered::Wait(waiter) = entered {
         return waiter.recv().await.ok().flatten();
     }
     let guard = PendingGuard(pool, key);
+    mem_cache::miss(pool.kind());
 
     let resize = key.resize();
     let texture =
@@ -333,7 +362,7 @@ pub(crate) async fn load(pool: Pool, key: TextureKey, path: String) -> Option<gd
             }
         };
 
-    let waiters = STATE.with(|state| {
+    STATE.with(|state| {
         if let Some(texture) = texture.as_ref() {
             let cost = texture_cost(texture.width(), texture.height());
             state
@@ -344,13 +373,10 @@ pub(crate) async fn load(pool: Pool, key: TextureKey, path: String) -> Option<gd
         state
             .pending
             .borrow_mut()
-            .remove(&(pool, key))
-            .unwrap_or_default()
+            .finish(&(pool, key), texture.clone());
     });
-    drop(guard);
-    for waiter in waiters {
-        let _ = waiter.try_send(texture.clone());
-    }
+    // Finished: nothing is left for the guard to abandon.
+    std::mem::forget(guard);
     texture
 }
 
@@ -367,8 +393,10 @@ pub(crate) fn minithumbnail(minithumbnail: &tdlib::types::Minithumbnail) -> Opti
 
     STATE.with(|state| {
         if let Some(texture) = state.minithumbnails.borrow_mut().get(&key) {
+            mem_cache::hit(Kind::Minithumbnails);
             return Some(texture);
         }
+        mem_cache::miss(Kind::Minithumbnails);
         let _timer = super::stall_stats::scope("minithumbnail.decode");
         let texture =
             gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(data))).ok()?;
@@ -379,28 +407,6 @@ pub(crate) fn minithumbnail(minithumbnail: &tdlib::types::Minithumbnail) -> Opti
             .insert(key, texture.clone(), cost);
         Some(texture)
     })
-}
-
-/// Follows the system's low-memory warnings (the low-memory-monitor
-/// service, present on Phosh and GNOME): the first level halves the media
-/// pool, the higher ones drop every cached texture. What is on screen stays
-/// alive through its widgets; the budget returns with the next session start.
-fn watch_memory_pressure() -> gio::MemoryMonitor {
-    let monitor = gio::MemoryMonitor::dup_default();
-    monitor.connect_low_memory_warning(|_, level| {
-        let _ = STATE.try_with(|state| match level {
-            gio::MemoryMonitorWarningLevel::Low => {
-                let budget = media_budget() / 2;
-                state.media.borrow_mut().set_budget(budget);
-            }
-            _ => {
-                state.avatars.borrow_mut().clear();
-                state.media.borrow_mut().clear();
-                state.minithumbnails.borrow_mut().clear();
-            }
-        });
-    });
-    monitor
 }
 
 /// Device pixels per logical pixel of the surface a widget is on: fractional
@@ -528,20 +534,23 @@ mod tests {
     }
 
     #[test]
-    fn budgets_follow_the_device_ram() {
-        const GIB: u64 = 1024 * 1024 * 1024;
-        assert_eq!(media_budget_for_ram(Some(2 * GIB)), 32 * MIB);
-        // A "4 GB" PinePhone Pro reports about 3.8 GiB.
-        assert_eq!(media_budget_for_ram(Some(3_900_000_000)), 64 * MIB);
-        assert_eq!(media_budget_for_ram(Some(8 * GIB)), 128 * MIB);
-        assert_eq!(media_budget_for_ram(None), 64 * MIB);
-    }
-
-    #[test]
-    fn mem_total_is_read_in_kib() {
-        let meminfo = "MemTotal:        3906432 kB\nMemFree:          123456 kB\n";
-        assert_eq!(parse_mem_total(meminfo), Some(3_906_432 * 1024));
-        assert_eq!(parse_mem_total("MemFree: 1 kB\n"), None);
+    fn a_minimum_of_entries_is_kept_over_the_budget() {
+        let mut cache = LruBytes::<u32, u32>::new(100).with_min_entries(3);
+        for key in 0..5 {
+            assert!(cache.insert(key, key, 80));
+        }
+        // Over the budget, but not below three; the oldest went.
+        assert_eq!(cache.len(), 3);
+        assert!(!cache.contains(&0) && !cache.contains(&1) && cache.contains(&4));
+        // One that is over the budget alone still replaces the oldest.
+        assert!(cache.insert(9, 9, 500));
+        assert!(cache.contains(&9) && !cache.contains(&2) && cache.len() == 3);
+        // Small values: the budget decides, as many as fit.
+        let mut cache = LruBytes::<u32, u32>::new(100).with_min_entries(3);
+        for key in 0..20 {
+            cache.insert(key, key, 10);
+        }
+        assert_eq!((cache.len(), cache.used()), (10, 100));
     }
 
     #[test]
@@ -573,6 +582,8 @@ mod tests {
     #[test]
     fn an_unsized_key_decodes_the_whole_image() {
         assert_eq!(TextureKey::new(1, 2, (0, 0)).resize(), Resize::None);
+        assert_eq!(TextureKey::fitted(1, 2, None).resize(), Resize::None);
+        assert_eq!(TextureKey::fitted(1, 2, Some(320)).resize(), Resize::Max(320));
         assert_eq!(
             TextureKey::new(1, 2, (80, 60)).resize(),
             Resize::Cover(80, 60)

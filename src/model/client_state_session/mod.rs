@@ -38,6 +38,9 @@ mod imp {
         pub(super) accent_colors: RefCell<model::AccentColorTable>,
         pub(super) downloading_files:
             RefCell<HashMap<i32, Vec<async_channel::Sender<tdlib::types::File>>>>,
+        /// Keeps the account's storage policy following the settings (see
+        /// `model::storage_policy`).
+        pub(super) storage_settings: OnceCell<gtk::gio::Settings>,
         /// The session-wide audio player; see `downloads.rs` for the accessor.
         pub(super) audio_player: OnceCell<model::AudioPlayer>,
         /// TDLib's download list; see `downloads.rs` for the accessor.
@@ -147,6 +150,12 @@ mod imp {
             // server-side option below is a request that can stay pending
             // indefinitely without connectivity, so it must not gate the load.
             obj.fetch_chats();
+
+            // When TDLib may delete downloaded files: the user's choice, for
+            // this account too, before its optimizer can run with defaults.
+            let _ = self
+                .storage_settings
+                .set(model::storage_policy::follow(obj.client_().id()));
 
             utils::spawn(clone!(
                 #[weak]

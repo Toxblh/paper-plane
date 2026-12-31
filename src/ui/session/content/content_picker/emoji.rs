@@ -1,68 +1,40 @@
-use glib::clone;
 use gtk::glib;
-use gtk::prelude::*;
-use gtk::subclass::prelude::*;
 
-use super::ContentPicker;
-use super::PickerMode;
-use crate::model;
-use crate::ui;
-use crate::utils;
+use super::emoji_row::EmojiItem;
 
-pub(super) const EMOJI_SECTIONS: &[(&str, &str, &str)] = &[
-    ("Recently Used", "document-open-recent-symbolic", ""),
-    (
-        "Smileys & People",
-        "emoji-people-symbolic",
-        "😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 😝 😜 🤪 🤨 🧐 🤓 😎 🤩 🥳 😏 😒 😞 😔 😟 😕 🙁 ☹️ 😣 😖 😫 😩 🥺 😢 😭 😤 😠 😡 🤬 🤯 😳 🥵 🥶 😱 😨 😰 😥 😓 🤗 🤔 🫣 🤭 🫢 🫡 🤫 🫠 🤥 😶 🫥 😐 🫤 😑 😬 🙄 😯 😦 😧 😮 😲 🥱 😴 🤤 😪 😵 🤐 🥴 🤢 🤮 🤧 😷 🤒 🤕",
-    ),
-    (
-        "Animals & Nature",
-        "emoji-nature-symbolic",
-        "🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐻‍❄️ 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🙈 🙉 🙊 🐒 🐔 🐧 🐦 🐤 🦆 🦅 🦉 🦇 🐺 🐗 🐴 🦄 🐝 🪱 🐛 🦋 🐌 🐞 🐜 🪰 🪲 🪳 🦟 🦗 🕷️ 🦂 🐢 🐍 🦎 🐙 🦑 🦀 🐠 🐟 🐬 🐳 🌵 🎄 🌲 🌳 🌴 🪴 🌱 🌿 ☘️ 🍀 🎍 🪺 🍁 🍄 🐚",
-    ),
-    (
-        "Food & Drink",
-        "emoji-food-symbolic",
-        "🍏 🍎 🍐 🍊 🍋 🍌 🍉 🍇 🍓 🫐 🍈 🍒 🍑 🥭 🍍 🥥 🥝 🍅 🍆 🥑 🥦 🥬 🥒 🌶️ 🫑 🌽 🥕 🫒 🧄 🧅 🥔 🍠 🥐 🥯 🍞 🥖 🥨 🧀 🥚 🍳 🧈 🥞 🧇 🥓 🥩 🍗 🍖 🌭 🍔 🍟 🍕 🥪 🥙 🧆 🌮 🌯 🥗 🍝 🍜 🍣 🍱 🥟 🍤 🍚 🍦 🍩 🍪 🎂 🍰 🧁 🍫 🍬 ☕️ 🫖 🧃 🥤 🍺 🍷",
-    ),
-    (
-        "Activities",
-        "emoji-activities-symbolic",
-        "⚽️ 🏀 🏈 ⚾️ 🥎 🎾 🏐 🏉 🥏 🎱 🪀 🏓 🏸 🏒 🏑 🥍 🏏 🪃 🥅 ⛳️ 🪁 🏹 🎣 🤿 🥊 🥋 🎽 🛹 🛼 🛷 ⛸️ 🥌 🎿 ⛷️ 🏂 🪂 🏋️ 🤼 🤸 ⛹️ 🤺 🤾 🏌️ 🏇 🧘 🏄 🏊 🤽 🚣 🧗 🚵 🚴 🏆 🥇 🥈 🥉 🎮 🕹️ 🎲 ♟️ 🎯 🎳 🎨 🎭 🎤 🎧 🎼 🎹 🥁 🎷 🎺 🎸 🎻",
-    ),
-    (
-        "Travel & Places",
-        "emoji-travel-symbolic",
-        "🚗 🚕 🚙 🚌 🚎 🏎️ 🚓 🚑 🚒 🚐 🛻 🚚 🚛 🚜 🛴 🚲 🛵 🏍️ 🚨 🚔 🚍 🚘 🚖 🚡 🚠 🚟 🚃 🚋 🚞 🚝 🚄 🚅 🚈 🚂 🚆 🚇 🚊 ✈️ 🛫 🛬 🛩️ 🚀 🛸 🚁 ⛵️ 🚤 🛥️ 🛳️ ⛴️ 🚢 ⚓️ ⛽️ 🚧 🚦 🗺️ 🗿 🗽 🗼 🏰 🏯 🏟️ 🎡 🎢 ⛲️ 🏖️ 🏝️ 🏜️ 🌋 ⛰️ 🏕️ 🌅 🌄 🌠 🎇 🌇 🌆 🏙️ 🌃 🌌",
-    ),
-    (
-        "Objects",
-        "emoji-objects-symbolic",
-        "⌚️ 📱 💻 ⌨️ 🖥️ 🖨️ 🖱️ 🕹️ 🗜️ 💽 💾 💿 📀 📼 📷 📸 📹 🎥 📽️ 🎞️ 📞 ☎️ 📟 📠 📺 📻 🎙️ ⏱️ ⏰ ⌛️ 🔋 🔌 💡 🔦 🕯️ 🧯 🛢️ 💸 💵 💶 💷 💰 💳 💎 ⚖️ 🪜 🧰 🪛 🔧 🔨 ⚒️ 🛠️ ⛏️ 🪚 🔩 ⚙️ 🧱 ⛓️ 🧲 🔫 💣 🧨 🪓 🔪 🗡️ ⚔️ 🛡️ 🚬 ⚰️ 🪦 🔮 📿 🧿 💈 ⚗️ 🔭 🔬 🕳️ 🩹 🩺 💊 💉 🧬 🦠 🧹 🧺 🧻 🚽 🚿 🛁 🪥 🧼 🪒",
-    ),
-    (
-        "Symbols",
-        "emoji-symbols-symbolic",
-        "❤️ 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 ❤️‍🔥 ❤️‍🩹 ❣️ 💕 💞 💓 💗 💖 💘 💝 💟 ☮️ ✝️ ☪️ 🕉️ ☸️ ✡️ 🔯 🕎 ☯️ ☦️ 🛐 ⛎ ♈️ ♉️ ♊️ ♋️ ♌️ ♍️ ♎️ ♏️ ♐️ ♑️ ♒️ ♓️ 🆔 ⚛️ ☢️ ☣️ 📴 📳 🈶 🈚️ 🈸 🈺 🈷️ ✴️ 🆚 💮 🉐 ㊙️ ㊗️ 🈴 🈵 🈹 🈲 🅰️ 🅱️ 🆎 🆑 🅾️ 🆘 ❌ ⭕️ 🛑 ⛔️ 📛 🚫 💯 💢 ♨️ 🚷 🚯 🚳 🚱 🔞 📵 🚭 ❗️ ❓ ‼️ ⁉️ 🔅 🔆 〽️ ⚠️ 🚸 🔱 ⚜️ 🔰 ♻️ ✅ ❇️ ✳️ ❎ 🌐 💠 Ⓜ️ 🌀 💤",
-    ),
-    (
-        "Flags",
-        "emoji-flags-symbolic",
-        "🏁 🚩 🎌 🏴 🏳️ 🏳️‍🌈 🏳️‍⚧️ 🇺🇳 🇪🇺 🇩🇪 🇫🇷 🇬🇧 🇮🇹 🇪🇸 🇵🇱 🇺🇦 🇳🇱 🇧🇪 🇨🇭 🇦🇹 🇸🇪 🇳🇴 🇩🇰 🇫🇮 🇮🇸 🇮🇪 🇵🇹 🇬🇷 🇨🇿 🇸🇰 🇭🇺 🇷🇴 🇧🇬 🇭🇷 🇷🇸 🇸🇮 🇪🇪 🇱🇻 🇱🇹 🇺🇸 🇨🇦 🇲🇽 🇧🇷 🇦🇷 🇨🇱 🇨🇴 🇯🇵 🇰🇷 🇨🇳 🇮🇳 🇦🇺 🇳🇿 🇿🇦 🇪🇬 🇹🇷 🇮🇱 🇸🇦 🇦🇪",
-    ),
+/// The sections of the emoji page after "recently used": the title, the
+/// rail icon, and the emoji of `utils::emoji_data::SECTIONS` at the same
+/// index (Telegram's own order, `EmojiData.dataColored`).
+pub(super) const EMOJI_SECTIONS: [(&str, &str); 8] = [
+    ("Smileys & People", "emoji-people-symbolic"),
+    ("Animals & Nature", "emoji-nature-symbolic"),
+    ("Food & Drink", "emoji-food-symbolic"),
+    ("Activities", "emoji-activities-symbolic"),
+    ("Travel & Places", "emoji-travel-symbolic"),
+    ("Objects", "emoji-objects-symbolic"),
+    ("Symbols", "emoji-symbols-symbolic"),
+    ("Flags", "emoji-flags-symbolic"),
 ];
 
+/// The name of the rows before the first heading: "recently used" has none
+/// (Android `EmojiView`: the recent emoji come first, without a title).
+pub(super) const RECENT_SECTION: &str = "Recently-Used";
+
 pub(super) const CUSTOM_EMOJI_COLUMNS: i32 = 8;
-pub(super) const CUSTOM_EMOJI_CELL_SIZE: i32 = 44;
-pub(super) const CUSTOM_EMOJI_SIZE: i32 = 30;
-/// Side of a standard emoji's picture in a cell, about what the 26 px emoji
-/// font of `.emoji-picker-item` draws.
-const EMOJI_PICTURE_SIZE: i32 = 30;
+/// As the standard emoji's cell (`emoji_row::CELL_MIN_WIDTH`): the page is
+/// one grid.
+pub(super) const CUSTOM_EMOJI_CELL_SIZE: i32 = 45;
+/// The cell but for 3 px on each side, as Android draws a custom emoji.
+pub(super) const CUSTOM_EMOJI_SIZE: i32 = 39;
 
 #[derive(Debug, Clone)]
 pub(super) enum EmojiRow {
-    Header { title: String, name: String },
+    Header {
+        title: String,
+        name: String,
+    },
+    /// A line of "recently used": standard and custom emoji mixed.
+    Recent(Vec<EmojiItem>),
     Emoji(Vec<String>),
     CustomEmoji(Vec<tdlib::types::Sticker>),
 }
@@ -71,73 +43,33 @@ pub(super) fn custom_emoji_section_name(set_id: i64) -> String {
     format!("custom-emoji-{set_id}")
 }
 
-pub(super) fn push_emoji_section(
+/// A heading and its emoji, `columns` to a row: the list makes a widget for
+/// each row on screen only, so a section of some hundreds costs nothing.
+pub(super) fn push_emoji_section<S: AsRef<str>>(
     rows: &mut Vec<glib::BoxedAnyObject>,
     title: &str,
     name: &str,
-    emojis: &[String],
+    emojis: &[S],
+    columns: usize,
 ) {
     rows.push(glib::BoxedAnyObject::new(EmojiRow::Header {
         title: title.to_owned(),
         name: name.to_owned(),
     }));
-    if !emojis.is_empty() {
-        rows.push(glib::BoxedAnyObject::new(EmojiRow::Emoji(emojis.to_vec())));
+    for chunk in emojis.chunks(columns.max(1)) {
+        rows.push(glib::BoxedAnyObject::new(EmojiRow::Emoji(
+            chunk
+                .iter()
+                .map(|emoji| emoji.as_ref().to_owned())
+                .collect(),
+        )));
     }
 }
 
-pub(super) fn emoji_grid<'a>(
-    picker: &ContentPicker,
-    emojis: impl Iterator<Item = &'a str>,
-) -> gtk::FlowBox {
-    // A FlowBox fits as many equal-width cells per line as the panel width allows and
-    // reflows on its own as the picker is resized — no manual column bookkeeping.
-    let grid = gtk::FlowBox::builder()
-        .homogeneous(true)
-        .selection_mode(gtk::SelectionMode::None)
-        .min_children_per_line(4)
-        .max_children_per_line(64)
-        .build();
-    let pictures = utils::telegram_emoji::enabled();
-    for emoji in emojis {
-        // Telegram's picture when it has one; the font otherwise. The picture
-        // is decoded when the cell is first drawn, not here.
-        let button = match utils::telegram_emoji::lookup(emoji).filter(|_| pictures) {
-            Some(cell) => {
-                let picture = utils::telegram_emoji::TelegramEmoji::new(cell, EMOJI_PICTURE_SIZE);
-                picture.set_halign(gtk::Align::Center);
-                picture.set_valign(gtk::Align::Center);
-                let button = gtk::Button::builder().child(&picture).build();
-                // The picture says nothing to a screen reader.
-                button.update_property(&[gtk::accessible::Property::Label(emoji)]);
-                button
-            }
-            None => gtk::Button::with_label(emoji),
-        };
-        button.add_css_class("flat");
-        button.add_css_class("emoji-picker-item");
-        let value = emoji.to_string();
-        button.connect_clicked(clone!(
-            #[weak]
-            picker,
-            move |_| {
-                if picker.imp().mode.get() == PickerMode::Reaction {
-                    let reaction_type = model::BoxedReactionType(
-                        tdlib::enums::ReactionType::Emoji(tdlib::types::ReactionTypeEmoji {
-                            emoji: value.clone(),
-                        }),
-                    );
-                    picker.emit_by_name::<()>("reaction-picked", &[&reaction_type]);
-                } else {
-                    picker.remember_emoji(&value);
-                    if let Some(session) = utils::ancestor::<_, ui::Session>(&picker) {
-                        session.insert_emoji(&value);
-                    }
-                }
-                picker.emit_by_name::<()>("content-picked", &[]);
-            }
-        ));
-        grid.append(&button);
-    }
-    grid
+/// The rows of "recently used".
+pub(super) fn recent_rows(items: &[EmojiItem], columns: usize) -> Vec<glib::BoxedAnyObject> {
+    items
+        .chunks(columns.max(1))
+        .map(|chunk| glib::BoxedAnyObject::new(EmojiRow::Recent(chunk.to_vec())))
+        .collect()
 }

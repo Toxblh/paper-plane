@@ -533,10 +533,18 @@ pub(crate) fn member_count_text(count: i32, is_channel: bool) -> String {
 pub(crate) fn minithumbnail_texture(
     minithumbnail: &tdlib::types::Minithumbnail,
 ) -> Option<gtk::gdk::Texture> {
-    gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(
-        &minithumbnail.data,
-    )))
-    .ok()
+    utils::texture_cache::minithumbnail(minithumbnail)
+}
+
+/// What [`load_texture`] would give, if it is already decoded: a memory
+/// lookup, for showing a picture in the same call that binds it.
+pub(crate) fn cached_texture(
+    session: &model::ClientStateSession,
+    file: &tdlib::types::File,
+    max_size: Option<u32>,
+) -> Option<gtk::gdk::Texture> {
+    let key = utils::texture_cache::TextureKey::fitted(session.client_().id(), file.id, max_size);
+    utils::texture_cache::cached(utils::texture_cache::Pool::Media, &key)
 }
 
 /// Downloads `file` if needed and decodes it off the main thread, scaled
@@ -548,6 +556,9 @@ pub(crate) async fn load_texture(
 ) -> Option<gtk::gdk::Texture> {
     let path = if file.local.is_downloading_completed {
         file.local.path.clone()
+    } else if let Some(texture) = cached_texture(session, file, max_size) {
+        // The file was downloaded after this snapshot of it was taken.
+        return Some(texture);
     } else {
         match session.download_file(file.id).await {
             Ok(file) => file.local.path,
@@ -557,12 +568,8 @@ pub(crate) async fn load_texture(
             }
         }
     };
-    if path.is_empty() {
-        return None;
-    }
-    gio::spawn_blocking(move || utils::decode_image_from_path_at_size(&path, max_size))
-        .await
-        .ok()?
-        .ok()
-        .map(|texture| texture.upcast())
+    // Decoded once per file and size, whichever page asks: a grid cell that
+    // scrolls back, a gallery opened again.
+    let key = utils::texture_cache::TextureKey::fitted(session.client_().id(), file.id, max_size);
+    utils::texture_cache::load(utils::texture_cache::Pool::Media, key, path).await
 }

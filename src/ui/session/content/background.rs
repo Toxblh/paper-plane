@@ -29,7 +29,8 @@
 //! on a phone, so it must not happen while a chat is being opened:
 //!
 //! - The composed textures live in a small cache of the application
-//!   ([`COMPOSED_CACHE_BYTES`], least recently used first out), keyed by what
+//!   (one of the pools of the memory cache setting, 40 MiB at least by
+//!   default, least recently used first out), keyed by what
 //!   the picture shows ([`PictureKey`]) and by its size and scale
 //!   ([`ComposedKey`]). They survive a chat switch and the widget being
 //!   hidden, and chats with the same background share them. The size is part
@@ -62,7 +63,11 @@ use gtk::gsk;
 use crate::model;
 use crate::ui;
 use crate::utils;
+use crate::utils::cache_core::Entered;
+use crate::utils::cache_core::Joiner;
 use crate::utils::freeform_gradient;
+use crate::utils::mem_cache;
+use crate::utils::mem_cache::Kind;
 
 /// The size of the freeform gradient buffer; the Android client renders it at
 /// 60×80 and lets the GPU scale it.
@@ -86,9 +91,11 @@ const WALLPAPER_MAX_SIDE: u32 = 2560;
 
 const TGV_MIME_TYPE: &str = "application/x-tgwallpattern";
 
-/// What the cache of composed backgrounds may keep alive, counted at four
-/// bytes per pixel: three to four pictures of a phone screen (1080×2340 is
-/// 10 MiB), one of a 4K window.
+/// What the cache of composed backgrounds keeps alive at least under the
+/// automatic memory setting (`utils::cache_core`, `Kind::Wallpaper`), counted
+/// at four bytes per pixel: three to four pictures of a phone screen
+/// (1080×2340 is 10 MiB), one of a 4K window.
+#[cfg(test)]
 const COMPOSED_CACHE_BYTES: usize = 40 * 1024 * 1024;
 /// How long the size must have held before the background is composed for
 /// it: past the frames of a chat being opened and of a window being resized.
@@ -100,8 +107,157 @@ const PREWARM_TRIES: u32 = 25;
 
 thread_local! {
     /// The composed backgrounds, see the module docs.
-    static COMPOSED: RefCell<utils::texture_cache::LruBytes<CacheKey, gdk::Texture>> =
-        RefCell::new(utils::texture_cache::LruBytes::new(COMPOSED_CACHE_BYTES));
+    static COMPOSED: RefCell<utils::texture_cache::LruBytes<CacheKey, gdk::Texture>> = {
+        mem_cache::register(mem_cache::Pool {
+            kind: Kind::Wallpaper,
+            used: Box::new(|| COMPOSED.with_borrow(|cache| cache.used())),
+            set_budget: Box::new(|budget| {
+                COMPOSED.with_borrow_mut(|cache| cache.set_budget(budget))
+            }),
+            clear: Box::new(|| COMPOSED.with_borrow_mut(|cache| cache.clear())),
+        });
+        // Two stay whatever the budget: a background that is not kept is
+        // composed again for every frame that draws it.
+        RefCell::new(
+            utils::texture_cache::LruBytes::new(mem_cache::budget(Kind::Wallpaper))
+                .with_min_entries(2),
+        )
+    };
+
+    /// The decoded files of patterns and wallpapers. A chat page decodes
+    /// its background's file when it is made and again after every change of
+    /// theme; with this, each file is decoded once for all pages. At least
+    /// two stay whatever their size: the light and the dark one.
+    static SOURCES: RefCell<utils::texture_cache::LruBytes<SourceKey, gdk::Texture>> = {
+        mem_cache::register(mem_cache::Pool {
+            kind: Kind::WallpaperSource,
+            used: Box::new(|| SOURCES.with_borrow(|cache| cache.used())),
+            set_budget: Box::new(|budget| {
+                SOURCES.with_borrow_mut(|cache| cache.set_budget(budget))
+            }),
+            clear: Box::new(|| SOURCES.with_borrow_mut(|cache| cache.clear())),
+        });
+        RefCell::new(
+            utils::texture_cache::LruBytes::new(mem_cache::budget(Kind::WallpaperSource))
+                .with_min_entries(2),
+        )
+    };
+
+    /// Decodes of [`SOURCES`] in flight: pages that ask for the same file
+    /// while it is decoded wait for that one decode.
+    static SOURCE_LOADS: RefCell<Joiner<SourceKey, Option<gdk::Texture>>> = RefCell::default();
+}
+
+/// One decoded background file: the file (ids are per client) and how it
+/// was decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct SourceKey {
+    client_id: i32,
+    file_id: i32,
+    vector: bool,
+    pattern: bool,
+    blurred: bool,
+}
+
+fn cached_source(key: &SourceKey) -> Option<gdk::Texture> {
+    let texture = SOURCES.with_borrow_mut(|cache| cache.get(key));
+    if texture.is_some() {
+        mem_cache::hit(Kind::WallpaperSource);
+    }
+    texture
+}
+
+/// The decoded file at `path`: from the cache, or decoded once on a worker
+/// however many pages ask.
+async fn load_source(key: SourceKey, path: String) -> Option<gdk::Texture> {
+    if let Some(texture) = cached_source(&key) {
+        return Some(texture);
+    }
+    let entered = SOURCE_LOADS.with_borrow_mut(|loads| loads.enter(key));
+    if let Entered::Wait(waiter) = entered {
+        return waiter.recv().await.ok().flatten();
+    }
+    // A page that is closed while its decode runs must not leave the others
+    // waiting.
+    let abandon = utils::Defer::new(move || {
+        let _ = SOURCE_LOADS.try_with(|loads| loads.borrow_mut().abandon(&key));
+    });
+    mem_cache::miss(Kind::WallpaperSource);
+
+    let decoded = gio::spawn_blocking(move || {
+        // Rasterising a vector pattern and blurring a wallpaper cost many
+        // times what reading the result back does, so these two survive a
+        // restart on disk. A plain picture is not worth it: its pixels are
+        // larger than its file and decode about as fast as they read.
+        let disk_key = match key {
+            SourceKey {
+                pattern: true,
+                vector: true,
+                ..
+            } => utils::derived_cache::file_key("pattern", &path),
+            SourceKey { blurred: true, .. } => utils::derived_cache::file_key("blur", &path),
+            _ => None,
+        };
+        let started = std::time::Instant::now();
+        if let Some(texture) = disk_key
+            .as_deref()
+            .and_then(utils::derived_cache::read_texture)
+        {
+            mem_cache::note(format_args!(
+                "background source read from disk; {}x{} elapsed={:?}",
+                texture.width(),
+                texture.height(),
+                started.elapsed(),
+            ));
+            return Ok(texture);
+        }
+        let texture = {
+            let _timer = utils::stall_stats::scope("background.source.decode");
+            match key {
+                SourceKey {
+                    pattern: true,
+                    vector: true,
+                    ..
+                } => decode_vector_pattern(&path),
+                SourceKey { pattern: true, .. } => utils::decode_image_from_path_at_size(
+                    &path,
+                    Some(PATTERN_RASTER_HEIGHT as u32),
+                )
+                .map(|texture| texture.upcast::<gdk::Texture>())
+                .map_err(|e| e.to_string()),
+                SourceKey { blurred, .. } => decode_wallpaper(&path, blurred),
+            }
+        }?;
+        mem_cache::note(format_args!(
+            "background source decoded; vector={} blurred={} {}x{} elapsed={:?}",
+            key.vector,
+            key.blurred,
+            texture.width(),
+            texture.height(),
+            started.elapsed(),
+        ));
+        if let Some(disk_key) = disk_key {
+            utils::derived_cache::write_texture(&disk_key, &texture);
+        }
+        Ok::<_, String>(texture)
+    })
+    .await;
+    let texture = match decoded {
+        Ok(Ok(texture)) => Some(texture),
+        Ok(Err(e)) => {
+            log::warn!("Failed to decode a chat background: {e}");
+            None
+        }
+        Err(_) => None,
+    };
+
+    if let Some(texture) = &texture {
+        let cost = texture.width().max(0) as usize * texture.height().max(0) as usize * 8;
+        SOURCES.with_borrow_mut(|cache| cache.insert(key, texture.clone(), cost));
+    }
+    SOURCE_LOADS.with_borrow_mut(|loads| loads.finish(&key, texture.clone()));
+    drop(abandon);
+    texture
 }
 
 /// How the area is filled under a pattern (or alone).
@@ -805,6 +961,9 @@ mod imp {
                 )),
             );
 
+            // Lookups happen per frame and are not counted; every
+            // composition is a miss.
+            mem_cache::miss(Kind::Wallpaper);
             COMPOSED.with_borrow_mut(|cache| {
                 cache.insert(CacheKey { picture, size }, texture, composed_cost(size))
             })
@@ -1294,6 +1453,19 @@ impl Background {
         let Some(session) = self.imp().session.upgrade() else {
             return;
         };
+        let key = SourceKey {
+            client_id: session.client_().id(),
+            file_id: document.document.id,
+            vector: document.mime_type == TGV_MIME_TYPE || document.file_name.ends_with(".tgv"),
+            pattern: matches!(kind, LoadKind::Pattern(_)),
+            blurred: matches!(kind, LoadKind::Wallpaper { blurred: true }),
+        };
+        // Decoded for another page or before a change of theme: shown in
+        // this call, no file is touched.
+        if let Some(texture) = cached_source(&key) {
+            self.show_loaded(texture, kind, source);
+            return;
+        }
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -1312,55 +1484,39 @@ impl Background {
                     }
                 };
 
-                let is_vector =
-                    document.mime_type == TGV_MIME_TYPE || document.file_name.ends_with(".tgv");
-                let decoded = gio::spawn_blocking(move || match kind {
-                    LoadKind::Pattern(_) if is_vector => decode_vector_pattern(&path),
-                    LoadKind::Pattern(_) => utils::decode_image_from_path_at_size(
-                        &path,
-                        Some(PATTERN_RASTER_HEIGHT as u32),
-                    )
-                    .map(|texture| texture.upcast::<gdk::Texture>())
-                    .map_err(|e| e.to_string()),
-                    LoadKind::Wallpaper { blurred } => decode_wallpaper(&path, blurred),
-                })
-                .await;
-
-                let texture = match decoded {
-                    Ok(Ok(texture)) => texture,
-                    Ok(Err(e)) => {
-                        log::warn!("Failed to decode a chat background: {e}");
-                        return;
-                    }
-                    Err(_) => return,
+                let Some(texture) = load_source(key, path).await else {
+                    return;
                 };
-
-                let imp = obj.imp();
-                if imp.generation.get() != generation {
+                if obj.imp().generation.get() != generation {
                     return;
                 }
-
-                match kind {
-                    LoadKind::Pattern(look) => {
-                        if texture.height() == 0 {
-                            return;
-                        }
-                        let scale = PATTERN_TILE_HEIGHT / texture.height() as f32;
-                        let pattern = Pattern {
-                            tile: (texture.width() as f32 * scale, PATTERN_TILE_HEIGHT),
-                            texture,
-                            look,
-                        };
-                        let fill = imp.fill.borrow().clone();
-                        obj.show(fill, Some(pattern), None, source);
-                    }
-                    LoadKind::Wallpaper { .. } => {
-                        let fill = imp.fill.borrow().clone();
-                        obj.show(fill, None, Some(texture), source);
-                    }
-                }
+                obj.show_loaded(texture, kind, source);
             }
         ));
+    }
+
+    /// Shows the decoded file of a pattern or wallpaper.
+    fn show_loaded(&self, texture: gdk::Texture, kind: LoadKind, source: Source) {
+        let imp = self.imp();
+        match kind {
+            LoadKind::Pattern(look) => {
+                if texture.height() == 0 {
+                    return;
+                }
+                let scale = PATTERN_TILE_HEIGHT / texture.height() as f32;
+                let pattern = Pattern {
+                    tile: (texture.width() as f32 * scale, PATTERN_TILE_HEIGHT),
+                    texture,
+                    look,
+                };
+                let fill = imp.fill.borrow().clone();
+                self.show(fill, Some(pattern), None, source);
+            }
+            LoadKind::Wallpaper { .. } => {
+                let fill = imp.fill.borrow().clone();
+                self.show(fill, None, Some(texture), source);
+            }
+        }
     }
 }
 

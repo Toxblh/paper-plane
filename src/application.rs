@@ -6,7 +6,6 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use glib::clone;
-use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
 
@@ -300,6 +299,9 @@ mod imp {
             // Before any window: the gate that tells widgets whether anybody
             // can see them, with the animation frame rate cap and cache budget.
             ui::activity::init();
+            // The derived results on disk follow the storage settings.
+            utils::derived_cache::init();
+            utils::mem_cache::init();
 
             // Frame statistics in the log, when asked for (off: nothing runs).
             utils::frame_stats::init(&*obj);
@@ -1053,44 +1055,60 @@ impl Application {
                 );
 
                 if let Some(avatar) = chat.avatar() {
-                    let avatar_file = &avatar.0;
-                    if avatar_file.local.is_downloading_completed {
-                        match gdk::Texture::from_filename(&avatar_file.local.path) {
-                            Ok(texture) => notification.set_icon(&texture),
-                            Err(error) => {
-                                log::warn!("Failed to load a notification avatar: {error:?}")
-                            }
-                        }
+                    let avatar_file = avatar.0.clone();
+                    let client_id = session.client_().id();
+                    let pool = utils::texture_cache::Pool::Avatars;
+                    // The chat list usually shows this avatar: its texture is
+                    // taken as it is. Otherwise the file is decoded on a
+                    // worker, never here.
+                    if let Some(texture) =
+                        utils::texture_cache::cached_any_size(pool, client_id, avatar_file.id)
+                    {
+                        notification.set_icon(&texture);
                         self.send_notification(Some(&notification_id.to_string()), &notification);
                     } else {
-                        self.send_notification(Some(&notification_id.to_string()), &notification);
-
-                        let file_id = avatar_file.id;
+                        if !avatar_file.local.is_downloading_completed {
+                            // Shown at once; the avatar follows the download.
+                            self.send_notification(
+                                Some(&notification_id.to_string()),
+                                &notification,
+                            );
+                        }
                         utils::spawn(clone!(
                             #[weak]
                             session,
                             #[weak(rename_to = app)]
                             self,
                             async move {
-                                match session.download_file(file_id).await {
-                                    Ok(file) => {
-                                        match gdk::Texture::from_filename(file.local.path) {
-                                            Ok(texture) => {
-                                                notification.set_icon(&texture);
-                                                app.send_notification(
-                                                    Some(&notification_id.to_string()),
-                                                    &notification,
-                                                );
-                                            }
-                                            Err(error) => log::warn!(
-                                                "Failed to load a notification avatar: {error:?}"
-                                            ),
+                                let path = if avatar_file.local.is_downloading_completed {
+                                    Some(avatar_file.local.path)
+                                } else {
+                                    match session.download_file(avatar_file.id).await {
+                                        Ok(file) => Some(file.local.path),
+                                        Err(e) => {
+                                            log::warn!("Failed to download an avatar: {e:?}");
+                                            return;
                                         }
                                     }
-                                    Err(e) => {
-                                        log::warn!("Failed to download an avatar: {e:?}");
+                                };
+                                let key = utils::texture_cache::TextureKey::fitted(
+                                    client_id,
+                                    avatar_file.id,
+                                    None,
+                                );
+                                let texture = match path {
+                                    Some(path) => {
+                                        utils::texture_cache::load(pool, key, path).await
                                     }
+                                    None => None,
+                                };
+                                if let Some(texture) = texture {
+                                    notification.set_icon(&texture);
                                 }
+                                app.send_notification(
+                                    Some(&notification_id.to_string()),
+                                    &notification,
+                                );
                             }
                         ));
                     }

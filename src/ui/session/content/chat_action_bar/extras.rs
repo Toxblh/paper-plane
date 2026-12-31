@@ -23,9 +23,12 @@ use crate::utils;
 const SUGGESTION_DEBOUNCE: Duration = Duration::from_millis(250);
 /// How many stickers the strip offers.
 const SUGGESTION_LIMIT: i32 = 24;
-/// Edge of one sticker cell in the strip.
-const SUGGESTION_CELL: i32 = 68;
-const SUGGESTION_STICKER: i32 = 60;
+/// Edge of one sticker cell in the strip and of the sticker in it (Android
+/// `StickerCell`: a 76 by 78 dp cell around a 66 dp picture).
+const SUGGESTION_CELL: i32 = 76;
+const SUGGESTION_STICKER: i32 = 66;
+/// Side of the sticker shown while one of the strip is held.
+const SUGGESTION_PREVIEW: i32 = 200;
 
 fn is_emoji_base(ch: char) -> bool {
     let code = ch as u32;
@@ -218,6 +221,54 @@ impl ChatActionBar {
                 move |sticker| obj.send_suggested_sticker(sticker)
             ),
         );
+        // The strip scrolls; a row narrower than its cells would draw them
+        // over one another.
+        row.set_fixed_cells(true);
+        row.set_halign(gtk::Align::Start);
+        row.set_widget_name("sticker-suggestions-row");
+        // Held, a sticker is shown large before it is sent (the official
+        // clients' preview); the press then sends nothing.
+        let long_press = gtk::GestureLongPress::new();
+        let previewed = stickers.to_vec();
+        long_press.connect_pressed(clone!(
+            #[weak]
+            row,
+            #[weak]
+            session,
+            move |gesture, x, _| {
+                let index = (x / f64::from(SUGGESTION_CELL)).floor().max(0.0) as usize;
+                let Some(sticker) = previewed.get(index).cloned() else {
+                    return;
+                };
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                for controller in row.observe_controllers().iter::<glib::Object>().flatten() {
+                    if let Ok(click) = controller.downcast::<gtk::GestureClick>() {
+                        click.set_state(gtk::EventSequenceState::Denied);
+                    }
+                }
+                let preview: ui::Sticker = glib::Object::new();
+                preview.set_longer_side_size(SUGGESTION_PREVIEW);
+                preview.update_sticker(sticker, true, session);
+                let popover = gtk::Popover::builder()
+                    .child(&preview)
+                    .position(gtk::PositionType::Top)
+                    .build();
+                popover.add_css_class("sticker-preview-popover");
+                popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
+                    index as i32 * SUGGESTION_CELL,
+                    0,
+                    SUGGESTION_CELL,
+                    SUGGESTION_CELL,
+                )));
+                popover.set_parent(&row);
+                popover.connect_closed(|popover| {
+                    let popover = popover.clone();
+                    glib::idle_add_local_once(move || popover.unparent());
+                });
+                popover.popup();
+            }
+        ));
+        row.add_controller(long_press);
         imp.sticker_suggestions_scroller.set_child(Some(&row));
         imp.sticker_suggestions_scroller
             .hadjustment()

@@ -15,28 +15,38 @@ template $PaplSidebarRow {
     pressed => $on_long_pressed() swapped;
   }
 
+  // Sizes are those of Telegram for Android's `DialogCell` (dp = px here):
+  // the text column starts 76 px from the row's edge (11 + 52 + 13).
   Box content {
-    spacing: 12;
+    spacing: 13;
 
     $PaplSidebarAvatar sidebar_avatar {
       item: bind template.item as <$ChatListItem>.chat;
       stories-clickable: true;
+      // From the top, as `DialogCell` places it: a forum's taller row
+      // keeps the avatar beside the title.
+      valign: start;
     }
 
     Box {
       orientation: vertical;
-      spacing: 3;
-      valign: center;
+      spacing: 6;
+      valign: start;
+
+      styles ["chat-row-text"]
 
       Box {
         spacing: 6;
 
         $PaplChatTitle title {
           hexpand: true;
+
+          styles ["chat-row-title"]
         }
 
         Box {
           spacing: 3;
+          valign: center;
 
           Image message_status_icon {}
 
@@ -46,19 +56,27 @@ template $PaplSidebarRow {
             styles [
               "dim-label",
               "numeric",
-              "caption",
+              "chat-row-time",
             ]
           }
         }
       }
 
+      // Under the title: the preview lines, and beside their first line
+      // the badges.
       Box preview_block {
+        spacing: 6;
+
+        Box {
         orientation: vertical;
-        spacing: 4;
+        spacing: 2;
+        hexpand: true;
 
         Box forum_chips_box {
           visible: false;
           spacing: 8;
+
+          styles ["chat-row-topics"]
 
           Box forum_chip_1 {
             spacing: 4;
@@ -105,116 +123,122 @@ template $PaplSidebarRow {
           }
         }
 
-        Box {
-        spacing: 6;
-
-        Box {
-          spacing: 3;
-          hexpand: true;
-
-          $PaplEmojiText {
-            child: Label subtitle_prefix_label {
-              ellipsize: end;
-              xalign: 0;
-              valign: start;
-
-              styles ["small-body"]
-            };
-          }
-
-          $PaplSidebarMiniThumbnail minithumbnail {
-            visible: "False";
-            valign: "start";
-          }
-
-          Box typing_indicator {
+        // The "three lines" chat list view only: who wrote the last message,
+        // on a line of its own, the text under it from the same left edge.
+        $PaplEmojiText {
+          child: Label sender_line_label {
             visible: false;
+            ellipsize: end;
+            xalign: 0;
+
+            styles ["chat-row-sender-line"]
+          };
+        }
+
+          // As tall as a badge, so that the two share a centre line
+          // whatever the font.
+          Box message_line {
+            spacing: 4;
+            hexpand: true;
             valign: start;
 
-            // Centred on the first of the preview's two lines.
-            margin-top: 7;
+            styles ["chat-row-line"]
 
-            styles ["typing-dots"]
+            // Never more than half of the line: the text after it is what
+            // the line is for.
+            $PaplEmojiText {
+              child: Label subtitle_prefix_label {
+                ellipsize: end;
+                xalign: 0;
+                valign: center;
+                max-width-chars: 16;
 
-            Box {
-              styles ["typing-dot"]
+                styles ["chat-row-preview", "chat-row-sender"]
+              };
             }
 
-            Box {
-              styles ["typing-dot"]
+            $PaplSidebarMiniThumbnail minithumbnail {
+              visible: "False";
+              valign: "center";
             }
 
-            Box {
-              styles ["typing-dot"]
+            Box typing_indicator {
+              visible: false;
+              valign: center;
+
+              styles ["typing-dots"]
+
+              Box {
+                styles ["typing-dot"]
+              }
+
+              Box {
+                styles ["typing-dot"]
+              }
+
+              Box {
+                styles ["typing-dot"]
+              }
+            }
+
+            // One line, cut with an ellipsis; `update_preview_lines` gives
+            // the "three lines" view its second line.
+            $PaplEmojiText {
+              child: Inscription subtitle_label {
+                hexpand: true;
+                text-overflow: ellipsize_end;
+                wrap-mode: word_char;
+                min-lines: 1;
+                nat-lines: 1;
+                yalign: 0.5;
+                valign: center;
+
+                styles ["chat-row-preview"]
+              };
             }
           }
-
-          // Two lines of preview; the row keeps the same height for short ones.
-          $PaplEmojiText {
-            child: Inscription subtitle_label {
-              hexpand: true;
-              text-overflow: ellipsize_end;
-              wrap-mode: word_char;
-              min-lines: 2;
-              nat-lines: 2;
-              yalign: 0;
-              valign: start;
-
-              styles ["small-body"]
-            };
-          }
         }
 
-        Label unread_reaction_icon {
-          visible: false;
-          halign: center;
-          valign: center;
-          justify: center;
-          label: "♥";
-          tooltip-text: _("Unread reactions");
+          // One line of badges under the time, right-aligned, in the order
+          // of the official clients: reactions, mentions, unread count; the
+          // pin shows when there is none of them. All share `.chat-row-badge`.
+          Box badges_box {
+            spacing: 4;
+            halign: end;
+            valign: start;
 
-          styles [
-            "unread-mention-count",
-          ]
-        }
+            Image unread_reaction_icon {
+              visible: false;
+              icon-name: "badge-heart-symbolic";
+              tooltip-text: _("Unread reactions");
 
-        Stack status_stack {
-          valign: start;
+              styles ["chat-row-badge"]
+            }
 
-          Image pin_icon {
-            halign: center;
-            valign: center;
-            icon-name: "view-pin-symbolic";
+            Label unread_mention_icon {
+              visible: false;
+              label: "@";
+              single-line-mode: true;
+              tooltip-text: _("Unread mentions");
 
-            styles ["dim-label"]
+              styles ["chat-row-badge", "mention"]
+            }
+
+            Label unread_count_label {
+              visible: false;
+              single-line-mode: true;
+              justify: center;
+
+              styles ["chat-row-badge"]
+            }
+
+            Image pin_icon {
+              visible: false;
+              icon-name: "view-pin-symbolic";
+
+              styles ["chat-row-pin", "dim-label"]
+            }
           }
-
-          StackPage {
-            name: "empty";
-          
-            child: Adw.Bin {};
-          }
-
-          Label unread_mention_label {
-            halign: center;
-            valign: center;
-            justify: center;
-            label: "@";
-
-            styles [
-              "unread-mention-count",
-            ]
-          }
-
-          Label unread_count_label {
-            halign: center;
-            valign: center;
-            width-chars: 1;
-            ellipsize: end;
-            justify: center;
-          }
-        }
-        }
       }
     }
   }

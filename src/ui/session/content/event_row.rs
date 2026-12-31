@@ -2,7 +2,6 @@ use std::sync::OnceLock;
 
 use adw::subclass::prelude::*;
 use gtk::CompositeTemplate;
-use gtk::gdk;
 use gtk::glib;
 use gtk::graphene;
 use gtk::prelude::*;
@@ -176,9 +175,7 @@ impl EventRow {
     /// hide the preview.
     pub(crate) fn set_minithumbnail(&self, minithumbnail: Option<&tdlib::types::Minithumbnail>) {
         let thumbnail = &self.imp().thumbnail;
-        let texture = minithumbnail.and_then(|m| {
-            gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(&m.data))).ok()
-        });
+        let texture = minithumbnail.and_then(crate::utils::texture_cache::minithumbnail);
         thumbnail.set_paintable(texture.as_ref());
         thumbnail.set_visible(texture.is_some());
     }

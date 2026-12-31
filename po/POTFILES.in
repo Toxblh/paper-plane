@@ -145,6 +145,7 @@ src/ui/session/content/compose/scheduled_dialog.rs
 src/ui/session/content/compose/voice_recorder.rs
 src/ui/session/content/content_picker.blp
 src/ui/session/content/content_picker.rs
+src/ui/session/content/content_picker/emoji_row.rs
 src/ui/session/content/content_picker/sticker_sets.rs
 src/ui/session/content/event_row.blp
 src/ui/session/content/event_row.rs

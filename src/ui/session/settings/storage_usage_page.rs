@@ -6,7 +6,6 @@ use gettextrs::gettext;
 use glib::clone;
 use gtk::glib;
 use tdlib::enums::FileType;
-use tdlib::enums::OptionValue;
 
 use super::DynamicRows;
 use super::confirm_destructive;
@@ -22,6 +21,15 @@ const CHAT_LIMIT: i32 = 30;
 
 /// The "keep media" choices of the combo row, in days; 0 keeps forever.
 const KEEP_MEDIA_DAYS: [i32; 4] = [3, 7, 30, 0];
+
+/// The "maximum cache size" choices, in MiB; 0 is unlimited.
+const MAX_SIZE_MIB: [i32; 5] = [1024, 5 * 1024, 16 * 1024, 32 * 1024, 0];
+
+/// The "memory cache" choices, in MiB; 0 is automatic, -1 unlimited.
+const MEMORY_CACHE_MIB: [i32; 6] = [0, 128, 256, 512, 1024, -1];
+
+/// How often the memory in use is read again while the page is open.
+const MEMORY_REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The groups the file types are shown and cleared in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +175,11 @@ settings_page! {
     children {
         total_label: gtk::Label,
         keep_media_row: adw::ComboRow,
+        max_size_row: adw::ComboRow,
+        memory_row: adw::ComboRow,
+        memory_label: gtk::Label,
+        derived_label: gtk::Label,
+        clear_derived_row: adw::ButtonRow,
         types_group: adw::PreferencesGroup,
         clear_row: adw::ButtonRow,
         chats_group: adw::PreferencesGroup,
@@ -202,30 +215,76 @@ impl StorageUsagePage {
         }
         imp.type_rows.replace(type_rows);
 
-        let keep_days = utils::PaperPlaneSettings::default().int("keep-media-days");
+        // The three choices are plain settings: the accounts follow the
+        // first two (`model::storage_policy`), the memory pools the third
+        // (`utils::mem_cache`), and so does the derived cache on disk.
+        let settings = utils::PaperPlaneSettings::default();
         obj.fill(|| {
-            imp.keep_media_row.set_selected(
-                KEEP_MEDIA_DAYS
+            imp.keep_media_row.set_selected(choice_index(
+                &KEEP_MEDIA_DAYS,
+                settings.int("keep-media-days"),
+            ));
+            imp.max_size_row.set_selected(choice_index(
+                &MAX_SIZE_MIB,
+                settings.int("max-cache-size-mib"),
+            ));
+            // A size that is not offered (set by hand) shows as "Automatic";
+            // it stays in force until a row is chosen.
+            imp.memory_row.set_selected(
+                MEMORY_CACHE_MIB
                     .iter()
-                    .position(|days| *days == keep_days)
-                    .unwrap_or(KEEP_MEDIA_DAYS.len() - 1) as u32,
-            )
+                    .position(|mib| *mib == settings.int("memory-cache-mib"))
+                    .unwrap_or(0) as u32,
+            );
         });
-        imp.keep_media_row.connect_selected_notify(clone!(
+        let bind_choice = |row: &adw::ComboRow, key: &'static str, choices: &'static [i32]| {
+            row.connect_selected_notify(clone!(
+                #[weak]
+                obj,
+                move |row| {
+                    if obj.is_filling() {
+                        return;
+                    }
+                    let Some(value) = choices.get(row.selected() as usize).copied() else {
+                        return;
+                    };
+                    if let Err(e) = utils::PaperPlaneSettings::default().set_int(key, value) {
+                        log::warn!("Failed to store the setting {key}: {e}");
+                    }
+                    obj.show_memory_use();
+                }
+            ));
+        };
+        bind_choice(&imp.keep_media_row, "keep-media-days", &KEEP_MEDIA_DAYS);
+        bind_choice(&imp.max_size_row, "max-cache-size-mib", &MAX_SIZE_MIB);
+        bind_choice(&imp.memory_row, "memory-cache-mib", &MEMORY_CACHE_MIB);
+
+        imp.clear_derived_row.connect_activated(clone!(
             #[weak]
             obj,
-            move |row| {
-                if obj.is_filling() {
-                    return;
-                }
-                let Some(days) = KEEP_MEDIA_DAYS.get(row.selected() as usize).copied() else {
-                    return;
-                };
+            move |_| {
                 utils::spawn(async move {
-                    obj.set_keep_media(days).await;
+                    obj.clear_derived().await;
                 });
             }
         ));
+        obj.show_memory_use();
+        // Only while the page is on screen.
+        glib::timeout_add_local(
+            MEMORY_REFRESH,
+            clone!(
+                #[weak]
+                obj,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    if obj.is_mapped() {
+                        obj.show_memory_use();
+                    }
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
         imp.clear_row.connect_activated(clone!(
             #[weak]
             obj,
@@ -257,6 +316,16 @@ impl StorageUsagePage {
     }
 
     async fn load(&self) {
+        self.show_derived_size().await;
+        // The total at once, from TDLib's own count; the breakdown by type
+        // and chat scans the files and follows.
+        if let Ok(tdlib::enums::StorageStatisticsFast::StorageStatisticsFast(fast)) =
+            tdlib::functions::get_storage_statistics_fast(self.client_id()).await
+        {
+            self.imp()
+                .total_label
+                .set_label(&size_and_count(fast.files_size, fast.file_count));
+        }
         match tdlib::functions::get_storage_statistics(CHAT_LIMIT, self.client_id()).await {
             Ok(tdlib::enums::StorageStatistics::StorageStatistics(statistics)) => {
                 self.show(&statistics).await;
@@ -396,44 +465,61 @@ impl StorageUsagePage {
         self.optimize(Vec::new(), vec![chat_id]).await;
     }
 
-    /// Tells TDLib's storage optimizer how long unused media may stay.
-    async fn set_keep_media(&self, days: i32) {
-        let client_id = self.client_id();
-
-        let result = async {
-            tdlib::functions::set_option(
-                "use_storage_optimizer".to_string(),
-                Some(OptionValue::Boolean(tdlib::types::OptionValueBoolean {
-                    value: days > 0,
-                })),
-                client_id,
-            )
-            .await?;
-            if days > 0 {
-                tdlib::functions::set_option(
-                    "storage_max_time_from_last_access".to_string(),
-                    Some(OptionValue::Integer(tdlib::types::OptionValueInteger {
-                        value: i64::from(days) * 24 * 60 * 60,
-                    })),
-                    client_id,
-                )
-                .await?;
-            }
-            Ok::<(), tdlib::types::Error>(())
-        }
-        .await;
-
-        match result {
-            Ok(()) => {
-                if let Err(e) =
-                    utils::PaperPlaneSettings::default().set_int("keep-media-days", days)
-                {
-                    log::warn!("Failed to store the keep-media period: {e}");
-                }
-            }
-            Err(e) => show_error(self, &gettext("Failed to change the keep-media period"), &e),
-        }
+    /// How much the memory pools hold, of how much they may.
+    fn show_memory_use(&self) {
+        // In the binary units the choices of the row are in ("128 MB" is
+        // 128 MiB, as memory is counted everywhere else on the device).
+        let format = |bytes: usize| {
+            glib::format_size_full(bytes as u64, glib::FormatSizeFlags::IEC_UNITS).to_string()
+        };
+        let used = format(utils::mem_cache::used_total());
+        let label = match utils::mem_cache::budget_total() {
+            Some(budget) => crate::i18n::gettext_f(
+                // Translators: memory in use of the memory allowed, e.g. "87 MiB of 512 MiB".
+                "{used} of {budget}",
+                &[("used", used.as_str()), ("budget", format(budget).as_str())],
+            ),
+            None => used,
+        };
+        self.imp().memory_label.set_label(&label);
     }
+
+    async fn show_derived_size(&self) {
+        let size = utils::derived_cache::size().await;
+        self.imp().derived_label.set_label(&glib::format_size(size));
+    }
+
+    /// Drops the prepared pictures, in memory and on disk. Nothing of the
+    /// account is touched: every one of them is made again from a file that
+    /// stays.
+    async fn clear_derived(&self) {
+        if !confirm_destructive(
+            self,
+            &gettext("Clear the Prepared Pictures?"),
+            &gettext(
+                "Pictures already decoded are dropped from memory and from this device. Messages and downloaded media stay; pictures are prepared again when they are shown.",
+            ),
+            &gettext("_Clear"),
+        )
+        .await
+        {
+            return;
+        }
+        utils::mem_cache::clear_all();
+        utils::derived_cache::clear().await;
+        utils::show_toast(self, gettext("Cache cleared"));
+        self.show_memory_use();
+        self.show_derived_size().await;
+    }
+}
+
+/// The index of `value` among the choices of a row; the last one (the most
+/// generous) for a value that is not offered.
+fn choice_index(choices: &[i32], value: i32) -> u32 {
+    choices
+        .iter()
+        .position(|choice| *choice == value)
+        .unwrap_or(choices.len() - 1) as u32
 }
 
 #[cfg(test)]

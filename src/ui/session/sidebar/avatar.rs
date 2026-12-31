@@ -229,6 +229,14 @@ impl Avatar {
         self.imp().binding.replace(Some(is_online_binding));
     }
 
+    /// The edge of the avatar (48 px unless set).
+    pub(crate) fn set_avatar_size(&self, size: i32) {
+        let avatar = &self.imp().avatar;
+        if avatar.size() != size {
+            avatar.set_size(size);
+        }
+    }
+
     pub(crate) fn item(&self) -> Option<glib::Object> {
         self.imp().item.borrow().to_owned()
     }

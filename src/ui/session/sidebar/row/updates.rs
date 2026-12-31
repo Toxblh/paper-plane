@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::cell::RefCell;
+
 use gettextrs::gettext;
 use glib::clone;
 use gtk::gdk;
@@ -16,6 +19,77 @@ pub(super) fn effective_unread(chat: &model::Chat) -> i32 {
     match chat.try_forum_topic_list() {
         Some(list) if chat.is_forum() => list.unread_topic_count(),
         _ => chat.unread_count(),
+    }
+}
+
+thread_local! {
+    /// The "three lines" chat list view, read once and followed.
+    static THREE_LINES: Cell<Option<bool>> = const { Cell::new(None) };
+    /// Every row made so far: they change their look with the setting.
+    static ROWS: RefCell<Vec<glib::WeakRef<super::Row>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Avatar edge in the default view and in the "three lines" one
+/// (Android `DialogCell`: 52 and 56 dp, in rows of 70 and 76 dp).
+const AVATAR_SIZE: i32 = 52;
+const AVATAR_SIZE_THREE_LINES: i32 = 56;
+
+/// Whether the chat list shows two lines of preview under each title (the
+/// "three lines" view of the official clients) instead of one.
+pub(super) fn three_lines() -> bool {
+    THREE_LINES.with(|cached| {
+        cached.get().unwrap_or_else(|| {
+            let settings = utils::PaperPlaneSettings::default();
+            settings.connect_changed(Some("chat-list-three-lines"), |settings, key| {
+                THREE_LINES.with(|cached| cached.set(Some(settings.boolean(key))));
+                let rows: Vec<super::Row> = ROWS.with(|rows| {
+                    let mut rows = rows.borrow_mut();
+                    rows.retain(|row| row.upgrade().is_some());
+                    rows.iter().filter_map(glib::WeakRef::upgrade).collect()
+                });
+                for row in rows {
+                    row.apply_list_view();
+                }
+            });
+            let value = settings.boolean("chat-list-three-lines");
+            cached.set(Some(value));
+            // The handler lives as long as its settings object: for good.
+            std::mem::forget(settings);
+            value
+        })
+    })
+}
+
+impl super::Row {
+    /// Gives the row the look of the current chat list view and keeps it in
+    /// step with the setting.
+    pub(super) fn follow_list_view(&self) {
+        ROWS.with(|rows| rows.borrow_mut().push(self.downgrade()));
+        self.apply_list_view();
+    }
+
+    fn apply_list_view(&self) {
+        let imp = self.imp();
+        let three_lines = three_lines();
+        imp.sidebar_avatar.set_avatar_size(if three_lines {
+            AVATAR_SIZE_THREE_LINES
+        } else {
+            AVATAR_SIZE
+        });
+        if three_lines {
+            self.add_css_class("three-lines");
+        } else {
+            self.remove_css_class("three-lines");
+        }
+        // The picture stands beside the first of two lines there.
+        imp.minithumbnail.set_valign(if three_lines {
+            gtk::Align::Start
+        } else {
+            gtk::Align::Center
+        });
+        if self.item().is_some() && !self.defers() {
+            self.update_subtitle_prefix_label();
+        }
     }
 }
 
@@ -77,25 +151,65 @@ impl super::Row {
         }
     }
 
+    /// Who wrote the last message: in front of its text on the same line,
+    /// or on a line of its own in the "three lines" view.
     pub(super) fn update_subtitle_prefix_label(&self) {
         if let Some(item) = self.item() {
             let imp = self.imp();
             let chat = item.chat_();
-            let label = &imp.subtitle_prefix_label;
+            let inline = &imp.subtitle_prefix_label;
+            let own_line = &imp.sender_line_label;
 
-            if chat.actions().last().is_some() {
-                label.set_visible(false);
-            } else if chat.draft_message().is_some() {
-                label.set_label(&gettext("Draft:"));
-                label.add_css_class("error");
-                label.set_visible(true);
-            } else if let Some(sender) = chat.last_message().and_then(sender_label) {
-                label.set_label(&format!("{sender}:"));
-                label.remove_css_class("error");
-                label.set_visible(true);
+            // A draft keeps its red "Draft:" in front of the text in either
+            // view, as the official clients show it.
+            let typing = chat.actions().last().is_some();
+            let is_draft = !typing && chat.draft_message().is_some();
+            let sender = if typing || is_draft {
+                None
             } else {
-                label.set_visible(false);
+                chat.last_message().and_then(sender_label)
+            };
+            let on_own_line = three_lines() && !is_draft;
+
+            if is_draft {
+                inline.set_label(&gettext("Draft:"));
+                inline.add_css_class("error");
+                inline.set_visible(true);
+            } else if let Some(sender) = sender.as_ref().filter(|_| !on_own_line) {
+                inline.set_label(&format!("{sender}:"));
+                inline.remove_css_class("error");
+                inline.set_visible(true);
+            } else {
+                inline.set_visible(false);
             }
+            match sender.filter(|_| on_own_line) {
+                Some(sender) => {
+                    own_line.set_label(&sender);
+                    own_line.set_visible(true);
+                }
+                None => own_line.set_visible(false),
+            }
+            self.update_preview_lines();
+        }
+    }
+
+    /// One line of text in the default view. The "three lines" view has two
+    /// under the title: the sender and one line of text, or two lines of text.
+    fn update_preview_lines(&self) {
+        let imp = self.imp();
+        // Its own flag: `is_visible` also asks the parents, and the wrapper
+        // of the label follows the label only afterwards.
+        let lines = if three_lines() && !imp.sender_line_label.get_visible() {
+            2
+        } else {
+            1
+        };
+        let label = &imp.subtitle_label;
+        if label.min_lines() != lines {
+            label.set_min_lines(lines);
+            label.set_nat_lines(lines);
+            // A short text starts under the title, not between the two lines.
+            label.set_yalign(if lines == 2 { 0.0 } else { 0.5 });
         }
     }
 
@@ -151,51 +265,57 @@ impl super::Row {
         }
     }
 
-    pub(super) fn update_status_stack(&self) {
+    /// The badges under the time, as `DialogCell` shows them: the heart
+    /// of unread reactions, the "@" of unread mentions and the unread count
+    /// side by side; the pin only when there is none of them.
+    pub(super) fn update_badges(&self) {
         if let Some(item) = self.item() {
             let imp = self.imp();
             let chat = item.chat_();
-            let stack = &imp.status_stack;
 
             // A forum's unread lives on its topics (TDLib keeps the chat
             // counter at 0), so the badge counts topics holding unread.
-            let unread = match chat.try_forum_topic_list() {
-                Some(list) if chat.is_forum() => {
-                    let total = list.unread_topic_count();
-                    let text = if total > 0 || chat.is_marked_as_unread() {
-                        total.to_string()
-                    } else {
-                        String::new()
-                    };
-                    imp.unread_count_label.set_label(&text);
-                    total
-                }
-                _ => chat.unread_count(),
-            };
+            let unread = effective_unread(&chat);
+            let mentions = chat.unread_mention_count() > 0;
+            let reactions = chat.unread_reaction_count() > 0;
+            let count = unread > 0 || chat.is_marked_as_unread();
 
-            if chat.unread_mention_count() > 0 {
-                stack.set_visible_child(&*imp.unread_mention_label);
-            } else if unread > 0 || chat.is_marked_as_unread() {
-                stack.set_visible_child(&*imp.unread_count_label);
-            } else if item.is_pinned() {
-                stack.set_visible_child(&*imp.pin_icon);
-            } else {
-                stack.set_visible_child_name("empty");
+            let label = &imp.unread_count_label;
+            if count {
+                // "Marked as unread" is an empty pill.
+                let text = if unread > 0 {
+                    unread.to_string()
+                } else {
+                    String::new()
+                };
+                if label.label() != text {
+                    label.set_label(&text);
+                }
             }
+            label.set_visible(count);
+            imp.unread_mention_icon.set_visible(mentions);
+            imp.unread_reaction_icon.set_visible(reactions);
+            imp.pin_icon
+                .set_visible(item.is_pinned() && !count && !mentions && !reactions);
         }
     }
 
+    /// A muted chat's count and reaction badges are grey; its mention badge
+    /// keeps the accent colour (Android `isCounterMuted`).
     pub(super) fn update_unread_count_style(&self) {
         if let Some(item) = self.item() {
-            let chat = item.chat_();
-            let css_class = if chat.is_muted() {
-                "unread-count-muted"
-            } else {
-                "unread-count-unmuted"
-            };
-            self.imp()
-                .unread_count_label
-                .set_css_classes(&["unread-count", css_class]);
+            let imp = self.imp();
+            let muted = item.chat_().is_muted();
+            for badge in [
+                imp.unread_count_label.upcast_ref::<gtk::Widget>(),
+                imp.unread_reaction_icon.upcast_ref(),
+            ] {
+                if muted {
+                    badge.add_css_class("muted");
+                } else {
+                    badge.remove_css_class("muted");
+                }
+            }
         }
     }
 
@@ -484,7 +604,7 @@ impl super::Row {
 
         // The badge mirrors the chips' source: re-evaluate the forum total
         // and the menu's read/unread gating.
-        self.update_status_stack();
+        self.update_badges();
         self.update_actions();
 
         // Off-screen rows do zero work (AGENTS.md): decode only while mapped.
@@ -513,16 +633,14 @@ impl super::Row {
             self,
             async move {
                 let client_id = session.client_().id();
-                let Ok(tdlib::enums::Stickers::Stickers(data)) =
-                    tdlib::functions::get_custom_emoji_stickers(vec![emoji_id], client_id).await
+                // Known after the first row that showed it: no request then.
+                let Some(sticker) =
+                    crate::model::resolve_custom_emoji_sticker(client_id, emoji_id).await
                 else {
                     return;
                 };
-                let Some(sticker) = data.stickers.into_iter().next() else {
-                    return;
-                };
                 let Ok(texture) =
-                    ui::load_picker_preview(&sticker, 16, &session, demand.clone()).await
+                    ui::load_custom_emoji_preview(&sticker, 16, &session, demand.clone()).await
                 else {
                     return;
                 };

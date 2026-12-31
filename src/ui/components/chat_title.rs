@@ -350,16 +350,12 @@ impl ChatTitle {
             #[weak(rename_to = obj)]
             self,
             async move {
-                let Ok(tdlib::enums::Stickers::Stickers(stickers)) =
-                    tdlib::functions::get_custom_emoji_stickers(vec![emoji_id], client_id).await
-                else {
-                    return;
-                };
+                let sticker = model::resolve_custom_emoji_sticker(client_id, emoji_id).await;
                 // Drop the result if the widget now shows a different verifier.
                 if obj.imp().verifier_id.get() != emoji_id {
                     return;
                 }
-                if let Some(sticker) = stickers.stickers.into_iter().next() {
+                if let Some(sticker) = sticker {
                     obj.imp()
                         .verifier_icon
                         .update_sticker(sticker, true, session);

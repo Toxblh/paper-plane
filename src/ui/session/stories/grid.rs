@@ -250,6 +250,12 @@ impl StoryThumb {
         };
         let generation = imp.generation.get() + 1;
         imp.generation.set(generation);
+        // A cell that scrolls back paints its picture in this call.
+        if let Some(texture) = profile::cached_texture(&session, &file, Some(THUMBNAIL_SIZE)) {
+            imp.picture.set_paintable(Some(&texture));
+            imp.loaded.set(true);
+            return;
+        }
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,

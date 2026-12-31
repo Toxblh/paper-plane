@@ -49,6 +49,26 @@
       <summary>Recently used emoji</summary>
       <description>Emoji recently inserted through the content picker</description>
     </key>
+    <key name="emoji-use-history" type="as">
+      <default>[]</default>
+      <summary>Emoji use history</summary>
+      <description>How often each emoji was used, as "emoji=count"; a custom emoji is "animated_" and its identifier. The most used ones are the picker's first rows.</description>
+    </key>
+    <key name="emoji-history-filled" type="b">
+      <default>false</default>
+      <summary>Emoji history was filled</summary>
+      <description>Whether the emoji use history was given Telegram's default set once (it is not filled again after being cleared)</description>
+    </key>
+    <key name="emoji-skin-tones" type="as">
+      <default>[]</default>
+      <summary>Emoji skin tones</summary>
+      <description>The skin tone last chosen for an emoji, as "emoji=tone"</description>
+    </key>
+    <key name="chat-list-three-lines" type="b">
+      <default>false</default>
+      <summary>Three-line chat list</summary>
+      <description>Whether a chat in the list shows two lines of its last message under the title instead of one</description>
+    </key>
     <key name="telegram-emoji" type="b">
       <default>true</default>
       <summary>Telegram emoji</summary>
@@ -95,6 +115,18 @@
       <default>0</default>
       <summary>Keep media period</summary>
       <description>Days after which cached media that was not opened is removed from the device; 0 keeps it forever</description>
+    </key>
+    <key name="max-cache-size-mib" type="i">
+      <range min="0" max="1048576"/>
+      <default>0</default>
+      <summary>Maximum cache size</summary>
+      <description>Size in MiB above which the least recently used cached media is removed from the device; 0 is no limit</description>
+    </key>
+    <key name="memory-cache-mib" type="i">
+      <range min="-1" max="65536"/>
+      <default>0</default>
+      <summary>Memory cache</summary>
+      <description>Memory in MiB for decoded pictures kept for reuse; 0 chooses by the device's memory, -1 keeps everything</description>
     </key>
     <key name="badge-include-muted" type="b">
       <default>true</default>

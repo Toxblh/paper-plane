@@ -76,6 +76,8 @@ thread_local! {
     /// that opens is given the same size, as a phone shell maximises them all.
     static PHONE_SIZE: std::cell::Cell<Option<(i32, i32)>> =
         const { std::cell::Cell::new(None) };
+    /// The scale `auto-shot-scale` asked for (0 = the plain 1× picture).
+    static SHOT_SCALE: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
     /// Whether the top-level list is already watched for new windows.
     static PHONE_HOOKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -453,6 +455,25 @@ impl Application {
             },
         );
         self.add_auto_action("auto-measure", None, |app, _| app.auto_measure());
+        // Screenshots as a screen of another density shows the window: the
+        // picture is rendered `scale` times as large (0 or 1 ends it).
+        self.add_auto_action(
+            "auto-shot-scale",
+            Some(glib::VariantTy::DOUBLE),
+            |app, p| {
+                let scale = p.and_then(glib::Variant::get::<f64>).unwrap_or(0.0);
+                let scale = if scale > 0.0 && scale != 1.0 { scale } else { 0.0 };
+                SHOT_SCALE.set(scale);
+                // Telegram's emoji pictures size themselves for the screen.
+                utils::telegram_emoji::set_scale_override(scale);
+                for window in app.windows() {
+                    utils::for_each_descendant(
+                        window.upcast_ref::<gtk::Widget>(),
+                        &mut |widget: &gtk::Widget| widget.queue_draw(),
+                    );
+                }
+            },
+        );
         self.add_auto_action(
             "auto-double-click",
             Some(glib::VariantTy::STRING),
@@ -608,6 +629,16 @@ impl Application {
             return;
         };
 
+        // As a denser screen shows it: the same nodes, more pixels each.
+        let scale = SHOT_SCALE.get();
+        let node = if scale > 0.0 {
+            let scaled = gtk::Snapshot::new();
+            scaled.scale(scale as f32, scale as f32);
+            scaled.append_node(&node);
+            scaled.to_node().unwrap_or(node)
+        } else {
+            node
+        };
         let texture = renderer.render_texture(&node, None);
         let bytes = texture.save_to_png_bytes();
 
@@ -1285,6 +1316,12 @@ impl Application {
             self.write_artifact("click.txt", &outcome);
             return;
         }
+        // "emoji:X" taps the cell of the emoji picker that shows X: a row
+        // of the picker draws its cells itself.
+        if let Some(emoji) = target.strip_prefix("emoji:") {
+            self.write_artifact("click.txt", &self.emoji_cell(&root, emoji, false));
+            return;
+        }
         let widgets = mapped_widgets(&root);
         let found = pick_match(
             widgets.iter().map(|w| (w, widget_strings(w))),
@@ -1311,6 +1348,20 @@ impl Application {
                 describe(found)
             ),
         );
+    }
+
+    /// Taps a cell of the emoji picker on screen, or opens its skin tones.
+    fn emoji_cell(&self, root: &gtk::Widget, emoji: &str, tones: bool) -> String {
+        let mut done = false;
+        utils::for_each_descendant::<_, ui::ContentPicker>(root, &mut |picker: &ui::ContentPicker| {
+            if !done && picker.is_mapped() {
+                done = picker.activate_emoji_cell(emoji, tones);
+            }
+        });
+        match done {
+            true => format!("ok: emoji {emoji}\n"),
+            false => format!("error: no emoji cell on screen shows {emoji:?}; scrolled to it if the page has it, try again\n"),
+        }
     }
 
     /// Types into the focused text field of the topmost dialog/window, or its
@@ -1594,6 +1645,10 @@ impl Application {
     /// such gesture exists it lists the right-click gestures found instead.
     fn auto_long_press(&self, target: &str) {
         let root = self.top_root();
+        if let Some(emoji) = target.strip_prefix("emoji:") {
+            self.write_artifact("longpress.txt", &self.emoji_cell(&root, emoji, true));
+            return;
+        }
         let found = if let Some(id) = target.strip_prefix("message:") {
             let id = id.trim().parse::<MessageId>().ok();
             let mut row = None;
@@ -2181,6 +2236,12 @@ fn widget_strings(widget: &gtk::Widget) -> Vec<String> {
     };
     // Blueprint names anonymous objects "___object_N___"; that is not an id.
     add(widget.buildable_id().filter(|id| !id.starts_with("___")));
+    // A widget made in code can be named too (`set_widget_name`); one that
+    // was not has its type's name.
+    let name = widget.widget_name();
+    if name != widget.type_().name() {
+        add(Some(name));
+    }
     if let Some(label) = widget.downcast_ref::<gtk::Label>() {
         add(Some(label.text()));
     }

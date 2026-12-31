@@ -2432,6 +2432,192 @@ msgstr "Эмодзи Telegram"
 msgid "Draw emoji as the official apps do instead of with the system font"
 msgstr "Рисовать эмодзи как в официальных приложениях, а не системным шрифтом"
 
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Storage Usage"
+msgstr "Использование памяти"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Media stays in the Telegram cloud and can be downloaded again after it was removed from this device. Keep Media removes what was not opened for the chosen time; Maximum Cache Size removes what was opened longest ago once the cache grows over the size. With Forever and Unlimited nothing is ever removed."
+msgstr "Медиа остаются в облаке Telegram, и после удаления с устройства их можно загрузить снова. «Хранить медиа» удаляет то, что не открывали дольше выбранного срока; «Максимальный размер кэша» удаляет то, что открывали давнее всего, когда кэш перерастает этот размер. При «Всегда» и «Без ограничений» ничего не удаляется."
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Used by Cached Media"
+msgstr "Занято кэшем медиа"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Calculating…"
+msgstr "Подсчёт…"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Keep Media"
+msgstr "Хранить медиа"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "3 days"
+msgstr "3 дня"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "1 week"
+msgstr "1 неделя"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "1 month"
+msgstr "1 месяц"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Forever"
+msgstr "Всегда"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Maximum Cache Size"
+msgstr "Максимальный размер кэша"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "1 GB"
+msgstr "1 ГБ"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "5 GB"
+msgstr "5 ГБ"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "16 GB"
+msgstr "16 ГБ"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "32 GB"
+msgstr "32 ГБ"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Unlimited"
+msgstr "Без ограничений"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Prepared Pictures"
+msgstr "Подготовленные изображения"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Pictures that were decoded once are kept ready in memory, and those that take long to prepare also on this device, so that nothing is loaded twice. Automatic uses about a twelfth of the device's memory."
+msgstr "Однажды декодированные изображения остаются готовыми в памяти, а те, что долго готовятся, — ещё и на устройстве, чтобы ничего не загружалось дважды. «Автоматически» занимает примерно двенадцатую часть памяти устройства."
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Memory Cache"
+msgstr "Кэш в памяти"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Automatic"
+msgstr "Автоматически"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "128 MiB"
+msgstr "128 МиБ"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "256 MiB"
+msgstr "256 МиБ"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "512 MiB"
+msgstr "512 МиБ"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "1 GiB"
+msgstr "1 ГиБ"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "In Memory Now"
+msgstr "Сейчас в памяти"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "On This Device"
+msgstr "На устройстве"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Clear Prepared Pictures"
+msgstr "Очистить подготовленные изображения"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Clear by Type"
+msgstr "Очистить по типу"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "Clear Selected"
+msgstr "Очистить выбранное"
+
+#: src/ui/session/settings/storage_usage_page.blp
+msgid "By Chat"
+msgstr "По чатам"
+
+#: src/ui/session/settings/storage_usage_page.rs
+msgid "Clear the Prepared Pictures?"
+msgstr "Очистить подготовленные изображения?"
+
+#: src/ui/session/settings/storage_usage_page.rs
+msgid "Pictures already decoded are dropped from memory and from this device. Messages and downloaded media stay; pictures are prepared again when they are shown."
+msgstr "Уже декодированные изображения будут убраны из памяти и с устройства. Сообщения и загруженные медиа останутся; изображения подготовятся заново, когда будут показаны."
+
+#: src/ui/session/settings/storage_usage_page.rs
+msgid "_Clear"
+msgstr "_Очистить"
+
+#: src/ui/session/settings/storage_usage_page.rs
+msgid "{used} of {budget}"
+msgstr "{used} из {budget}"
+
+msgid "Unread mentions"
+msgstr "Непрочитанные упоминания"
+
+msgid "Unread reactions"
+msgstr "Непрочитанные реакции"
+
+msgid "Three-Line Chat List"
+msgstr "Список чатов в три строки"
+
+msgid "Show the sender and more of the last message under each chat"
+msgstr "Показывать отправителя и больше текста последнего сообщения под каждым чатом"
+
+msgid "Smileys & People"
+msgstr "Смайлы и люди"
+
+msgid "Animals & Nature"
+msgstr "Животные и природа"
+
+msgid "Food & Drink"
+msgstr "Еда и напитки"
+
+msgid "Activities"
+msgstr "Активность"
+
+msgid "Travel & Places"
+msgstr "Путешествия и места"
+
+msgid "Objects"
+msgstr "Предметы"
+
+msgid "Symbols"
+msgstr "Символы"
+
+msgid "Flags"
+msgstr "Флаги"
+
+msgid "Default skin tone"
+msgstr "Тон кожи по умолчанию"
+
+msgid "Light skin tone"
+msgstr "Светлый тон кожи"
+
+msgid "Medium-light skin tone"
+msgstr "Умеренно светлый тон кожи"
+
+msgid "Medium skin tone"
+msgstr "Средний тон кожи"
+
+msgid "Medium-dark skin tone"
+msgstr "Умеренно тёмный тон кожи"
+
+msgid "Dark skin tone"
+msgstr "Тёмный тон кожи"
+
 #~ msgid ""
 #~ "Added registered categories to te desktop file to fix a build error on "
 #~ "Flathub."

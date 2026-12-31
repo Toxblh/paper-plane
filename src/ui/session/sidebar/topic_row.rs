@@ -490,16 +490,14 @@ impl TopicRow {
             self,
             async move {
                 let client_id = session.client_().id();
-                let Ok(tdlib::enums::Stickers::Stickers(data)) =
-                    tdlib::functions::get_custom_emoji_stickers(vec![emoji_id], client_id).await
+                // Known after the first row that showed it: no request then.
+                let Some(sticker) =
+                    crate::model::resolve_custom_emoji_sticker(client_id, emoji_id).await
                 else {
                     return;
                 };
-                let Some(sticker) = data.stickers.into_iter().next() else {
-                    return;
-                };
                 let Ok(texture) =
-                    ui::load_picker_preview(&sticker, TOPIC_EMOJI_SIZE, &session, demand.clone())
+                    ui::load_custom_emoji_preview(&sticker, TOPIC_EMOJI_SIZE, &session, demand.clone())
                         .await
                 else {
                     return;

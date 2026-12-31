@@ -967,23 +967,46 @@ impl MediaViewer {
     fn show_photo(&self, session: &model::ClientStateSession, photo: tdlib::types::Photo) {
         let imp = self.imp();
 
-        // Show the blurred minithumbnail immediately for instant feedback.
-        if let Some(texture) = photo.minithumbnail.as_ref().and_then(minithumbnail_texture) {
-            imp.canvas.set_paintable(Some(&texture));
-        }
-
         // The largest size is last (TDLib returns them ascending); fullscreen wants it.
         let Some(size) = photo.sizes.last() else {
             log::warn!("A photo for the viewer has no available sizes");
             return;
         };
+        let client_id = session.client_().id();
+        let key = (client_id, size.photo.id);
+
+        // Seen in the viewer a moment ago: there it is, nothing to wait for.
+        if let Some(texture) = viewed_photo(key) {
+            imp.canvas.set_paintable(Some(&texture));
+            return;
+        }
+
+        // Until the full picture is decoded, show what the chat already
+        // holds of this photo, sharp if smaller; the blurred minithumbnail
+        // only when the chat has shown none of its sizes.
+        let placeholder = photo
+            .sizes
+            .iter()
+            .rev()
+            .find_map(|size| {
+                utils::texture_cache::cached_any_size(
+                    utils::texture_cache::Pool::Media,
+                    client_id,
+                    size.photo.id,
+                )
+            })
+            .or_else(|| photo.minithumbnail.as_ref().and_then(minithumbnail_texture));
+        if let Some(texture) = placeholder {
+            imp.canvas.set_paintable(Some(&texture));
+        }
+
         let generation = imp.generation.get();
         self.with_local_file(session, size.photo.clone(), move |obj, path| {
-            obj.decode_and_show(path, generation);
+            obj.decode_and_show(key, path, generation);
         });
     }
 
-    fn decode_and_show(&self, path: String, generation: u64) {
+    fn decode_and_show(&self, key: (i32, i32), path: String, generation: u64) {
         if !self.is_generation(generation) {
             return;
         }
@@ -991,6 +1014,7 @@ impl MediaViewer {
             #[weak(rename_to = obj)]
             self,
             async move {
+                utils::mem_cache::miss(utils::mem_cache::Kind::Viewer);
                 let result = gio::spawn_blocking(move || {
                     utils::decode_image_from_path(&path).or_else(|_| {
                         utils::decode_image_from_path_at_size(&path, Some(FALLBACK_MAX_DIMENSION))
@@ -1000,6 +1024,8 @@ impl MediaViewer {
 
                 match result {
                     Ok(Ok(texture)) => {
+                        let texture = texture.upcast::<gdk::Texture>();
+                        keep_viewed_photo(key, &texture);
                         if obj.is_generation(generation) {
                             obj.imp().canvas.set_paintable(Some(&texture));
                         }
@@ -1030,17 +1056,29 @@ impl MediaViewer {
         }
         // The still the chat already shows (so it is on disk) stands in
         // until the stream has a frame, and for good when it never has one.
-        if let Some(path) = thumbnail
+        if let Some((still_key, path)) = thumbnail
             .filter(|file| file.local.is_downloading_completed && !file.local.path.is_empty())
-            .map(|file| file.local.path)
+            .map(|file| {
+                let key = utils::texture_cache::TextureKey::fitted(
+                    message.chat_().session_().client_().id(),
+                    file.id,
+                    None,
+                );
+                (key, file.local.path)
+            })
         {
             let generation = imp.generation.get();
             utils::spawn(clone!(
                 #[weak(rename_to = obj)]
                 self,
                 async move {
-                    let Ok(Ok(texture)) =
-                        gio::spawn_blocking(move || utils::decode_image_from_path(&path)).await
+                    // The chat row decoded this still under the same key.
+                    let Some(texture) = utils::texture_cache::load(
+                        utils::texture_cache::Pool::Media,
+                        still_key,
+                        path,
+                    )
+                    .await
                     else {
                         return;
                     };
@@ -1181,9 +1219,43 @@ impl MediaViewer {
     }
 }
 
+thread_local! {
+    /// The full-size pictures the viewer showed last, by client and file:
+    /// going back and forth between neighbours, or opening the same photo
+    /// again, decodes nothing. Apart from the chat's own pool, whose many
+    /// small pictures a few of these would push out.
+    static VIEWED: RefCell<utils::texture_cache::LruBytes<(i32, i32), gdk::Texture>> = {
+        use utils::mem_cache;
+        mem_cache::register(mem_cache::Pool {
+            kind: mem_cache::Kind::Viewer,
+            used: Box::new(|| VIEWED.with_borrow(|viewed| viewed.used())),
+            set_budget: Box::new(|budget| {
+                VIEWED.with_borrow_mut(|viewed| viewed.set_budget(budget))
+            }),
+            clear: Box::new(|| VIEWED.with_borrow_mut(|viewed| viewed.clear())),
+        });
+        // The last one is kept however large: closing and opening it again
+        // is the common case.
+        RefCell::new(
+            utils::texture_cache::LruBytes::new(mem_cache::budget(mem_cache::Kind::Viewer))
+                .with_min_entries(1),
+        )
+    };
+}
+
+fn viewed_photo(key: (i32, i32)) -> Option<gdk::Texture> {
+    let texture = VIEWED.with_borrow_mut(|viewed| viewed.get(&key));
+    if texture.is_some() {
+        utils::mem_cache::hit(utils::mem_cache::Kind::Viewer);
+    }
+    texture
+}
+
+fn keep_viewed_photo(key: (i32, i32), texture: &gdk::Texture) {
+    let cost = utils::texture_cache::texture_cost(texture.width(), texture.height());
+    VIEWED.with_borrow_mut(|viewed| viewed.insert(key, texture.clone(), cost));
+}
+
 fn minithumbnail_texture(minithumbnail: &tdlib::types::Minithumbnail) -> Option<gdk::Texture> {
-    gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(
-        &minithumbnail.data,
-    )))
-    .ok()
+    utils::texture_cache::minithumbnail(minithumbnail)
 }

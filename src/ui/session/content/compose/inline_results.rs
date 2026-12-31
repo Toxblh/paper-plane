@@ -6,7 +6,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use glib::clone;
-use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use tdlib::enums::InlineQueryResult;
@@ -442,6 +441,13 @@ impl InlineResultsPopup {
             #[weak]
             picture,
             async move {
+                // The same results come back while a query is typed and
+                // corrected: each thumbnail is decoded once.
+                let key = utils::texture_cache::TextureKey::fitted(
+                    session.client_().id(),
+                    file.id,
+                    Some(pixels),
+                );
                 let path = if file.local.is_downloading_completed {
                     file.local.path
                 } else {
@@ -456,11 +462,9 @@ impl InlineResultsPopup {
                 if popup.generation.get() != generation {
                     return;
                 }
-                let decoded = gio::spawn_blocking(move || {
-                    utils::decode_image_from_path_at_size(&path, Some(pixels)).ok()
-                })
-                .await;
-                if let Ok(Some(texture)) = decoded
+                let decoded =
+                    utils::texture_cache::load(utils::texture_cache::Pool::Media, key, path).await;
+                if let Some(texture) = decoded
                     && popup.generation.get() == generation
                 {
                     picture.set_paintable(Some(&texture));

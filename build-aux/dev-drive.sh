@@ -28,6 +28,8 @@
 #   build-aux/dev-drive.sh popover-shot [OUT]  # capture the open popover -> OUT (default: /tmp/pp-popover.png)
 #   build-aux/dev-drive.sh resize W H          # give every window WxH logical px, also the ones opened
 #                                              # later (0 0 stops); prints the size got and the minimum
+#   build-aux/dev-drive.sh shot-scale SCALE    # screenshots as a screen of that density renders the
+#                                              # window (2, 2.5, 3; 1 ends it): SCALE times the pixels
 #   build-aux/dev-drive.sh measure             # what does not fit the topmost surface: widgets past the
 #                                              # edge, min width above the window, targets under 44x44
 #   build-aux/dev-drive.sh long-press TARGET   # replay a touch long press on a widget ("message:ID" for a
@@ -161,6 +163,7 @@ case "$cmd" in
     back)          activate auto-back ;;
     close-dialogs) activate auto-close-dialogs ;;
     scroll-page)   activate auto-scroll-top "[<double $1>]" ;;
+    shot-scale)    activate auto-shot-scale "[<double $1>]" ;;
     profile)       chat=$(variant_int64 "$1"); activate auto-user-info "[<$chat>]" ;;
     menu)          msg=$(variant_int64 "$1"); activate auto-message-menu "[<$msg>]" ;;
     resize)

@@ -177,7 +177,12 @@ impl World {
             "getFavoriteStickers" => Reply::new(obj("stickers", j!({ "stickers": json(&self.stickers[..2]) }))),
             "getStickers" => {
                 let query = string(request, "query");
-                let found: Vec<&types::Sticker> = self.all_stickers().filter(|s| query.contains(&s.emoji)).collect();
+                let mut found: Vec<&types::Sticker> = self.all_stickers().filter(|s| query.contains(&s.emoji)).collect();
+                // More than a screen is wide, as an emoji finds in a real
+                // account: the suggestion strip has something to scroll.
+                if !found.is_empty() {
+                    found.extend(self.all_stickers().filter(|s| !query.contains(&s.emoji)));
+                }
                 Reply::new(obj("stickers", j!({ "stickers": json(found) })))
             }
             "changeStickerSet" => {

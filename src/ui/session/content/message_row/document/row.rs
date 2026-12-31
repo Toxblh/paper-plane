@@ -281,52 +281,77 @@ impl DocumentRow {
                     return;
                 }
 
-                if thumbnail.file.local.is_downloading_completed {
+                // Decoded once for every row, page and window that shows this
+                // file, off the main thread; a hit paints in this very call.
+                let session = message.chat_().session_();
+                let key = utils::texture_cache::TextureKey::fitted(
+                    session.client_().id(),
+                    file_id,
+                    None,
+                );
+                let pool = utils::texture_cache::Pool::Media;
+                if let Some(texture) = utils::texture_cache::cached(pool, &key) {
                     imp.thumbnail_request_id.set(None);
-                    imp.file_thumbnail_picture
-                        .set_filename(Some(&thumbnail.file.local.path));
-                } else {
-                    if let Some(minithumbnail) = data.document.minithumbnail
-                        && let Ok(minithumbnail) = gdk::Texture::from_bytes(
-                            &glib::Bytes::from_owned(glib::base64_decode(&minithumbnail.data)),
-                        )
-                    {
-                        imp.file_thumbnail_picture
-                            .set_paintable(Some(&minithumbnail));
-                    }
-
-                    if imp.thumbnail_request_id.replace(Some(file_id)) == Some(file_id) {
-                        return;
-                    }
-
-                    let generation = imp.thumbnail_generation.get().wrapping_add(1);
-                    imp.thumbnail_generation.set(generation);
-                    let target_generation = imp.target_generation.get();
-                    let session = message.chat_().session_();
-                    utils::spawn(clone!(
-                        #[weak(rename_to = obj)]
-                        self,
-                        async move {
-                            let result = session.download_file(file_id).await;
-                            let imp = obj.imp();
-                            if !imp.thumbnail_demand.get()
-                                || !obj.is_mapped()
-                                || imp.target_generation.get() != target_generation
-                                || imp.thumbnail_generation.get() != generation
-                                || imp.thumbnail_file_id.get() != Some(file_id)
-                            {
-                                return;
-                            }
-
-                            imp.thumbnail_request_id.set(None);
-                            if let Ok(file) = result {
-                                obj.imp()
-                                    .file_thumbnail_picture
-                                    .set_filename(Some(&file.local.path));
-                            }
-                        }
-                    ));
+                    imp.file_thumbnail_picture.set_paintable(Some(&texture));
+                    return;
                 }
+                if let Some(minithumbnail) = data
+                    .document
+                    .minithumbnail
+                    .as_ref()
+                    .and_then(utils::texture_cache::minithumbnail)
+                {
+                    imp.file_thumbnail_picture
+                        .set_paintable(Some(&minithumbnail));
+                }
+
+                if imp.thumbnail_request_id.replace(Some(file_id)) == Some(file_id) {
+                    return;
+                }
+
+                let generation = imp.thumbnail_generation.get().wrapping_add(1);
+                imp.thumbnail_generation.set(generation);
+                let target_generation = imp.target_generation.get();
+                let local = thumbnail.file.local;
+                utils::spawn(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    async move {
+                        let is_current = |obj: &Self| {
+                            let imp = obj.imp();
+                            imp.thumbnail_demand.get()
+                                && obj.is_mapped()
+                                && imp.target_generation.get() == target_generation
+                                && imp.thumbnail_generation.get() == generation
+                                && imp.thumbnail_file_id.get() == Some(file_id)
+                        };
+                        let path = if local.is_downloading_completed {
+                            Some(local.path)
+                        } else {
+                            session
+                                .download_file(file_id)
+                                .await
+                                .ok()
+                                .map(|file| file.local.path)
+                        };
+                        if !is_current(&obj) {
+                            return;
+                        }
+                        let texture = match path {
+                            Some(path) => utils::texture_cache::load(pool, key, path).await,
+                            None => None,
+                        };
+                        if !is_current(&obj) {
+                            return;
+                        }
+                        obj.imp().thumbnail_request_id.set(None);
+                        if let Some(texture) = texture {
+                            obj.imp()
+                                .file_thumbnail_picture
+                                .set_paintable(Some(&texture));
+                        }
+                    }
+                ));
             } else {
                 imp.thumbnail_generation
                     .set(imp.thumbnail_generation.get().wrapping_add(1));

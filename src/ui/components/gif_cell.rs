@@ -201,8 +201,7 @@ impl GifCell {
             return;
         };
         if let Some(mini) = &animation.minithumbnail
-            && let Ok(texture) =
-                gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(&mini.data)))
+            && let Some(texture) = utils::texture_cache::minithumbnail(mini)
         {
             picture.set_paintable(Some(&texture));
         } else {

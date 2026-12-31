@@ -25,6 +25,9 @@ template $PaplMessageEntry {
         hscrollbar-policy: never;
         propagate-natural-height: true;
         hexpand: true;
+        // One line is lower than the 44 px emoji button on phones: centre it
+        // in the pill. With more lines the text is the tallest child anyway.
+        valign: center;
 
         child: TextView text_view {
           top-margin: 6;

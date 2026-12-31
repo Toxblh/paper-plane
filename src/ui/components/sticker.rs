@@ -271,16 +271,21 @@ impl Sticker {
             }
             tdlib::enums::StickerFormat::Webp => {
                 let target_size = self.longer_side_size().max(1) * self.scale_factor().max(1);
+                let Some(session) = self.imp().session.upgrade() else {
+                    return;
+                };
                 let key = sticker_cache::PreviewKey {
+                    client_id: session.client_().id(),
                     file_id,
                     size: target_size,
                 };
                 // Reuse the decoded texture across ListView recycling so scrolling
                 // back over a sticker never re-decodes.
-                let cached = sticker_cache::cached_texture(key);
+                let cached = sticker_cache::cached_texture(sticker_cache::PreviewPool::Stickers, key);
                 let texture = if let Some(texture) = cached {
                     texture
                 } else {
+                    utils::mem_cache::miss(utils::mem_cache::Kind::Stickers);
                     let permit = sticker_cache::acquire_decode().await;
                     if !self.is_current(file_id, generation) {
                         return;
@@ -293,7 +298,11 @@ impl Sticker {
                     match result {
                         Ok(Ok(texture)) => {
                             let texture = texture.upcast::<gdk::Texture>();
-                            sticker_cache::cache_texture(key, texture.clone());
+                            sticker_cache::cache_texture(
+                                sticker_cache::PreviewPool::Stickers,
+                                key,
+                                texture.clone(),
+                            );
                             texture
                         }
                         Ok(Err(error)) => {

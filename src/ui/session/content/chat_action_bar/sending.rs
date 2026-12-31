@@ -298,6 +298,11 @@ impl ChatActionBar {
         let Some(content) = self.compose_text_message().await else {
             return;
         };
+        // The emoji of the text count as used once it is sent.
+        let sent_text = match &content {
+            tdlib::enums::InputMessageContent::InputMessageText(data) => Some(data.text.clone()),
+            _ => None,
+        };
         // A text over `message_text_length_max` goes out as several messages,
         // the reply and the link preview on the first one.
         let mut first_message = None;
@@ -311,6 +316,9 @@ impl ChatActionBar {
         let Some(message) = first_message else {
             return;
         };
+        if let Some(text) = &sent_text {
+            utils::emoji_history::note_sent_formatted(text);
+        }
 
         // A scheduled message does not enter the history, so nothing flies up.
         if !scheduled && let Some(chat_history) = utils::ancestor::<_, ui::ChatHistory>(self) {

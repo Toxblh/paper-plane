@@ -21,12 +21,18 @@ use crate::utils;
 
 mod cache;
 mod emoji;
+mod emoji_row;
 mod rail;
 mod sticker_sets;
 
 use self::cache::*;
 use self::emoji::*;
+use self::emoji_row::EmojiItem;
+use self::emoji_row::EmojiPickerRow;
+use self::emoji_row::Picked;
 use self::rail::*;
+use crate::utils::emoji_data;
+use crate::utils::emoji_history;
 
 mod imp {
     use super::*;
@@ -364,8 +370,23 @@ impl ContentPicker {
                     return;
                 };
                 let child: gtk::Widget = match &*row.borrow::<EmojiRow>() {
-                    EmojiRow::Header { title, .. } => section_title(title).upcast(),
-                    EmojiRow::Emoji(emojis) => obj.build_emoji_row(emojis),
+                    EmojiRow::Header { title, .. } => {
+                        let title = section_title(title);
+                        title.add_css_class("emoji-section-title");
+                        title.upcast()
+                    }
+                    EmojiRow::Recent(items) => obj.build_emoji_row(items, true),
+                    // A reaction is the emoji itself: no skin tone on it.
+                    EmojiRow::Emoji(emojis) if obj.imp().mode.get() == PickerMode::Reaction => {
+                        let items: Vec<EmojiItem> =
+                            emojis.iter().cloned().map(EmojiItem::Standard).collect();
+                        obj.build_emoji_row(&items, true)
+                    }
+                    EmojiRow::Emoji(emojis) => {
+                        let items: Vec<EmojiItem> =
+                            emojis.iter().cloned().map(EmojiItem::Standard).collect();
+                        obj.build_emoji_row(&items, false)
+                    }
                     EmojiRow::CustomEmoji(stickers) => obj.build_custom_emoji_row(stickers),
                 };
                 item.set_child(Some(&child));
@@ -478,50 +499,116 @@ impl ContentPicker {
         model.splice(0, model.n_items(), &new_rows);
     }
 
-    /// Re-chunks the emoji model's custom-emoji rows to `columns` per row. Header and
-    /// standard-emoji rows (the latter self-reflow via their FlowBox) are kept as-is.
+    /// Re-chunks the emoji model's rows to `columns` per row; the headings
+    /// stay where they are.
     fn rechunk_emoji_model(&self, columns: usize) {
-        let model = self.emoji_model();
-        let mut new_rows: Vec<glib::BoxedAnyObject> = Vec::new();
-        let mut pending: Vec<tdlib::types::Sticker> = Vec::new();
-
-        let flush = |pending: &mut Vec<tdlib::types::Sticker>,
-                     out: &mut Vec<glib::BoxedAnyObject>| {
-            for chunk in pending.chunks(columns) {
-                out.push(glib::BoxedAnyObject::new(EmojiRow::CustomEmoji(
-                    chunk.to_vec(),
-                )));
+        #[derive(Default)]
+        struct Pending {
+            recent: Vec<EmojiItem>,
+            emoji: Vec<String>,
+            custom: Vec<tdlib::types::Sticker>,
+        }
+        impl Pending {
+            fn flush(&mut self, columns: usize, out: &mut Vec<glib::BoxedAnyObject>) {
+                out.extend(recent_rows(&std::mem::take(&mut self.recent), columns));
+                for chunk in std::mem::take(&mut self.emoji).chunks(columns) {
+                    out.push(glib::BoxedAnyObject::new(EmojiRow::Emoji(chunk.to_vec())));
+                }
+                for chunk in std::mem::take(&mut self.custom).chunks(columns) {
+                    out.push(glib::BoxedAnyObject::new(EmojiRow::CustomEmoji(
+                        chunk.to_vec(),
+                    )));
+                }
             }
-            pending.clear();
-        };
+        }
 
+        let model = self.emoji_model();
+        let columns = columns.max(1);
+        let mut new_rows: Vec<glib::BoxedAnyObject> = Vec::new();
+        let mut pending = Pending::default();
         for position in 0..model.n_items() {
             let item = model
                 .item(position)
                 .and_downcast::<glib::BoxedAnyObject>()
                 .unwrap();
-            let stickers = match &*item.borrow::<EmojiRow>() {
-                EmojiRow::CustomEmoji(stickers) => Some(stickers.clone()),
-                _ => None,
-            };
-            match stickers {
-                Some(stickers) => pending.extend(stickers),
-                None => {
-                    flush(&mut pending, &mut new_rows);
-                    new_rows.push(item);
+            // Rows of one kind follow each other within a section: a row of
+            // another kind ends the run.
+            let heading = match &*item.borrow::<EmojiRow>() {
+                EmojiRow::Header { .. } => true,
+                EmojiRow::Recent(items) => {
+                    if !pending.emoji.is_empty() || !pending.custom.is_empty() {
+                        pending.flush(columns, &mut new_rows);
+                    }
+                    pending.recent.extend(items.iter().cloned());
+                    false
                 }
+                EmojiRow::Emoji(emojis) => {
+                    if !pending.recent.is_empty() || !pending.custom.is_empty() {
+                        pending.flush(columns, &mut new_rows);
+                    }
+                    pending.emoji.extend(emojis.iter().cloned());
+                    false
+                }
+                EmojiRow::CustomEmoji(stickers) => {
+                    if !pending.recent.is_empty() || !pending.emoji.is_empty() {
+                        pending.flush(columns, &mut new_rows);
+                    }
+                    pending.custom.extend(stickers.iter().cloned());
+                    false
+                }
+            };
+            if heading {
+                pending.flush(columns, &mut new_rows);
+                new_rows.push(item);
             }
         }
-        flush(&mut pending, &mut new_rows);
+        pending.flush(columns, &mut new_rows);
 
         // Replace every row in a single splice so the list emits one items-changed
         // (remove_all + splice would fire two, doubling the list's rebind work).
         model.splice(0, model.n_items(), &new_rows);
     }
 
-    /// A row of standard-emoji buttons (built on bind, so only visible rows exist).
-    fn build_emoji_row(&self, emojis: &[String]) -> gtk::Widget {
-        emoji_grid(self, emojis.iter().map(String::as_str)).upcast()
+    /// A row of emoji cells (built on bind, so only visible rows exist).
+    fn build_emoji_row(&self, items: &[EmojiItem], recent: bool) -> gtk::Widget {
+        EmojiPickerRow::new(
+            items,
+            recent,
+            self.emoji_columns() as i32,
+            self.imp().session.upgrade().as_ref(),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |picked| obj.emoji_picked(picked)
+            ),
+        )
+        .upcast()
+    }
+
+    /// An emoji of the page was tapped.
+    fn emoji_picked(&self, picked: Picked) {
+        let emoji = match picked {
+            Picked::Custom(sticker) => return self.activate_sticker(*sticker),
+            Picked::Standard(emoji) => emoji,
+        };
+        if self.imp().mode.get() == PickerMode::Reaction {
+            let reaction_type = model::BoxedReactionType(tdlib::enums::ReactionType::Emoji(
+                tdlib::types::ReactionTypeEmoji {
+                    // A chat's own set of reactions is in TDLib's spelling.
+                    emoji: match self.imp().reaction_allowed_emoji.borrow().is_some() {
+                        true => emoji,
+                        false => emoji_history::with_selectors(&emoji),
+                    },
+                },
+            ));
+            self.emit_by_name::<()>("reaction-picked", &[&reaction_type]);
+        } else {
+            emoji_history::note_picked(&emoji);
+            if let Some(session) = utils::ancestor::<_, ui::Session>(self) {
+                session.insert_emoji(&emoji_history::with_selectors(&emoji));
+            }
+        }
+        self.emit_by_name::<()>("content-picked", &[]);
     }
 
     /// A row of custom-emoji stickers. The `ListView` only binds visible rows, so
@@ -865,14 +952,14 @@ impl ContentPicker {
         }
     }
 
-    /// The custom-emoji column count that would fit the current panel width. Floored to 4
-    /// to match the standard-emoji FlowBox's `min-children-per-line`.
+    /// The emoji column count that fits the current panel width: Android's
+    /// `width / dp(45)` (8 on a 360 px screen, 9 on a 432 px one).
     fn emoji_columns_target(&self) -> usize {
         let width = self.list_width(&self.imp().emoji_list);
         if width <= 0 {
             return self.emoji_columns();
         }
-        ((width.max(CUSTOM_EMOJI_CELL_SIZE) / CUSTOM_EMOJI_CELL_SIZE) as usize).max(4)
+        emoji_row::columns_for_width(width) as usize
     }
 
     fn setup_sticker_scrolling(&self) {
@@ -1199,7 +1286,13 @@ impl ContentPicker {
         // no custom emoji, so the user can never pick a reaction that TDLib rejects.
         if let Some(allowed) = self.imp().reaction_allowed_emoji.borrow().clone() {
             let mut rows: Vec<glib::BoxedAnyObject> = Vec::new();
-            push_emoji_section(&mut rows, &gettext("Reactions"), "Reactions", &allowed);
+            push_emoji_section(
+                &mut rows,
+                &gettext("Reactions"),
+                "Reactions",
+                &allowed,
+                self.emoji_columns(),
+            );
             let model = self.emoji_model();
             model.remove_all();
             model.splice(0, 0, &rows);
@@ -1208,27 +1301,18 @@ impl ContentPicker {
             return;
         }
 
-        let mut rows: Vec<glib::BoxedAnyObject> = Vec::new();
-        let recent = utils::PaperPlaneSettings::default().strv("recent-emojis");
-        if !recent.is_empty() {
-            let values: Vec<String> = recent.iter().map(|value| value.to_string()).collect();
-            push_emoji_section(
-                &mut rows,
-                &gettext("Recently Used"),
-                "Recently-Used",
-                &values,
-            );
-        }
-        for (title, _, emojis) in EMOJI_SECTIONS {
-            if emojis.is_empty() {
-                continue;
-            }
-            let values: Vec<String> = emojis.split_whitespace().map(str::to_owned).collect();
+        // "Recently used" first and without a heading, then Telegram's whole
+        // set in its own order.
+        let columns = self.emoji_columns();
+        let recent = recent_items();
+        let mut rows = recent_rows(&recent, columns);
+        for ((title, _), emojis) in EMOJI_SECTIONS.iter().zip(emoji_data::SECTIONS) {
             push_emoji_section(
                 &mut rows,
                 &gettext(*title),
                 &title.replace(' ', "-"),
-                &values,
+                emojis,
+                columns,
             );
         }
         let model = self.emoji_model();
@@ -1253,35 +1337,24 @@ impl ContentPicker {
         );
     }
 
-    /// Updates just the "Recently Used" rows at the head of the emoji model,
-    /// leaving the standard and custom-emoji sections untouched.
+    /// Updates just the "recently used" rows at the head of the emoji model,
+    /// leaving the standard and custom-emoji sections untouched; nothing
+    /// changes when the same emoji are still the most used.
     fn refresh_recent_emoji(&self) {
         let model = self.emoji_model();
-        // Count the existing "Recently Used" rows (header + emoji rows) at the head.
+        let mut old: Vec<EmojiItem> = Vec::new();
         let mut old_len = 0u32;
-        if let Some(first) = model.item(0).and_downcast::<glib::BoxedAnyObject>()
-            && matches!(&*first.borrow::<EmojiRow>(), EmojiRow::Header { name, .. } if name == "Recently-Used")
-        {
-            old_len = 1;
-            while let Some(item) = model.item(old_len).and_downcast::<glib::BoxedAnyObject>() {
-                if matches!(&*item.borrow::<EmojiRow>(), EmojiRow::Header { .. }) {
-                    break;
-                }
-                old_len += 1;
+        while let Some(item) = model.item(old_len).and_downcast::<glib::BoxedAnyObject>() {
+            match &*item.borrow::<EmojiRow>() {
+                EmojiRow::Recent(items) => old.extend(items.iter().cloned()),
+                _ => break,
             }
+            old_len += 1;
         }
-        let recent = utils::PaperPlaneSettings::default().strv("recent-emojis");
-        let mut new_rows: Vec<glib::BoxedAnyObject> = Vec::new();
-        if !recent.is_empty() {
-            let values: Vec<String> = recent.iter().map(|value| value.to_string()).collect();
-            push_emoji_section(
-                &mut new_rows,
-                &gettext("Recently Used"),
-                "Recently-Used",
-                &values,
-            );
+        let recent = recent_items();
+        if recent != old {
+            model.splice(0, old_len, &recent_rows(&recent, self.emoji_columns()));
         }
-        model.splice(0, old_len, &new_rows);
     }
 
     /// Loads the installed custom-emoji sticker sets and appends each as a section
@@ -1406,6 +1479,11 @@ impl ContentPicker {
     /// Scrolls the emoji list to the header row whose section name matches `name`.
     fn scroll_emoji_to_section(&self, name: &str) {
         let model = self.emoji_model();
+        if name == RECENT_SECTION {
+            let imp = self.imp();
+            scroll_to_top(&imp.emoji_page, &imp.emoji_list, 0, &imp.rail_jumped_at);
+            return;
+        }
         for position in 0..model.n_items() {
             let Some(item) = model.item(position).and_downcast::<glib::BoxedAnyObject>() else {
                 continue;
@@ -1431,10 +1509,8 @@ impl ContentPicker {
         self.imp().active_rail.replace(None);
         match page {
             PickerPage::Emoji => {
-                for (title, icon, emojis) in EMOJI_SECTIONS {
-                    if emojis.is_empty() {
-                        continue;
-                    }
+                let recent = [("Recently Used", "document-open-recent-symbolic")];
+                for (title, icon) in recent.iter().chain(&EMOJI_SECTIONS) {
                     let button = gtk::Button::from_icon_name(icon);
                     button.set_tooltip_text(Some(&gettext(*title)));
                     button.add_css_class("flat");
@@ -2252,6 +2328,7 @@ impl ContentPicker {
             return;
         }
         if let tdlib::enums::StickerFullType::CustomEmoji(custom) = sticker.full_type {
+            emoji_history::note_picked_custom(custom.custom_emoji_id);
             if let Some(session) = utils::ancestor::<_, ui::Session>(self) {
                 session.insert_custom_emoji(&sticker.emoji, custom.custom_emoji_id);
             }
@@ -2381,8 +2458,9 @@ impl ContentPicker {
                         {
                             let mut emojis = Vec::new();
                             for item in data.emoji_keywords {
-                                if !emojis.contains(&item.emoji) {
-                                    emojis.push(item.emoji);
+                                let emoji = emoji_history::bare(&item.emoji);
+                                if !emojis.contains(&emoji) {
+                                    emojis.push(emoji);
                                 }
                             }
                             let mut rows: Vec<glib::BoxedAnyObject> = Vec::new();
@@ -2391,6 +2469,7 @@ impl ContentPicker {
                                 &gettext("Search Results"),
                                 "Search-Results",
                                 &emojis,
+                                obj.emoji_columns(),
                             );
                             let model = obj.emoji_model();
                             model.remove_all();
@@ -2676,20 +2755,58 @@ impl ContentPicker {
         })
     }
 
-    fn remember_emoji(&self, emoji: &str) {
-        let settings = utils::PaperPlaneSettings::default();
-        let mut recent: Vec<String> = settings
-            .strv("recent-emojis")
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        recent.retain(|e| e != emoji);
-        recent.insert(0, emoji.to_string());
-        recent.truncate(32);
-        let refs: Vec<&str> = recent.iter().map(String::as_str).collect();
-        let _ = settings.set_strv("recent-emojis", refs);
+    /// Taps (or, with `tones`, presses and holds) the first cell on screen
+    /// that shows `emoji`: for the automation bridge, which cannot point at
+    /// a cell the row draws itself.
+    pub(crate) fn activate_emoji_cell(&self, emoji: &str, tones: bool) -> bool {
+        let emoji = emoji_history::bare(emoji);
+        let mut done = false;
+        utils::for_each_descendant::<_, EmojiPickerRow>(self, &mut |row: &EmojiPickerRow| {
+            if done || !row.is_mapped() {
+                return;
+            }
+            if let Some(index) = row.shown().iter().position(|shown| *shown == emoji) {
+                done = match tones {
+                    true => row.show_tones(index),
+                    false => {
+                        row.pick(index);
+                        true
+                    }
+                };
+            }
+        });
+        if !done {
+            // Not on screen: bring its row there, for the next try.
+            let model = self.emoji_model();
+            let position = (0..model.n_items()).find(|position| {
+                model
+                    .item(*position)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|item| {
+                        matches!(&*item.borrow::<EmojiRow>(), EmojiRow::Emoji(emojis) if emojis.contains(&emoji))
+                    })
+            });
+            if let Some(position) = position {
+                self.imp()
+                    .emoji_list
+                    .scroll_to(position, gtk::ListScrollFlags::NONE, None);
+            }
+        }
+        done
     }
 }
+
+/// "Recently used" as the cells of the page.
+fn recent_items() -> Vec<EmojiItem> {
+    emoji_history::recent()
+        .into_iter()
+        .map(|recent| match recent {
+            emoji_history::Recent::Emoji(emoji) => EmojiItem::Standard(emoji),
+            emoji_history::Recent::Custom(id) => EmojiItem::Custom(id),
+        })
+        .collect()
+}
+
 fn clear_box(container: &gtk::Box) {
     while let Some(child) = container.first_child() {
         container.remove(&child);

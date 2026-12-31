@@ -4,8 +4,6 @@ use std::rc::Rc;
 
 use glib::clone;
 use gtk::CompositeTemplate;
-use gtk::gdk;
-use gtk::gio;
 use gtk::glib;
 use adw::prelude::*;
 use gtk::subclass::prelude::*;
@@ -268,12 +266,8 @@ impl MessageVideoNote {
             imp.picture.set_paintable(
                 video_note
                     .minithumbnail
-                    .and_then(|m| {
-                        gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(
-                            &m.data,
-                        )))
-                        .ok()
-                    })
+                    .as_ref()
+                    .and_then(utils::texture_cache::minithumbnail)
                     .as_ref(),
             );
             if let Some(thumbnail) = video_note.thumbnail.filter(|thumbnail| {
@@ -369,6 +363,14 @@ impl MessageVideoNote {
         generation: u64,
         session: &model::ClientStateSession,
     ) {
+        // Decoded once for every row that shows this file; a row that comes
+        // back paints it in this call.
+        let pool = utils::texture_cache::Pool::Media;
+        let key = utils::texture_cache::TextureKey::fitted(session.client_().id(), file.id, None);
+        if let Some(texture) = utils::texture_cache::cached(pool, &key) {
+            self.imp().picture.set_paintable(Some(&texture));
+            return;
+        }
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
@@ -389,20 +391,16 @@ impl MessageVideoNote {
                 if path.is_empty() || !obj.is_generation_current(generation) {
                     return;
                 }
-                match gio::spawn_blocking(move || utils::decode_image_from_path(&path)).await {
-                    Ok(Ok(texture)) => {
-                        // A note that plays already is not covered again.
-                        let playing = obj
-                            .imp()
-                            .gated()
-                            .media()
-                            .is_some_and(|media| media.is_prepared());
-                        if obj.is_generation_current(generation) && !playing {
-                            obj.imp().picture.set_paintable(Some(&texture));
-                        }
+                if let Some(texture) = utils::texture_cache::load(pool, key, path).await {
+                    // A note that plays already is not covered again.
+                    let playing = obj
+                        .imp()
+                        .gated()
+                        .media()
+                        .is_some_and(|media| media.is_prepared());
+                    if obj.is_generation_current(generation) && !playing {
+                        obj.imp().picture.set_paintable(Some(&texture));
                     }
-                    Ok(Err(e)) => log::warn!("Failed to decode a video note thumbnail: {e:?}"),
-                    Err(e) => log::warn!("Video note thumbnail decoder task failed: {e:?}"),
                 }
             }
         ));

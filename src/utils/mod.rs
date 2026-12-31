@@ -1,10 +1,15 @@
 mod async_runtime;
+pub(crate) mod cache_core;
 pub(crate) mod compose;
+pub(crate) mod derived_cache;
+pub(crate) mod emoji_data;
+pub(crate) mod emoji_history;
 pub(crate) mod frame_stats;
 pub(crate) mod freeform_gradient;
 mod image_decode;
 mod markup;
 mod media;
+pub(crate) mod mem_cache;
 pub(crate) mod mosaic_layout;
 mod paths;
 pub(crate) mod playlist;

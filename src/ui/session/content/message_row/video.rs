@@ -6,7 +6,6 @@ use gettextrs::gettext;
 use glib::clone;
 use gtk::CompositeTemplate;
 use gtk::gdk;
-use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -452,8 +451,15 @@ impl MessageVideo {
         generation: u64,
         session: &model::ClientStateSession,
     ) {
+        // The still is decoded once for every row that shows this file; a
+        // row that comes back paints it in this call, without the blur.
+        let key = utils::texture_cache::TextureKey::fitted(session.client_().id(), file.id, None);
+        if let Some(texture) = utils::texture_cache::cached(STILL_POOL, &key) {
+            self.imp().picture.set_paintable(Some(&texture));
+            return;
+        }
         if file.local.is_downloading_completed {
-            self.decode_thumbnail(file.local.path, generation);
+            self.decode_thumbnail(key, file.local.path, generation);
         } else {
             let file_id = file.id;
             utils::spawn(clone!(
@@ -463,7 +469,7 @@ impl MessageVideo {
                 session,
                 async move {
                     match session.download_file(file_id).await {
-                        Ok(file) => obj.decode_thumbnail(file.local.path, generation),
+                        Ok(file) => obj.decode_thumbnail(key, file.local.path, generation),
                         Err(e) => log::warn!("Failed to download a video thumbnail: {e:?}"),
                     }
                 }
@@ -471,7 +477,12 @@ impl MessageVideo {
         }
     }
 
-    fn decode_thumbnail(&self, path: String, generation: u64) {
+    fn decode_thumbnail(
+        &self,
+        key: utils::texture_cache::TextureKey,
+        path: String,
+        generation: u64,
+    ) {
         if !self.is_generation_current(generation) {
             return;
         }
@@ -479,20 +490,16 @@ impl MessageVideo {
             #[weak(rename_to = obj)]
             self,
             async move {
-                match gio::spawn_blocking(move || utils::decode_image_from_path(&path)).await {
-                    Ok(Ok(texture)) => {
-                        // A video that plays already is not covered again.
-                        let playing = obj
-                            .imp()
-                            .gated()
-                            .media()
-                            .is_some_and(|media| media.is_prepared());
-                        if obj.is_generation_current(generation) && !playing {
-                            obj.imp().picture.set_paintable(Some(&texture));
-                        }
+                if let Some(texture) = utils::texture_cache::load(STILL_POOL, key, path).await {
+                    // A video that plays already is not covered again.
+                    let playing = obj
+                        .imp()
+                        .gated()
+                        .media()
+                        .is_some_and(|media| media.is_prepared());
+                    if obj.is_generation_current(generation) && !playing {
+                        obj.imp().picture.set_paintable(Some(&texture));
                     }
-                    Ok(Err(e)) => log::warn!("Failed to decode a video thumbnail: {e:?}"),
-                    Err(e) => log::warn!("Video thumbnail decoder task failed: {e:?}"),
                 }
             }
         ));
@@ -728,12 +735,14 @@ impl MessageVideo {
     }
 }
 
+const STILL_POOL: utils::texture_cache::Pool = utils::texture_cache::Pool::Media;
+
 fn minithumbnail_texture(
     minithumbnail: Option<tdlib::types::Minithumbnail>,
 ) -> Option<gdk::Texture> {
-    minithumbnail.and_then(|m| {
-        gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(&m.data))).ok()
-    })
+    minithumbnail
+        .as_ref()
+        .and_then(utils::texture_cache::minithumbnail)
 }
 
 #[cfg(test)]

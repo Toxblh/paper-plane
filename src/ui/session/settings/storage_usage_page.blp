@@ -11,7 +11,7 @@ template $PaplSettingsStorageUsagePage : Adw.NavigationPage {
 
     content: Adw.PreferencesPage {
       Adw.PreferencesGroup {
-        description: _("Media stays in the Telegram cloud and can be downloaded again after it was removed from this device. Keep Media removes what was not opened for the chosen time.");
+        description: _("Media stays in the Telegram cloud and can be downloaded again after it was removed from this device. Keep Media removes what was not opened for the chosen time; Maximum Cache Size removes what was opened longest ago once the cache grows over the size. With Forever and Unlimited nothing is ever removed.");
 
         Adw.ActionRow total_row {
           title: _("Used by Cached Media");
@@ -37,6 +37,66 @@ template $PaplSettingsStorageUsagePage : Adw.NavigationPage {
               _("Forever"),
             ]
           };
+        }
+
+        Adw.ComboRow max_size_row {
+          title: _("Maximum Cache Size");
+
+          model: StringList {
+            strings [
+              _("1 GB"),
+              _("5 GB"),
+              _("16 GB"),
+              _("32 GB"),
+              _("Unlimited"),
+            ]
+          };
+        }
+      }
+
+      Adw.PreferencesGroup {
+        title: _("Prepared Pictures");
+        description: _("Pictures that were decoded once are kept ready in memory, and those that take long to prepare also on this device, so that nothing is loaded twice. Automatic uses about a twelfth of the device's memory.");
+
+        Adw.ComboRow memory_row {
+          title: _("Memory Cache");
+
+          model: StringList {
+            strings [
+              _("Automatic"),
+              _("128 MiB"),
+              _("256 MiB"),
+              _("512 MiB"),
+              _("1 GiB"),
+              _("Unlimited"),
+            ]
+          };
+        }
+
+        Adw.ActionRow {
+          title: _("In Memory Now");
+
+          [suffix]
+          Label memory_label {
+            styles ["dim-label"]
+          }
+        }
+
+        Adw.ActionRow {
+          title: _("On This Device");
+
+          [suffix]
+          Label derived_label {
+            styles ["dim-label"]
+
+            label: _("Calculating…");
+          }
+        }
+
+        Adw.ButtonRow clear_derived_row {
+          styles ["destructive-action"]
+
+          title: _("Clear Prepared Pictures");
         }
       }
 

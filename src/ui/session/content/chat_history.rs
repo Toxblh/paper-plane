@@ -4092,12 +4092,7 @@ impl ChatHistory {
         // the GtkPicture would report its own (possibly tall) natural size and grow the
         // whole bar.
         let paintable = utils::content_minithumbnail(&message.content().0)
-            .and_then(|minithumbnail| {
-                gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(
-                    &minithumbnail.data,
-                )))
-                .ok()
-            })
+            .and_then(utils::texture_cache::minithumbnail)
             .and_then(|texture| utils::cover_paintable(&texture, 34.0));
         imp.pinned_thumbnail.set_paintable(paintable.as_ref());
         imp.pinned_thumbnail.set_visible(paintable.is_some());
