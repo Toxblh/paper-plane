@@ -43,11 +43,22 @@ else.
 | emoji panel open / tabs / close (warm) | 0–1 | 0–4.3 | 0 | 2.5–3 | |
 | type a character, a second line | 0 | 1.6–1.7 | 0 | same | nothing to do |
 | send | 0 | 2.8–3.0 | 0 | same | nothing to do |
-| incoming message at the bottom | 1 | 5.1–6.2 | 0 | 3.3–3.7 | paint of the first frame (`gtk/0010`); the rest is the new row |
+| incoming message at the bottom | 1 | 5.1–6.2 | 0–1 | 3.3–6.9 | not changed: paint of the new row in the first frame after an idle |
 | open a text chat | 1 | 3.3–4.1 | | not changed | rows |
 | open a group / a channel of pictures | 5 / 3 | 11–14 | | not changed | rows: layout 5–10 ms in each of 3–5 frames |
 | back | 1 | 2.9–6.1 | | not changed | |
 | profile open | 3 | 8.4–9.6 | | not changed | 733 styles computed, 8.7 ms of building |
+
+In one pass over all the actions in a row (each some 25 s after its last
+use, a chat just opened before the menu) the same build with every switch
+below off and on gave: picture viewer 2 turns over 4 ms, worst 9.6–50 → 1,
+4.9–5.1 (its first frame: 3.5 ms of layout); settings 5 turns, 61 ms of CPU
+→ 1 turn, 33 ms, but that one turn stays at 21 ms, 15 of them paint (the
+text of the whole dialog drawn again after GSK dropped its glyphs: the same
+15 s collection, not covered by `gtk/0010`); menu 4 turns, worst 96 → 3
+turns, worst 11, and those three are message rows of the chat opened a
+second before, still being made (the menu's own part is the 133 styles
+below).
 
 ## What was changed, with the bound first
 
