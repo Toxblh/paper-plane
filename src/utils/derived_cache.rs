@@ -111,7 +111,7 @@ pub(crate) fn write_texture(key: &[u8], texture: &gdk::Texture) {
     let _timer = super::stall_stats::scope("cache.disk.write");
     // Opaque pictures keep their three bytes per pixel.
     let format = match texture.format() {
-        gdk::MemoryFormat::R8g8b8 => gdk::MemoryFormat::R8g8b8,
+        gdk::MemoryFormat::R8g8b8 | gdk::MemoryFormat::R8g8b8x8 => gdk::MemoryFormat::R8g8b8,
         _ => gdk::MemoryFormat::R8g8b8a8,
     };
     let Some((code, bytes_per_pixel)) = format_code(format) else {

@@ -208,11 +208,11 @@ impl TextureKey {
     }
 }
 
-/// What a `width × height` texture keeps alive: the decoded pixels (3 bytes
-/// each for the usual JPEG, counted as such) plus the RGBA copy the renderer
-/// uploads to the GPU and caches for as long as the texture lives.
+/// What a `width × height` texture keeps alive: the decoded pixels (4 bytes
+/// each, the layout the renderer uploads) plus the copy the renderer keeps on
+/// the GPU for as long as the texture lives.
 pub(crate) fn texture_cost(width: i32, height: i32) -> usize {
-    const CPU_BYTES_PER_PIXEL: usize = 3;
+    const CPU_BYTES_PER_PIXEL: usize = 4;
     const GPU_BYTES_PER_PIXEL: usize = 4;
     width.max(0) as usize * height.max(0) as usize * (CPU_BYTES_PER_PIXEL + GPU_BYTES_PER_PIXEL)
 }
@@ -555,8 +555,8 @@ mod tests {
 
     #[test]
     fn texture_cost_counts_cpu_and_gpu_copies() {
-        // A 160×160 avatar: 25 600 px × 7 bytes.
-        assert_eq!(texture_cost(160, 160), 179_200);
+        // A 160×160 avatar: 25 600 px × 8 bytes.
+        assert_eq!(texture_cost(160, 160), 204_800);
         assert_eq!(texture_cost(-1, 10), 0);
     }
 

@@ -190,6 +190,20 @@ pub(crate) fn decode_image_from_path_resized(
         }
     }
     let (memory_format, layout, data) = match dynamic_image {
+        ImageLuma8(_) | ImageLumaA8(_) | ImageRgb8(_) | ImageRgba8(_) if upload_format() => {
+            // Four bytes a pixel, the layout the renderer sends to the GPU:
+            // its upload is then a copy. Three bytes a pixel went through
+            // GDK's conversion by way of floats inside the frame that first
+            // drew the picture (25 ns a pixel on a OnePlus 6T: 20 ms for a
+            // photo as wide as the screen).
+            let format = if dynamic_image.color().has_alpha() {
+                gdk::MemoryFormat::R8g8b8a8
+            } else {
+                gdk::MemoryFormat::R8g8b8x8
+            };
+            let buffer = dynamic_image.into_rgba8();
+            (format, buffer.sample_layout(), buffer.into_raw())
+        }
         ImageLuma8(_) => {
             let buffer = dynamic_image.to_rgb8();
             (
@@ -229,6 +243,14 @@ pub(crate) fn decode_image_from_path_resized(
     );
 
     Ok(texture)
+}
+
+/// Whether pictures are decoded to the layout the renderer uploads
+/// (`PAPER_PLANE_UPLOAD_FORMAT=0` keeps three bytes for an opaque one, to
+/// compare).
+fn upload_format() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_UPLOAD_FORMAT").is_none_or(|value| value != "0"))
 }
 
 fn decode_limits() -> Limits {
@@ -278,6 +300,30 @@ mod tests {
             ImageError::Limits(error) => error.kind(),
             error => panic!("expected a resource limit error, got {error:?}"),
         }
+    }
+
+    #[test]
+    fn pictures_are_decoded_to_four_bytes_a_pixel() {
+        let directory = std::env::temp_dir().join(format!("strizh-decode-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let decoded = |name: &str, image: DynamicImage| {
+            let path = directory.join(name);
+            image.save(&path).unwrap();
+            decode_image_from_path(path.to_str().unwrap()).unwrap()
+        };
+        use gtk::prelude::TextureExt;
+
+        let opaque = decoded("opaque.png", DynamicImage::ImageRgb8(image::RgbImage::new(3, 2)));
+        assert_eq!(opaque.format(), gdk::MemoryFormat::R8g8b8x8);
+        assert_eq!((opaque.width(), opaque.height()), (3, 2));
+
+        let grey = decoded("grey.png", DynamicImage::ImageLuma8(image::GrayImage::new(3, 2)));
+        assert_eq!(grey.format(), gdk::MemoryFormat::R8g8b8x8);
+
+        let clear = decoded("clear.png", DynamicImage::ImageRgba8(image::RgbaImage::new(3, 2)));
+        assert_eq!(clear.format(), gdk::MemoryFormat::R8g8b8a8);
+
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
