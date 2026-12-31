@@ -4,7 +4,7 @@ Origin of `gtk/0001`–`0004` and `pango/0001`: contributed performance
 patches, written and measured outside this repository against GTK 4.22.3 /
 4.22.5 and Pango 1.57.1. They are copied here unchanged, except for the one
 file named `*.gtk-4.24.patch`, which is our rebase (see below).
-`gtk/0005`–`0007` are ours, written against GTK 4.24.2 from what a scroll
+`gtk/0005`–`0009` are ours, written against GTK 4.24.2 from what a scroll
 frame costs on the phone ([docs/perf-scroll-frame.md](../../docs/perf-scroll-frame.md)).
 None of them is upstream.
 
@@ -13,7 +13,7 @@ Nothing here touches system libraries. Where they are used:
 | Build | GTK | Patches applied |
 | --- | --- | --- |
 | Devel Flatpak (`build-aux/io.github.toxblh.Strizh.Devel.json`) | 4.22.4, built as a module | `gtk/0001`–`0004` (after `../gtk-reversed-list.patch`); GTK is built without Vulkan there, so `0001` and `0003` change no compiled code |
-| Phone (`build-aux/dev/build-phone.sh gtk`, opt-in `PP_PATCHED_GTK=1`) | the distro's version, rebuilt from its source package into the app prefix | `gtk/0001`, `0002`, `0004`–`0007` by default (`PP_GTK_PATCHES`); `pango/0001` with `PP_PATCHED_PANGO=1` |
+| Phone (`build-aux/dev/build-phone.sh gtk`, opt-in `PP_PATCHED_GTK=1`) | the distro's version, rebuilt from its source package into the app prefix | `gtk/0001`, `0002`, `0004`–`0009` by default (`PP_GTK_PATCHES`); `pango/0001` with `PP_PATCHED_PANGO=1` |
 
 ## gtk/
 
@@ -71,8 +71,36 @@ Nothing here touches system libraries. Where they are used:
   byte-copying functions that already exist are now used for RGB → RGBX too.
   Phone, picture channel: mean −0.4 ms, p95 about 30 → 26 ms. Predicted:
   −0.6 ms mean.
+- `0008-gpu-cache-marked-nodes-as-images.patch`: a debug node with the
+  message `pp-cache` says that its child only moves from frame to frame. The
+  renderer draws the child into an image the first time and draws the image
+  after that, for as long as the very same child node comes. The app marks
+  the rows of the chat history that have not changed for 120 ms
+  (`row_cache` in `src/ui/session/content/chat_history/history_list.rs`,
+  off with `PAPER_PLANE_ROW_CACHE=0`), and puts them on the device pixel
+  grid, where the image has the same pixels as the row. Without the patch
+  the mark does nothing. All images together are at most 4 phone screens
+  (40 MiB; `PP_GTK_NODE_CACHE_PIXELS`), the ones not drawn for the longest
+  go first. Phone (headless), scrolling at finger speed over rows already
+  shown, work per frame p50 / p95, frames over 4 ms: picture channel
+  4.35 / 6.86 ms, 408 of 593 → 3.39 / 5.13 ms, 157 of 589; text chat
+  5.18 / 7.31 ms, 585 of 589 → 3.92 / 6.29 ms, 265 of 588. Predicted from
+  the profile: −1.9 ms in the picture channel, −1.5 ms in the text chat.
+  The price: the frame that first shows a marked row draws it twice as
+  dearly (3 frames over 16.7 ms in the picture channel where there were
+  none), which is why rows are not marked during a fling.
+- `0009-vulkan-keep-freed-device-memory.patch`: device memory that GSK
+  frees is kept (48 MiB per memory type, `PP_GTK_VK_POOL_MB`) and handed
+  out again for a request of the same size, sizes rounded up to four steps
+  per power of two. Allocating and freeing an image of a megabyte or more
+  is a system call of milliseconds to tens of them with freedreno, and GSK
+  does it in the frame that first shows a picture or draws something
+  offscreen: those calls were the leaves of most stacks of frames over
+  24 ms. Phone (headless), picture channel, one run each: fling frames over
+  16.7 ms 74 → 59, p95 27.4 → 24.7 ms; finger-speed scroll p95 7.1 → 5.3 ms.
+  No prediction was made for this one.
 
-`0005`–`0007` each read the environment once: `PP_GTK_PATCHES_OFF` with the
+`0005`–`0009` each read the environment once: `PP_GTK_PATCHES_OFF` with the
 patch's number in it (`PP_GTK_PATCHES_OFF="0006 0007"`) gives the old code
 path, for A/B on one build. One exception: the leaked font reference that
 `0006` drops stays dropped, and without the leak GTK reloads fonts more
@@ -85,9 +113,22 @@ software Vulkan and GL, GTK 4.24.2 as the distro builds it): the build with
 result for every single test, the 274 of the `css` suite and the renderer
 comparisons on Vulkan, GL and Cairo among them. (104 tests fail in both:
 they need hardware the container lacks.)
+For `0008` and `0009` the suite was run on a build with all nine, once as
+it is and once with `PP_GTK_PATCHES_OFF=0008,0009`: the same result for
+every one of the 9296 tests (8729 pass; four fewer than in the earlier
+run, in both). The suite has no node with the mark of `0008`, so for that
+patch this only says that it leaves everything else alone; the image
+itself was compared on the phone: a screenshot of a chat with the rows
+drawn from their images and one with the same rows drawn as they are
+differ in 0.4 % of the colour values, by at most 3 of 255.
 
 Tried and not kept:
 
+- Row images made by the app (`gsk_renderer_render_texture` of a row in idle
+  time, drawn as a texture): the call waits for the GPU, 6 ms for a row of
+  text and 30–40 ms for a row with a photo, with the main thread asleep,
+  and every image went to the compositor's format and back. `0008` replaced
+  it.
 - Binding a Vulkan pipeline only when it differs from the last one bound
   (`vkCmdBindPipeline` is 6 % of the CPU in the driver). Predicted −0.35 ms,
   measured 0: GSK already merges neighbours of one pipeline into one draw, so
@@ -117,7 +158,7 @@ mapping of a given phone GPU is write-combined has to be measured there.
 
 ```sh
 tar xf gtk-<version>.tar.xz && cd gtk-<version>
-for p in <repo>/build-aux/patches/gtk/000[1-7]-*.patch; do   # skip *.gtk-4.24.patch on 4.22
+for p in <repo>/build-aux/patches/gtk/000[1-9]-*.patch; do   # skip *.gtk-4.24.patch on 4.22
     git apply --check -p1 "$p" && git apply -p1 "$p"
 done
 ```
@@ -132,7 +173,7 @@ next to them on download.gnome.org):
 | Pango 1.57.1 | | | | | applies |
 | Pango 1.58.3 | | | | | applies |
 
-`0005`–`0007` apply to GTK 4.24.2, in this order after the others. They were
+`0005`–`0009` apply to GTK 4.24.2, in this order after the others. They were
 not tried on 4.22 and are not in the Flatpak manifest.
 
 A patch that does not apply must not be edited to fit without checking what

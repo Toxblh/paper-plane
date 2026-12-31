@@ -1,0 +1,221 @@
+diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
+--- a/gsk/gpu/gskgpunodeprocessor.c
++++ b/gsk/gpu/gskgpunodeprocessor.c
+@@ -10,6 +10,7 @@
+ #include "gskgpublitopprivate.h"
+ #include "gskgpubluropprivate.h"
+ #include "gskgpucacheprivate.h"
++#include "gskgpucachedprivate.h"
+ #include "gskgpucachedglyphprivate.h"
+ #include "gskgpucachedfillprivate.h"
+ #include "gskgpucachedstrokeprivate.h"
+@@ -3628,10 +3629,209 @@
+     gsk_gpu_node_processor_add_node (self, children[i], i);
+ }
+ 
++/* A debug node with the message "pp-cache" says that its child is something
++ * that only moves from frame to frame (a list row while the list scrolls).
++ * Going through such a child again costs the same every frame: on a phone
++ * a few hundred nodes and a few thousand glyphs, most of a scroll frame.
++ * The child is drawn into an image of its own the first time, and the
++ * image is drawn after that, for as long as the very same child node comes
++ * (the entry holds on to it, so its address cannot become another node's).
++ *
++ * The image has the pixels the child has on screen only while the child
++ * stays on the same place of the device pixel grid; whoever marks a node
++ * has to see to that (at a fractional scale: by moving it there).
++ *
++ * All images together have at most PP_GTK_NODE_CACHE_PIXELS device pixels
++ * (default: four phone screens); the ones not drawn for the longest go
++ * first. PP_GTK_PATCHES_OFF=0008 draws the child as before.
++ */
++typedef struct
++{
++  GskGpuCached parent;
++
++  GskRenderNode *node;
++  GskGpuImage *image;
++  GdkColorState *ccs;
++  graphene_size_t scale;
++  graphene_rect_t tex_rect;
++} PpCachedNode;
++
++static gboolean
++pp_node_cache_enabled (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0008"));
++    }
++
++  return enabled;
++}
++
++static GHashTable *
++pp_node_cache_table (GskGpuCache *cache,
++                     gboolean     create)
++{
++  GHashTable *table = g_object_get_data (G_OBJECT (cache), "pp-node-cache");
++
++  if (table == NULL && create)
++    {
++      table = g_hash_table_new (NULL, NULL);
++      g_object_set_data_full (G_OBJECT (cache), "pp-node-cache", table, (GDestroyNotify) g_hash_table_unref);
++    }
++
++  return table;
++}
++
++static void
++pp_cached_node_finalize (GskGpuCached *cached)
++{
++  PpCachedNode *self = (PpCachedNode *) cached;
++  GHashTable *table = pp_node_cache_table (cached->cache, FALSE);
++
++  if (table && g_hash_table_lookup (table, self->node) == self)
++    g_hash_table_remove (table, self->node);
++  g_clear_object (&self->image);
++  g_clear_pointer (&self->ccs, gdk_color_state_unref);
++  gsk_render_node_unref (self->node);
++  g_free (self);
++}
++
++static gboolean
++pp_cached_node_should_collect (GskGpuCached *cached,
++                               gint64        cache_timeout,
++                               gint64        timestamp)
++{
++  return gsk_gpu_cached_is_old (cached, cache_timeout, timestamp);
++}
++
++static const GskGpuCachedClass PP_CACHED_NODE_CLASS =
++{
++  sizeof (PpCachedNode),
++  "Node",
++  TRUE,
++  gsk_gpu_cached_print_no_stats,
++  pp_cached_node_finalize,
++  pp_cached_node_should_collect
++};
++
++/* Frees the images drawn longest ago until all fit, never one drawn in
++ * the frame @newest was drawn in: an op of this frame may use it. */
++static void
++pp_node_cache_trim (GHashTable   *table,
++                    GskGpuCached *newest)
++{
++  static gsize limit = 0;
++
++  if (limit == 0)
++    {
++      const char *pixels = g_getenv ("PP_GTK_NODE_CACHE_PIXELS");
++      limit = pixels ? MAX (g_ascii_strtoull (pixels, NULL, 10), 1) : 4 * 1080 * 2340;
++    }
++
++  while (TRUE)
++    {
++      GHashTableIter iter;
++      gpointer value;
++      GskGpuCached *oldest = NULL;
++      gsize total = 0;
++
++      g_hash_table_iter_init (&iter, table);
++      while (g_hash_table_iter_next (&iter, NULL, &value))
++        {
++          GskGpuCached *cached = value;
++
++          total += cached->pixels;
++          if (cached->timestamp < newest->timestamp &&
++              (oldest == NULL || cached->timestamp < oldest->timestamp))
++            oldest = cached;
++        }
++      if (total <= limit || oldest == NULL)
++        break;
++      gsk_gpu_cached_free (oldest);
++    }
++}
++
++static gboolean
++pp_add_cached_node (GskGpuRenderPass *self,
++                    GskRenderNode    *node)
++{
++  GskRenderNode *child;
++  GskGpuCache *cache;
++  GHashTable *table;
++  PpCachedNode *entry;
++
++  if (!g_str_equal (gsk_debug_node_get_message (node), "pp-cache") ||
++      !pp_node_cache_enabled ())
++    return FALSE;
++
++  child = gsk_debug_node_get_child (node);
++  cache = gsk_gpu_device_get_cache (gsk_gpu_frame_get_device (self->frame));
++  table = pp_node_cache_table (cache, TRUE);
++  entry = g_hash_table_lookup (table, child);
++  if (entry &&
++      (!graphene_size_equal (&entry->scale, &self->scale) ||
++       !gdk_color_state_equal (entry->ccs, self->ccs)))
++    {
++      gsk_gpu_cached_free ((GskGpuCached *) entry);
++      entry = NULL;
++    }
++
++  if (entry == NULL)
++    {
++      graphene_rect_t clip, tex_rect;
++      GskGpuImage *image;
++
++      if (!gsk_rect_snap_to_grid_grow (&child->bounds, &self->scale, &self->offset, &clip))
++        return FALSE;
++      /* The frame keeps track of the node it is in */
++      gsk_gpu_frame_start_node (self->frame, child, 0);
++      image = gsk_gpu_get_node_as_image_via_offscreen (self->frame,
++                                                       0,
++                                                       self->ccs,
++                                                       &clip,
++                                                       &self->scale,
++                                                       child,
++                                                       &tex_rect);
++      gsk_gpu_frame_end_node (self->frame);
++      if (image == NULL)
++        return FALSE;
++
++      entry = gsk_gpu_cached_new (cache, &PP_CACHED_NODE_CLASS);
++      entry->node = gsk_render_node_ref (child);
++      entry->image = image;
++      entry->ccs = gdk_color_state_ref (self->ccs);
++      entry->scale = self->scale;
++      entry->tex_rect = tex_rect;
++      ((GskGpuCached *) entry)->pixels = gsk_gpu_image_get_width (image) * gsk_gpu_image_get_height (image);
++      g_hash_table_insert (table, child, entry);
++      gsk_gpu_cached_use ((GskGpuCached *) entry);
++      pp_node_cache_trim (table, (GskGpuCached *) entry);
++    }
++  else
++    {
++      gsk_gpu_cached_use ((GskGpuCached *) entry);
++    }
++
++  gsk_gpu_node_processor_image_op (self,
++                                   entry->image,
++                                   entry->ccs,
++                                   GSK_GPU_SAMPLER_DEFAULT,
++                                   &entry->tex_rect,
++                                   &entry->tex_rect);
++
++  return TRUE;
++}
++
+ static void
+ gsk_gpu_node_processor_add_debug_node (GskGpuRenderPass *self,
+                                        GskRenderNode       *node)
+ {
++  if (pp_add_cached_node (self, node))
++    return;
++
+   gsk_gpu_node_processor_add_node (self, gsk_debug_node_get_child (node), 0);
+ }
+ 

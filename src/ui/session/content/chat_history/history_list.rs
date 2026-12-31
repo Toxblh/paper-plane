@@ -117,6 +117,59 @@ fn spares() -> bool {
     *SPARES.get_or_init(|| env_number("PAPER_PLANE_HISTORY_SPARES").is_none_or(|value| value != 0.0))
 }
 
+/// Whether a row whose content has not changed for a while is marked as
+/// something that only moves (`PAPER_PLANE_ROW_CACHE=0` switches it off).
+///
+/// While the history scrolls, every frame is the same rows a few pixels
+/// further. GTK keeps each row's render nodes, but the renderer goes through
+/// all of them again (a few hundred nodes and a few thousand glyphs), and
+/// that is most of such a frame on a phone: 2.8 of 4.1 ms in a channel of
+/// pictures on a OnePlus 6T. The mark is a debug node with the message
+/// [`CACHE_MARK`] around the row's nodes; a GTK with
+/// `build-aux/patches/gtk/0008` draws such a node into an image once and
+/// draws the image from then on, any other GTK draws it as it is.
+fn row_cache() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_number("PAPER_PLANE_ROW_CACHE").is_none_or(|value| value != 0.0))
+}
+
+const CACHE_MARK: &str = "pp-cache";
+/// How long a row's content has to stay as it is before it is marked, in
+/// µs. A row that animates never gets there.
+const MARK_REST_US: i64 = 120_000;
+/// How often rows that have rested are looked for, in ms, while there are
+/// rows that are not marked.
+const MARK_PERIOD_MS: u64 = 40;
+/// Rows are not marked while the view moves faster than this, in px/s.
+const MARK_MAX_SPEED: f64 = 1000.0;
+/// A row with more device pixels than this on a side is drawn as it is.
+const MARK_MAX_SIDE: f32 = 4096.0;
+
+/// What tells one content of a row from another: the addresses of the
+/// render nodes GTK keeps for the row's child. A snapshot takes a container
+/// node apart and makes a new one of its children, and puts a new transform
+/// node around what is not at the origin, so those two kinds are looked
+/// through. Only valid while the caller holds on to `node`.
+fn node_key(node: &gsk::RenderNode) -> u64 {
+    fn mix(key: u64, node: &gsk::RenderNode) -> u64 {
+        if let Some(transform) = node.downcast_ref::<gsk::TransformNode>() {
+            mix(key, &transform.child())
+        } else if let Some(container) = node.downcast_ref::<gsk::ContainerNode>() {
+            (0..container.n_children()).fold(key.rotate_left(7) ^ 0x9e37, |key, index| mix(key, &container.child(index)))
+        } else {
+            (key ^ node.as_ptr() as u64).wrapping_mul(0x100_0000_01b3)
+        }
+    }
+    mix(0xcbf2_9ce4_8422_2325, node)
+}
+
+/// A row's content as it was marked: the nodes, and the mark around them.
+#[derive(Debug)]
+pub(crate) struct Marked {
+    content: gsk::RenderNode,
+    mark: gsk::RenderNode,
+}
+
 /// Where [`HistoryList::scroll_to`] puts an item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Align {
@@ -191,6 +244,11 @@ mod item_imp {
         /// The size it was last laid out at; `None` when it must be laid
         /// out again (never was, or it asked for a resize).
         pub(super) laid_out: Cell<Option<(i32, i32)>>,
+        /// What the row last drew as it is, and since when that has been
+        /// its content (monotonic, µs). See `row_cache`.
+        pub(super) live: RefCell<Option<gsk::RenderNode>>,
+        pub(super) live_since: Cell<i64>,
+        pub(super) marked: RefCell<Option<Marked>>,
     }
 
     #[glib::object_subclass]
@@ -217,7 +275,43 @@ mod item_imp {
         }
     }
 
-    impl WidgetImpl for HistoryListItem {}
+    impl WidgetImpl for HistoryListItem {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            if !row_cache() {
+                self.parent_snapshot(snapshot);
+                return;
+            }
+            let obj = self.obj();
+            let content = gtk::Snapshot::new();
+            obj.snapshot_child(&self.row, &content);
+            let Some(node) = content.to_node() else {
+                self.live.take();
+                self.marked.take();
+                return;
+            };
+            let key = node_key(&node);
+            let same = |other: &gsk::RenderNode| node_key(other) == key && other.bounds() == node.bounds();
+            {
+                let marked = self.marked.borrow();
+                if let Some(marked) = marked.as_ref().filter(|marked| same(&marked.content)) {
+                    // The same node as before, not one like it: that is
+                    // what the renderer knows its image by.
+                    snapshot.append_node(&marked.mark);
+                    return;
+                }
+            }
+            self.marked.take();
+            if !self.live.borrow().as_ref().is_some_and(same) {
+                self.live_since.set(glib::monotonic_time());
+            }
+            snapshot.append_node(&node);
+            // Holding the node keeps its address from being used again.
+            self.live.replace(Some(node));
+            if let Some(list) = obj.parent().and_downcast::<super::HistoryList>() {
+                list.imp().mark_later();
+            }
+        }
+    }
 }
 
 glib::wrapper! {
@@ -233,6 +327,12 @@ impl HistoryListItem {
 
     pub(crate) fn row(&self) -> &ui::ChatHistoryRow {
         &self.imp().row
+    }
+
+    /// Forgets what the row drew: it is no longer shown.
+    fn forget_picture(&self) {
+        self.imp().live.take();
+        self.imp().marked.take();
     }
 }
 
@@ -290,6 +390,14 @@ mod imp {
         /// Frames in which the view rested on an edge of the realised rows
         /// with more of the model behind it.
         pub(super) edge_frames: Cell<u32>,
+        /// The timer that marks rows that have rested, see `row_cache`.
+        pub(super) marker: RefCell<Option<glib::SourceId>>,
+        /// Where the view was at the last move and when, and how fast
+        /// that move was (px/s).
+        pub(super) speed_from: Cell<(f64, i64)>,
+        pub(super) speed: Cell<f64>,
+        /// Rows marked since the start.
+        pub(super) marks: Cell<u32>,
     }
 
     impl Default for HistoryList {
@@ -321,6 +429,10 @@ mod imp {
                 frame_stats: Default::default(),
                 cost_log: Default::default(),
                 edge_frames: Default::default(),
+                marker: Default::default(),
+                speed_from: Default::default(),
+                speed: Default::default(),
+                marks: Default::default(),
             }
         }
     }
@@ -461,6 +573,12 @@ mod imp {
             }
             self.unwatch_presses();
             self.expire_pool();
+            if let Some(marker) = self.marker.take() {
+                marker.remove();
+            }
+            for item in self.rows.borrow().iter() {
+                item.forget_picture();
+            }
             self.parent_unmap();
         }
 
@@ -505,6 +623,10 @@ mod imp {
                 return;
             }
             let start = glib::monotonic_time();
+            let (last_value, last_at) = self.speed_from.replace((value, start));
+            if start > last_at {
+                self.speed.set((value - last_value).abs() * 1e6 / (start - last_at) as f64);
+            }
             self.moved_at.set(start);
             self.window.borrow_mut().remember(value);
             self.obj().queue_allocate();
@@ -702,6 +824,7 @@ mod imp {
             if item.is_child_visible() {
                 item.set_child_visible(false);
             }
+            item.forget_picture();
             item.row().unbind();
             // The classes the history puts on the list's rows.
             for class in ["message-selected", "selection-run-start", "selection-run-end", "menu-active"] {
@@ -1133,6 +1256,17 @@ mod imp {
             };
             let mut top = self.window.borrow().lower();
             let map_ahead = page * MAP_AHEAD_SCREENS;
+            // The device pixel grid, when logical pixels are not on it:
+            // the scale, and where the list is on the surface.
+            let grid = row_cache()
+                .then(|| self.obj().native())
+                .flatten()
+                .and_then(|native| {
+                    let scale = native.surface()?.scale();
+                    let origin = self.obj().compute_point(&native, &graphene::Point::zero())?;
+                    let (left, top) = native.surface_transform();
+                    (scale.fract() != 0.0).then_some((scale as f32, left as f32 + origin.x(), top as f32 + origin.y()))
+                });
             let mut allocated = 0;
             for (item, row_height) in rows.iter().zip(heights) {
                 let y = top - origin;
@@ -1147,8 +1281,14 @@ mod imp {
                 if item.imp().laid_out.replace(Some((lane, row_height))) != Some((lane, row_height)) {
                     allocated += 1;
                 }
-                let transform = gsk::Transform::new()
-                    .translate(&graphene::Point::new(x as f32, y as f32));
+                // A marked row's image has the pixels the row has on
+                // screen only when the row starts on a device pixel.
+                let (x, y) = (x as f32, y as f32);
+                let (x, y) = grid.map_or((x, y), |(scale, left, top)| {
+                    let snap = |at: f32| (at * scale).round() / scale;
+                    (snap(left + x) - left, snap(top + y) - top)
+                });
+                let transform = gsk::Transform::new().translate(&graphene::Point::new(x, y));
                 item.allocate(lane, row_height, -1, Some(transform));
             }
 
@@ -1213,6 +1353,82 @@ mod imp {
                     window.anchor_at(index, -(spare / 2.0).floor());
                 }
             }
+        }
+
+        // ---- rows that only move ----
+
+        /// Makes sure the rows that have rested long enough get marked.
+        /// See `row_cache`.
+        pub(super) fn mark_later(&self) {
+            if self.marker.borrow().is_some() {
+                return;
+            }
+            // Below the frame clock: only when no frame is due.
+            let id = glib::timeout_add_local_full(
+                std::time::Duration::from_millis(MARK_PERIOD_MS),
+                glib::Priority::DEFAULT_IDLE,
+                clone!(
+                    #[weak(rename_to = obj)]
+                    self.obj(),
+                    #[upgrade_or]
+                    glib::ControlFlow::Break,
+                    move || {
+                        let imp = obj.imp();
+                        if imp.mark_rested() {
+                            glib::ControlFlow::Continue
+                        } else {
+                            imp.marker.take();
+                            glib::ControlFlow::Break
+                        }
+                    }
+                ),
+            );
+            self.marker.replace(Some(id));
+        }
+
+        /// Marks the rows that are due for it. Returns whether more rows
+        /// will be.
+        fn mark_rested(&self) -> bool {
+            let obj = self.obj();
+            if !obj.is_mapped() {
+                return false;
+            }
+            let Some(native) = obj.native() else {
+                return false;
+            };
+            let scale = native.surface().map_or(1.0, |surface| surface.scale()) as f32;
+            let now = glib::monotonic_time();
+            // Not in a fling: a row's image is made in the frame that
+            // first shows the marked row, which costs more than drawing
+            // the row once, and a fling shows a row for a few frames.
+            if self.speed.get() > MARK_MAX_SPEED && now - self.moved_at.get() < MARK_REST_US {
+                return true;
+            }
+            let rows = self.rows.borrow();
+            let mut waiting = false;
+            for item in rows.iter() {
+                let imp = item.imp();
+                if !item.is_child_visible() || imp.marked.borrow().is_some() {
+                    continue;
+                }
+                let Some(content) = imp.live.borrow().clone() else {
+                    continue;
+                };
+                if now - imp.live_since.get() < MARK_REST_US {
+                    waiting = true;
+                    continue;
+                }
+                let bounds = content.bounds();
+                if bounds.width() * scale > MARK_MAX_SIDE || bounds.height() * scale > MARK_MAX_SIDE {
+                    imp.live.take();
+                    continue;
+                }
+                let mark = gsk::DebugNode::new(&content, CACHE_MARK.into()).upcast();
+                imp.marked.replace(Some(Marked { content, mark }));
+                item.queue_draw();
+                self.marks.set(self.marks.get() + 1);
+            }
+            waiting
         }
 
         // ---- per-frame work ----
@@ -1484,6 +1700,19 @@ impl HistoryList {
     }
 
     /// The state of the window, for `auto-inspect-history`.
+    /// Rows marked as only moving, now and so far, for the bench.
+    pub(crate) fn row_cache_state(&self) -> String {
+        let imp = self.imp();
+        let rows = imp.rows.borrow();
+        let mapped = rows.iter().filter(|item| item.is_child_visible()).count();
+        let marked = rows.iter().filter(|item| item.imp().marked.borrow().is_some()).count();
+        format!(
+            "row_cache: on={} rows_mapped={mapped} marked={marked} marks={}",
+            row_cache(),
+            imp.marks.get(),
+        )
+    }
+
     pub(crate) fn debug_state(&self) -> String {
         use std::fmt::Write;
 

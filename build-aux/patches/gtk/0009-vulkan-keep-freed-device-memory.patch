@@ -1,0 +1,148 @@
+diff --git a/gsk/gpu/gskvulkanmemory.c b/gsk/gpu/gskvulkanmemory.c
+--- a/gsk/gpu/gskvulkanmemory.c
++++ b/gsk/gpu/gskvulkanmemory.c
+@@ -16,11 +16,83 @@
+   VkDevice device; /* no reference held */
+   uint32_t vk_memory_type_index;
+   VkMemoryType vk_memory_type;
++
++  /* Memory that was freed and waits to be handed out again, see
++   * gsk_vulkan_direct_allocator_pool_limit() */
++  GArray *pool;
++  VkDeviceSize pooled;
+ };
+ 
++/* Asking the driver for device memory and giving it back are system calls
++ * that take milliseconds to tens of them for an image of a megabyte or more
++ * (freedreno on an SDM845: the buffer object is made, cleared and mapped
++ * by the kernel). GSK does both in the middle of a frame whenever a
++ * picture is uploaded for the first time or something is drawn offscreen,
++ * and those are the long frames of a scroll through pictures.
++ *
++ * Freed memory is kept, up to this many bytes per memory type, and handed
++ * out again for a request of the same size; sizes are rounded up to one of
++ * four steps per power of two so that requests meet.
++ * PP_GTK_VK_POOL_MB sets the limit (default 48), PP_GTK_PATCHES_OFF=0009
++ * gives the old behaviour.
++ */
++static VkDeviceSize
++gsk_vulkan_direct_allocator_pool_limit (void)
++{
++  static gint64 limit = -1;
++
++  if (G_UNLIKELY (limit < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      const char *mb = g_getenv ("PP_GTK_VK_POOL_MB");
++
++      if (off && strstr (off, "0009"))
++        limit = 0;
++      else
++        limit = (mb ? g_ascii_strtoll (mb, NULL, 10) : 48) * 1024 * 1024;
++      limit = MAX (limit, 0);
++    }
++
++  return limit;
++}
++
++static VkDeviceSize
++gsk_vulkan_direct_allocator_round_size (VkDeviceSize size)
++{
++  VkDeviceSize step;
++
++  if (size < 64 * 1024 || gsk_vulkan_direct_allocator_pool_limit () == 0)
++    return size;
++
++  step = (VkDeviceSize) 1 << (g_bit_storage (size) - 3);
++
++  return (size + step - 1) & ~(step - 1);
++}
++
++static void
++gsk_vulkan_direct_allocator_really_free (GskVulkanDirectAllocator *self,
++                                         GskVulkanAllocation      *alloc)
++{
++  if (alloc->map)
++    vkUnmapMemory (self->device, alloc->vk_memory);
++
++  vkFreeMemory (self->device,
++                alloc->vk_memory,
++                NULL);
++}
++
+ static void
+ gsk_vulkan_direct_allocator_free_allocator (GskVulkanAllocator *allocator)
+ {
++  GskVulkanDirectAllocator *self = (GskVulkanDirectAllocator *) allocator;
++
++  if (self->pool)
++    {
++      for (guint i = 0; i < self->pool->len; i++)
++        gsk_vulkan_direct_allocator_really_free (self, &g_array_index (self->pool, GskVulkanAllocation, i));
++      g_array_unref (self->pool);
++    }
++
+   g_free (allocator);
+ }
+ 
+@@ -32,6 +104,25 @@
+ {
+   GskVulkanDirectAllocator *self = (GskVulkanDirectAllocator *) allocator;
+ 
++  size = gsk_vulkan_direct_allocator_round_size (size);
++
++  if (self->pool)
++    {
++      /* The one freed last first: its pages are the likeliest to be around */
++      for (guint i = self->pool->len; i > 0; i--)
++        {
++          GskVulkanAllocation *pooled = &g_array_index (self->pool, GskVulkanAllocation, i - 1);
++
++          if (pooled->size == size)
++            {
++              *alloc = *pooled;
++              self->pooled -= size;
++              g_array_remove_index (self->pool, i - 1);
++              return;
++            }
++        }
++    }
++
+   GSK_VK_CHECK (vkAllocateMemory, self->device,
+                                   &(VkMemoryAllocateInfo) {
+                                       .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+@@ -65,13 +156,29 @@
+                                   GskVulkanAllocation *alloc)
+ {
+   GskVulkanDirectAllocator *self = (GskVulkanDirectAllocator *) allocator;
++  VkDeviceSize limit = gsk_vulkan_direct_allocator_pool_limit ();
+ 
+-  if (alloc->map)
+-    vkUnmapMemory (self->device, alloc->vk_memory);
++  if (alloc->size >= 64 * 1024 && alloc->size <= limit)
++    {
++      if (self->pool == NULL)
++        self->pool = g_array_new (FALSE, FALSE, sizeof (GskVulkanAllocation));
+ 
+-  vkFreeMemory (self->device,
+-                alloc->vk_memory,
+-                NULL);
++      /* Room is made by what has waited longest */
++      while (self->pooled + alloc->size > limit && self->pool->len > 0)
++        {
++          GskVulkanAllocation *oldest = &g_array_index (self->pool, GskVulkanAllocation, 0);
++
++          self->pooled -= oldest->size;
++          gsk_vulkan_direct_allocator_really_free (self, oldest);
++          g_array_remove_index (self->pool, 0);
++        }
++
++      g_array_append_val (self->pool, *alloc);
++      self->pooled += alloc->size;
++      return;
++    }
++
++  gsk_vulkan_direct_allocator_really_free (self, alloc);
+ }
+ 
+ GskVulkanAllocator *

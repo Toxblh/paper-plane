@@ -134,3 +134,71 @@ p95 8.1 ms before any of this.
 - The driver's cost per draw call (pipeline bind and draw, about 1 ms a
   frame) is proportional to the number of pipeline changes: fewer kinds of
   node in a row is the only lever found.
+
+## Second round: the frame at finger speed, and a 4 ms budget
+
+The new measure is a frame of at most 4 ms (a 240 Hz display), counted as
+frames over it. The bench got a second mode, `bench-seen SPEED SECONDS SPAN`:
+back and forth over content that was shown before, at 600 px/s over 2400 px
+here, because that is what a finger does most; `bench` stays the fling over
+content never shown. Both print `work_over_4ms` with the part of the frame
+that took most of it, and the journal's frame statistics have the same
+counter per page kind (`over4=N (before-draw:… draw:…)`). These runs held a
+wake lock, so no frame has a suspend in it; the numbers are a little higher
+than in the first round for the same build.
+
+What a frame is made of at finger speed (perf, phone headless): the
+renderer. Picture channel: GSK 67 % of the main thread (2.8 of 4.1 ms),
+snapshot 11 %, layout 5 %. Text chat: GSK 47 %, snapshot 11 %, layout 11 %,
+the history list 7 %. No row is made in such a frame: the list keeps rows
+for six screens and has four realised ahead. So the frame scales with what
+is on screen (rows, glyphs, pictures), not with the chat, and the only
+thing that makes it cheaper is not drawing a row again that has only moved.
+
+| Lever | Predicted | Measured |
+| --- | --- | --- |
+| A row that only moves is one image (GTK patch `0008` and the mark in the history list) | renderer share minus what a few quads cost: −1.9 ms picture channel, −1.5 ms text chat | p50 −1.0 ms and −1.3 ms; p95 −1.7 ms and −1.0 ms |
+| Freed GPU memory is kept (GTK patch `0009`) | none made | picture channel fling: frames over 16.7 ms 74 → 59 |
+| Row images made by the app in idle time (`render_texture`) | the same as the first | picture channel −1.3 ms p50, text chat worse: the call waits for the GPU (6 ms a text row, 30–40 ms a photo row). Not kept |
+
+Why the first lever gave less than predicted: the frame that first shows a
+marked row draws it into its image and then draws the image, and the rows
+are remade by GTK whenever they are mapped again (GTK drops the render
+nodes of a widget that is unmapped), so every row that comes back within a
+screen of the viewport is drawn into an image once more.
+
+Work per frame, phone headless, before (GTK with `0001`–`0007`) and after
+(`0008`, `0009` and the row marks), one run each:
+
+| Scenario | | p50 | p95 | max | over 16.7 ms | over 4 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| Picture channel, finger speed | before | 4.35 | 6.86 | 14.9 | 0 of 593 | 408 |
+| | after | 3.39 | 5.13 | 34.8 | 3 of 589 | 157 |
+| Picture channel, fling | before | 4.39 | 25.0 | 66 | 70 of 807 | 540 |
+| | after | 4.45 | 21.8 | 68 | 57 of 810 | 561 |
+| Text chat, finger speed | before | 5.18 | 7.31 | 22.9 | 9 of 589 | 585 |
+| | after | 3.92 | 6.29 | 21.8 | 8 of 588 | 265 |
+| Text chat, fling | before | 7.20 | 20.6 | 28 | 139 of 821 | 751 |
+| | after | 7.36 | 19.7 | 26.5 | 139 of 826 | 734 |
+| Chat list, 1500 px/s | before | 6.4 | 9.5 | 61 | 8 of 460 | 458 |
+| | after | 6.8 | 9.9 | 49 | 8 of 462 | 455 |
+
+No scenario fits 4 ms on this phone. What stops each:
+
+- Finger speed: the frame without any row work is 3.4–3.9 ms here, of which
+  the renderer's fixed part (render pass, submit, the rows not yet marked,
+  the bars and the wallpaper) and the snapshot are most. The frames over
+  16.7 ms are rows coming back into the mapped screen: GTK lays them out
+  and draws them anew.
+- Fling: every frame realises rows (create or rebind, style, Pango layout)
+  inside the frame, with a budget of 4 ms that one row can exceed several
+  times; in the picture channel the frame that first shows a photo also
+  uploads it. Both are still inside the frame. The shape that would take
+  them out: realise in idle time with a cap, and upload from a worker; not
+  done.
+- Chat list: all of it is drawing (`GtkGridView` rows, not marked: the same
+  lever applies and was not tried).
+
+Not measured in this round: folder switch, opening a chat, going back, the
+picker panel, the message menu, typing, an incoming message. The counter
+for them is in the journal's frame statistics now.

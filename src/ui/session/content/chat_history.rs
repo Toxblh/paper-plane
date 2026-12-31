@@ -2012,6 +2012,9 @@ impl ChatHistory {
             chat.as_ref().map(|c| (c.id(), c.title()))
         );
         let _ = writeln!(out, "generation: {}", imp.generation.get());
+        if let Some(list) = imp.history_list.get() {
+            let _ = writeln!(out, "{}", list.row_cache_state());
+        }
         let _ = writeln!(
             out,
             "is_loading_messages: {}",

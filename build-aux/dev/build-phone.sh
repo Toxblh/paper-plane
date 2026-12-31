@@ -91,9 +91,9 @@
 #   PP_PATCHED_GTK, PP_PATCHED_PANGO, PP_GTK_SRPM, PP_PANGO_SRPM
 #               see "Patched GTK" above
 #   PP_GTK_PATCHES    numbers of the GTK patches to apply (default "0001 0002 0004
-#               0005 0006 0007"; 0003 changes the Vulkan swapchain while the
+#               0005 0006 0007 0008 0009"; 0003 changes the Vulkan swapchain while the
 #               window is resized, which on a phone is every time the keyboard
-#               opens: left out). 0005-0007 can also be turned off in a running
+#               opens: left out). 0005-0009 can also be turned off in a running
 #               build: PP_GTK_PATCHES_OFF="0006 0007" in the app's environment
 #               (run.env), see build-aux/patches/README.md
 #   PP_GTK_JOBS ninja jobs for GTK and Pango (default 3: the VM is shared)
@@ -121,7 +121,7 @@ PP_JOBS="${PP_JOBS:-6}"
 PP_STRIP="${PP_STRIP:-1}"
 PP_PATCHED_GTK="${PP_PATCHED_GTK:-0}"
 PP_PATCHED_PANGO="${PP_PATCHED_PANGO:-0}"
-PP_GTK_PATCHES="${PP_GTK_PATCHES:-0001 0002 0004 0005 0006 0007}"
+PP_GTK_PATCHES="${PP_GTK_PATCHES:-0001 0002 0004 0005 0006 0007 0008 0009}"
 PP_GTK_JOBS="${PP_GTK_JOBS:-3}"
 ALT_SRPMS="${ALT_SRPMS:-https://ftp.altlinux.org/pub/distributions/ALTLinux/Sisyphus/files/SRPMS}"
 APP_ID=io.github.toxblh.Strizh.Devel
