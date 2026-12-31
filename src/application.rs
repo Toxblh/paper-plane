@@ -305,6 +305,8 @@ mod imp {
 
             // Frame statistics in the log, when asked for (off: nothing runs).
             utils::frame_stats::init(&*obj);
+            // Single long turns of the main loop, for judging one action.
+            utils::frame_log::init(&*obj);
             // What the main thread does while the main loop stalls, likewise.
             utils::stall_stats::init(&*obj);
 

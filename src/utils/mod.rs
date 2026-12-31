@@ -4,6 +4,7 @@ pub(crate) mod compose;
 pub(crate) mod derived_cache;
 pub(crate) mod emoji_data;
 pub(crate) mod emoji_history;
+pub(crate) mod frame_log;
 pub(crate) mod frame_stats;
 pub(crate) mod freeform_gradient;
 mod image_decode;
