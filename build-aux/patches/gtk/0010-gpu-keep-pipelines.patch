@@ -1,0 +1,92 @@
+--- a/gsk/gpu/gskglpipeline.c
++++ b/gsk/gpu/gskglpipeline.c
+@@ -1,5 +1,7 @@
+ #include "config.h"
+ 
++#include <string.h>
++
+ #include "gskglpipelineprivate.h"
+ 
+ #include "gskdebugprivate.h"
+@@ -33,11 +35,35 @@
+   glDeleteProgram (self->program_id);
+ }
+ 
++/* A pipeline is a compiled shader program: small, and one of a few dozen
++ * that an application ever uses. Collected like any other cache entry when
++ * unused for the cache timeout (15 s), it is compiled again in the frame
++ * that needs it next: the first frame of a dialog, a menu or a picture
++ * viewer opened a while after the last one. Keep them for as long as the
++ * cache lives. PP_GTK_PATCHES_OFF=0010 collects them as before.
++ */
++static gboolean
++keep_pipelines (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0010"));
++    }
++
++  return enabled;
++}
++
+ static gboolean
+ gsk_gl_pipeline_should_collect (GskGpuCached *cached,
+                                 gint64        cache_timeout,
+                                 gint64        timestamp)
+ {
++  if (keep_pipelines ())
++    return FALSE;
++
+   return gsk_gpu_cached_is_old (cached, cache_timeout, timestamp);
+ }
+ 
+--- a/gsk/gpu/gskvulkanpipeline.c
++++ b/gsk/gpu/gskvulkanpipeline.c
+@@ -1,5 +1,7 @@
+ #include "config.h"
+ 
++#include <string.h>
++
+ #include "gskvulkanpipelineprivate.h"
+ 
+ #include "gskgpucacheprivate.h"
+@@ -151,11 +153,35 @@
+                      NULL);
+ }
+ 
++/* A pipeline is a compiled shader program: small, and one of a few dozen
++ * that an application ever uses. Collected like any other cache entry when
++ * unused for the cache timeout (15 s), it is compiled again in the frame
++ * that needs it next: the first frame of a dialog, a menu or a picture
++ * viewer opened a while after the last one. Keep them for as long as the
++ * cache lives. PP_GTK_PATCHES_OFF=0010 collects them as before.
++ */
++static gboolean
++keep_pipelines (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0010"));
++    }
++
++  return enabled;
++}
++
+ static gboolean
+ gsk_vulkan_pipeline_should_collect (GskGpuCached *cached,
+                                     gint64        cache_timeout,
+                                     gint64        timestamp)
+ {
++  if (keep_pipelines ())
++    return FALSE;
++
+   return gsk_gpu_cached_is_old (cached, cache_timeout, timestamp);
+ }
+ 

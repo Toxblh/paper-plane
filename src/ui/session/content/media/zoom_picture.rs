@@ -34,6 +34,8 @@ mod imp {
         pub(super) pan: Cell<(f64, f64)>,
         /// Clockwise quarter turns, 0–3.
         pub(super) rotation: Cell<u8>,
+        /// Scale of the viewer's reveal about the bottom centre; 0 means none.
+        pub(super) reveal_scale: Cell<f32>,
         pub(super) pointer: Cell<(f64, f64)>,
         pub(super) drag_start_pan: Cell<(f64, f64)>,
         pub(super) dragged: Cell<bool>,
@@ -90,6 +92,13 @@ mod imp {
             let centre_y = obj.height() as f64 / 2.0 + pan_y;
 
             snapshot.save();
+            let reveal = self.reveal_scale.get();
+            if reveal > 0.0 && reveal != 1.0 {
+                let (width, height) = (obj.width() as f32, obj.height() as f32);
+                snapshot.translate(&graphene::Point::new(width / 2.0, height));
+                snapshot.scale(reveal, reveal);
+                snapshot.translate(&graphene::Point::new(-width / 2.0, -height));
+            }
             snapshot.translate(&graphene::Point::new(centre_x as f32, centre_y as f32));
             snapshot.rotate(90.0 * f32::from(rotation));
             snapshot.translate(&graphene::Point::new(
@@ -149,6 +158,15 @@ impl ZoomPicture {
     }
 
     /// Back to the fitted, unrotated view.
+    /// Draws the picture scaled about the bottom centre while the viewer
+    /// reveals itself (1 or 0: as is). The viewer scales only the picture:
+    /// text drawn at a new scale in every frame is rasterised anew each time.
+    pub(crate) fn set_reveal_scale(&self, scale: f32) {
+        if self.imp().reveal_scale.replace(scale) != scale {
+            self.queue_draw();
+        }
+    }
+
     pub(crate) fn reset_view(&self) {
         let imp = self.imp();
         imp.zoom.set(viewer_math::MIN_ZOOM);
