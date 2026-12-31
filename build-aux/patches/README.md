@@ -4,7 +4,7 @@ Origin of `gtk/0001`–`0004` and `pango/0001`: contributed performance
 patches, written and measured outside this repository against GTK 4.22.3 /
 4.22.5 and Pango 1.57.1. They are copied here unchanged, except for the one
 file named `*.gtk-4.24.patch`, which is our rebase (see below).
-`gtk/0005`–`0012` are ours, written against GTK 4.24.2 from what a scroll
+`gtk/0005`–`0016` are ours, written against GTK 4.24.2 from what a scroll
 frame costs on the phone ([docs/perf-scroll-frame.md](../../docs/perf-scroll-frame.md)).
 None of them is upstream.
 
@@ -13,7 +13,7 @@ Nothing here touches system libraries. Where they are used:
 | Build | GTK | Patches applied |
 | --- | --- | --- |
 | Devel Flatpak (`build-aux/io.github.toxblh.Strizh.Devel.json`) | 4.22.4, built as a module | `gtk/0001`–`0004` (after `../gtk-reversed-list.patch`); GTK is built without Vulkan there, so `0001` and `0003` change no compiled code |
-| Phone (`build-aux/dev/build-phone.sh gtk`, opt-in `PP_PATCHED_GTK=1`) | the distro's version, rebuilt from its source package into the app prefix | `gtk/0001`, `0002`, `0004`–`0009` by default (`PP_GTK_PATCHES`); `pango/0001` with `PP_PATCHED_PANGO=1` |
+| Phone (`build-aux/dev/build-phone.sh gtk`, opt-in `PP_PATCHED_GTK=1`) | the distro's version, rebuilt from its source package into the app prefix | `gtk/0001`, `0002`, `0004`–`0016` by default (`PP_GTK_PATCHES`); `pango/0001` with `PP_PATCHED_PANGO=1` |
 
 ## gtk/
 
@@ -95,9 +95,12 @@ Nothing here touches system libraries. Where they are used:
   row with a photo took 25–35 ms of the frame that first showed it. With
   both, scrolling at finger speed has no frame over 16.7 ms in either chat
   (longest 12–13 ms); the picture channel is back at p50 4.4 ms, the text
-  chat keeps its gain. An image is only drawn where it was made between
-  the device pixels (the fractions of its place times the scale): a marked
-  node that comes somewhere else is drawn as it is, not resampled. The app
+  chat keeps its gain. An image belongs to a node and to its place between
+  the device pixels in quarters (the fractions of its place times the
+  scale): a node that comes at another quarter gets a second image, and
+  one that is on no quarter is drawn as it is, never resampled. So a cell
+  of a list at scale 2.5 without `0015`, on a whole pixel in one frame and
+  half a pixel off in the next, has two images. The app
   also marks the bar under the history and the parts of a row that is too
   large as a whole (`mark_parts` in `src/utils/render_node.rs`).
 - `0009-vulkan-keep-freed-device-memory.patch`: device memory that GSK
@@ -141,7 +144,56 @@ Nothing here touches system libraries. Where they are used:
   65 → 50 operations, −0.3 ms (against the build before the rows were
   left out of the snapshot, which had 65 and 4.13 ms).
 
-`0005`–`0010` and `0012` each read the environment once: `PP_GTK_PATCHES_OFF` with the
+- `0013-im-wayland-cursor-rect-of-focused-only.patch`: every text widget
+  that was ever focused keeps a Wayland input context, and each context
+  worked out where its cursor is on the surface after every layout: a walk
+  from the widget to the window in every frame of a scroll, for cursors
+  the compositor is told nothing about. Now only the focused context does
+  it, and one that gets the focus (or whose window gets it) works it out
+  then. In the profile of the text chat at finger speed the walks were
+  3.6 % of the thread, 0.15 ms a frame. Measured on one build, with and
+  without (`PP_GTK_PATCHES_OFF=0013`): work per frame mean 3.77 → 3.64 ms,
+  p50 3.38 → 3.30 ms. Typing with the on-screen keyboard was not tried on
+  this build.
+- `0014-css-style-count.patch`: a measuring tool, off unless
+  `PP_GTK_STYLE_COUNT=N` is set. Every N style validations that computed
+  something it prints one line to stderr: the styles computed inside
+  validation and outside it (a widget measured before its first
+  validation), the nodes validation visited, and the names of the nodes
+  computed most with the changes that led to it.
+- `0015-list-cells-on-device-pixels.patch`: a list places its cells on
+  whole logical pixels. At scale 2.5 a scroll then moves the content by 2
+  and 3 device pixels in turn and a cell is on a whole device pixel in one
+  frame and half a pixel off in the next. Where the scale has a fraction
+  the cells now follow the scroll value rounded to the device grid: a step
+  is one device pixel and a cell keeps its place between the pixels, so
+  one image of it (`0008`) fits every frame. Whole scales are as before.
+  Predicted for the chat list at 1500 px/s: render passes 3.5 → 1.4 a
+  frame, work p50 4.75 → 3.6 ms. Measured on one build, with and without:
+  operations 37 → 25 and passes 2.1 → 1.4 a frame, record 0.51 → 0.36 ms,
+  work p50 4.26 → 4.31 ms: the drawing got cheaper, the frame did not get
+  shorter within what two runs can tell apart. At the edge of the list a
+  strip of under one logical pixel can show the background for a frame:
+  the cells are moved back by the fraction and the next cell is made when
+  the whole-pixel position reaches it.
+- `0016-list-keep-size-while-rows-stay.patch`: a list sets the position
+  of its anchor at every change of the scroll value, and setting it asked
+  for a new size of the list every time: the whole window was measured
+  and every widget from the window down to the list allocated again in
+  every frame of a scroll (in the profile of the chat list at finger
+  speed: 22 % of the thread in layout, 11 % of it the list itself, and
+  6 % in measuring the window). The size of a list comes from its rows,
+  so when setting the position gave no row a widget and took none away
+  the list is only allocated anew. Predicted: −0.5 ms a frame at
+  600 px/s, −0.35 ms at 1500 px/s. Measured on one build, with and
+  without, two runs each: work per frame mean 3.90 / 3.89 → 3.26 /
+  3.16 ms at 600 px/s (p50 3.38 → 2.68), 4.20 / 4.32 → 3.85 / 3.65 ms at
+  1500 px/s (p50 4.08 → 3.57). A first version that compared the
+  tracker's position and range gave nothing (3.77 → 3.69 ms at 600 px/s,
+  inside the spread of the runs): a grid
+  view's range changes with the scroll position in nearly every frame.
+
+`0005`–`0010`, `0012`, `0013`, `0015` and `0016` each read the environment once: `PP_GTK_PATCHES_OFF` with the
 patch's number in it (`PP_GTK_PATCHES_OFF="0006 0007"`) gives the old code
 path, for A/B on one build. One exception: the leaked font reference that
 `0006` drops stays dropped, and without the leak GTK reloads fonts more
@@ -170,6 +222,13 @@ With the place between the pixels added to `0008`, and `0012`: the same
 result for every test with `PP_GTK_PATCHES_OFF=0008,0012` and without.
 What `0012` does to a picture was not compared pixel by pixel: it draws
 more of the same frame, nothing else.
+With `0008` keyed by the place between the pixels, and `0013`–`0016`:
+the same result for every one of the 9296 tests with
+`PP_GTK_PATCHES_OFF=0008,0012,0013,0015,0016` and without (8729 pass). The
+suite runs at scale 1, where `0015` does nothing, and has no on-screen
+keyboard for `0013`: for those two it only says that the rest is left
+alone. What `0015` and `0016` do to the chat list was looked at on the
+phone (screenshots after a scroll, see `docs/perf-scroll-frame.md`).
 
 Tried and not kept:
 
@@ -222,7 +281,7 @@ next to them on download.gnome.org):
 | Pango 1.57.1 | | | | | applies |
 | Pango 1.58.3 | | | | | applies |
 
-`0005`–`0012` apply to GTK 4.24.2, in this order after the others. They were
+`0005`–`0016` apply to GTK 4.24.2, in this order after the others. They were
 not tried on 4.22 and are not in the Flatpak manifest.
 
 A patch that does not apply must not be edited to fit without checking what

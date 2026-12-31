@@ -9,7 +9,7 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
  #include "gskgpucachedglyphprivate.h"
  #include "gskgpucachedfillprivate.h"
  #include "gskgpucachedstrokeprivate.h"
-@@ -3628,10 +3629,233 @@
+@@ -3628,10 +3629,236 @@
      gsk_gpu_node_processor_add_node (self, children[i], i);
  }
  
@@ -38,8 +38,9 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +  GdkColorState *ccs;
 +  graphene_size_t scale;
 +  graphene_rect_t tex_rect;
-+  /* Where between the device pixels the image was made, as fractions */
-+  float phase_x, phase_y;
++  /* What the image is found by: the node and where between the device
++   * pixels it lies, see pp_add_cached_node() */
++  gpointer key;
 +} PpCachedNode;
 +
 +static gboolean
@@ -77,8 +78,8 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +  PpCachedNode *self = (PpCachedNode *) cached;
 +  GHashTable *table = pp_node_cache_table (cached->cache, FALSE);
 +
-+  if (table && g_hash_table_lookup (table, self->node) == self)
-+    g_hash_table_remove (table, self->node);
++  if (table && g_hash_table_lookup (table, self->key) == self)
++    g_hash_table_remove (table, self->key);
 +  g_clear_object (&self->image);
 +  g_clear_pointer (&self->ccs, gdk_color_state_unref);
 +  gsk_render_node_unref (self->node);
@@ -149,6 +150,7 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +  GHashTable *table;
 +  PpCachedNode *entry;
 +  float phase_x, phase_y;
++  gpointer key;
 +
 +  if (!g_str_equal (gsk_debug_node_get_message (node), "pp-cache") ||
 +      !pp_node_cache_enabled ())
@@ -157,7 +159,21 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +  child = gsk_debug_node_get_child (node);
 +  cache = gsk_gpu_device_get_cache (gsk_gpu_frame_get_device (self->frame));
 +  table = pp_node_cache_table (cache, TRUE);
-+  entry = g_hash_table_lookup (table, child);
++
++  /* The image has the pixels of the place it was made at. A list that
++   * moves by logical pixels on a surface with a scale of 2.5 puts its rows
++   * on a device pixel and half way between two in turn: there is an image
++   * for each quarter of a pixel a node is seen at, and a node anywhere
++   * else is drawn as it is, not resampled. */
++  phase_x = self->offset.x * self->scale.width;
++  phase_y = self->offset.y * self->scale.height;
++  phase_x = (phase_x - floorf (phase_x)) * 4;
++  phase_y = (phase_y - floorf (phase_y)) * 4;
++  if (fabsf (phase_x - roundf (phase_x)) > 0.04f || fabsf (phase_y - roundf (phase_y)) > 0.04f)
++    return FALSE;
++  key = (guint8 *) child + (((int) roundf (phase_x)) % 4) + 4 * (((int) roundf (phase_y)) % 4);
++
++  entry = g_hash_table_lookup (table, key);
 +  if (entry &&
 +      (!graphene_size_equal (&entry->scale, &self->scale) ||
 +       !gdk_color_state_equal (entry->ccs, self->ccs)))
@@ -165,18 +181,6 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +      gsk_gpu_cached_free ((GskGpuCached *) entry);
 +      entry = NULL;
 +    }
-+
-+  phase_x = self->offset.x * self->scale.width;
-+  phase_y = self->offset.y * self->scale.height;
-+  phase_x -= floorf (phase_x);
-+  phase_y -= floorf (phase_y);
-+
-+  /* The image has the pixels of the place it was made at. Somewhere else
-+   * between the device pixels it would be drawn resampled: the node is
-+   * drawn as it is there. */
-+  if (entry &&
-+      (fabsf (entry->phase_x - phase_x) > 0.01f || fabsf (entry->phase_y - phase_y) > 0.01f))
-+    return FALSE;
 +
 +  if (entry == NULL)
 +    {
@@ -211,10 +215,9 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +      entry->ccs = gdk_color_state_ref (self->ccs);
 +      entry->scale = self->scale;
 +      entry->tex_rect = tex_rect;
-+      entry->phase_x = phase_x;
-+      entry->phase_y = phase_y;
++      entry->key = key;
 +      ((GskGpuCached *) entry)->pixels = gsk_gpu_image_get_width (image) * gsk_gpu_image_get_height (image);
-+      g_hash_table_insert (table, child, entry);
++      g_hash_table_insert (table, key, entry);
 +      gsk_gpu_cached_use ((GskGpuCached *) entry);
 +      pp_node_cache_trim (table, (GskGpuCached *) entry);
 +    }

@@ -1,0 +1,136 @@
+diff --git a/gtk/gtkcssnode.c b/gtk/gtkcssnode.c
+--- a/gtk/gtkcssnode.c
++++ b/gtk/gtkcssnode.c
+@@ -28,6 +28,9 @@
+ #include "gtkprivate.h"
+ #include "gdkprofilerprivate.h"
+ 
++#include <stdlib.h>
++#include <string.h>
++
+ /*
+  * CSS nodes are the backbone of the GtkStyleContext implementation and
+  * replace the role that GtkWidgetPath played in the past. A CSS node has
+@@ -369,6 +372,96 @@
+   return enabled;
+ }
+ 
++/* PP_GTK_STYLE_COUNT=N prints, every N validations that computed a style,
++ * how many styles were computed since the last line: inside validation and
++ * outside it (a widget measured or drawn before its first validation), the
++ * nodes validation visited, and the names of the nodes computed most with
++ * the changes that led to it (the bits of GtkCssChange, in hex). Off when
++ * it is not set.
++ */
++#define PP_STYLE_NAMES 48
++static struct {
++  int every;
++  gsize runs, inside, outside, visited;
++  struct { GQuark name; gsize count; guint64 change; } names[PP_STYLE_NAMES];
++} pp_style_count = { -1, };
++
++static gboolean
++pp_style_count_on (void)
++{
++  if (G_UNLIKELY (pp_style_count.every < 0))
++    {
++      const char *every = g_getenv ("PP_GTK_STYLE_COUNT");
++      pp_style_count.every = every ? MAX (atoi (every), 0) : 0;
++    }
++  return pp_style_count.every > 0;
++}
++
++static void
++pp_style_count_add (GtkCssNode   *cssnode,
++                    gboolean      inside,
++                    GtkCssChange  change)
++{
++  GQuark name;
++  int i;
++
++  if (!pp_style_count_on ())
++    return;
++
++  if (inside)
++    pp_style_count.inside++;
++  else
++    pp_style_count.outside++;
++
++  name = gtk_css_node_get_name (cssnode);
++  for (i = 0; i < PP_STYLE_NAMES; i++)
++    {
++      if (pp_style_count.names[i].name == name || pp_style_count.names[i].count == 0)
++        {
++          pp_style_count.names[i].name = name;
++          pp_style_count.names[i].count++;
++          pp_style_count.names[i].change |= change;
++          break;
++        }
++    }
++}
++
++static void
++pp_style_count_print (void)
++{
++  GString *line;
++  int i, shown;
++
++  if (!pp_style_count_on () || pp_style_count.inside + pp_style_count.outside == 0)
++    return;
++  if (++pp_style_count.runs < pp_style_count.every)
++    return;
++
++  line = g_string_new (NULL);
++  g_string_append_printf (line, "pp-styles runs=%zu computed inside=%zu outside=%zu visited=%zu top:",
++                          pp_style_count.runs, pp_style_count.inside, pp_style_count.outside,
++                          pp_style_count.visited);
++  for (shown = 0; shown < 12; shown++)
++    {
++      int best = -1;
++
++      for (i = 0; i < PP_STYLE_NAMES; i++)
++        if (pp_style_count.names[i].count &&
++            (best < 0 || pp_style_count.names[i].count > pp_style_count.names[best].count))
++          best = i;
++      if (best < 0)
++        break;
++      g_string_append_printf (line, " %s=%zu/%" G_GINT64_MODIFIER "x",
++                              pp_style_count.names[best].name ? g_quark_to_string (pp_style_count.names[best].name) : "-",
++                              pp_style_count.names[best].count, pp_style_count.names[best].change);
++      pp_style_count.names[best].count = 0;
++    }
++  g_printerr ("%s\n", line->str);
++  g_string_free (line, TRUE);
++  memset (&pp_style_count.names, 0, sizeof (pp_style_count.names));
++  pp_style_count.runs = pp_style_count.inside = pp_style_count.outside = pp_style_count.visited = 0;
++}
++
+ static GtkCssStyle *
+ gtk_css_node_create_style (GtkCssNode                   *cssnode,
+                            const GtkCountingBloomFilter *filter,
+@@ -385,6 +478,7 @@
+     return g_object_ref (style);
+ 
+   created_styles++;
++  pp_style_count_add (cssnode, filter != NULL, change);
+ 
+   /* The change flags of the old style may have been computed outside of
+    * validation, without the Bloom filter of the ancestors (the first
+@@ -1350,6 +1444,8 @@
+   if (!cssnode->invalid)
+     return;
+ 
++  pp_style_count.visited++;
++
+   gtk_css_node_ensure_style (cssnode, filter, timestamp);
+ 
+   /* need to set to FALSE then to TRUE here to make it chain up */
+@@ -1394,6 +1490,8 @@
+ 
+   gtk_css_node_validate_internal (cssnode, &filter, timestamp);
+ 
++  pp_style_count_print ();
++
+   if (GDK_PROFILER_IS_RUNNING)
+     {
+       gdk_profiler_end_mark (before,  "Validate CSS", "");

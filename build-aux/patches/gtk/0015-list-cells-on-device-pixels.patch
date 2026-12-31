@@ -1,0 +1,115 @@
+diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
+--- a/gtk/gtklistbase.c
++++ b/gtk/gtklistbase.c
+@@ -32,6 +32,7 @@
+ #include "gtkgizmoprivate.h"
+ #include "gtklistitemwidgetprivate.h"
+ #include "gtkmultiselection.h"
++#include "gtknative.h"
+ #include "gtkorientable.h"
+ #include "gtkscrollable.h"
+ #include "gtkscrollinfoprivate.h"
+@@ -40,6 +41,9 @@
+ #include "gtktypebuiltins.h"
+ #include "gtkwidgetprivate.h"
+ 
++#include <math.h>
++#include <string.h>
++
+ /* Allow shadows to overdraw without immediately culling the widget at the viewport
+  * boundary.
+  * Choose this so that roughly 1 extra widget gets drawn on each side of the viewport,
+@@ -1493,6 +1497,62 @@
+     remove_autoscroll (self);
+ }
+ 
++/* A list places its cells on whole logical pixels, whatever the scale. At a
++ * scale of 2.5 a scroll then moves the content by 2 and 3 device pixels in
++ * turn, and every cell is on a whole device pixel in one frame and half a
++ * pixel off in the next: its text and pictures are sampled anew each time,
++ * and an image of a cell (patch 0008) fits every other frame only. Where the
++ * scale has a fraction the cells now follow the scroll position rounded to
++ * the device grid: a step is one device pixel and a cell keeps its place on
++ * the grid while it scrolls. Whole scales are as before.
++ * PP_GTK_PATCHES_OFF=0015 keeps the logical pixels.
++ */
++static gboolean
++pp_list_on_device_pixels (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0015"));
++    }
++
++  return enabled;
++}
++
++/* How far, in logical pixels, the cells are to be moved back along the list
++ * from where the whole-pixel scroll position puts them.
++ */
++static double
++pp_list_base_scroll_remainder (GtkListBase *self)
++{
++  GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
++  GtkNative *native;
++  GdkSurface *surface;
++  double scale, value;
++
++  if (!pp_list_on_device_pixels ())
++    return 0;
++
++  if (priv->adjustment[priv->orientation] == NULL ||
++      gtk_list_base_adjustment_is_flipped (self, priv->orientation))
++    return 0;
++
++  native = gtk_widget_get_native (GTK_WIDGET (self));
++  surface = native ? gtk_native_get_surface (native) : NULL;
++  if (surface == NULL)
++    return 0;
++
++  scale = gdk_surface_get_scale (surface);
++  if (scale == floor (scale))
++    return 0;
++
++  value = gtk_adjustment_get_value (priv->adjustment[priv->orientation]);
++
++  return round (value * scale) / scale - (int) value;
++}
++
+ /*
+  * gtk_list_base_size_allocate_child:
+  * @self: The listbase
+@@ -1519,6 +1579,7 @@
+ {
+   GtkAllocation child_allocation;
+   int self_width;
++  double remainder;
+ 
+   self_width = gtk_widget_get_width (GTK_WIDGET (self));
+ 
+@@ -1569,6 +1630,22 @@
+ 
+   gtk_widget_set_child_visible (child, TRUE);
+ 
++  remainder = pp_list_base_scroll_remainder (self);
++  if (remainder != 0)
++    {
++      graphene_point_t at;
++
++      if (gtk_list_base_get_orientation (GTK_LIST_BASE (self)) == GTK_ORIENTATION_VERTICAL)
++        graphene_point_init (&at, child_allocation.x, child_allocation.y - remainder);
++      else
++        graphene_point_init (&at, child_allocation.x - remainder, child_allocation.y);
++
++      gtk_widget_allocate (child,
++                           child_allocation.width, child_allocation.height, -1,
++                           gsk_transform_translate (NULL, &at));
++      return;
++    }
++
+   gtk_widget_size_allocate (child, &child_allocation, -1);
+ }
+ 

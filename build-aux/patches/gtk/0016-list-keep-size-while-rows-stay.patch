@@ -1,0 +1,100 @@
+diff --git a/gtk/gtklistitemmanager.c b/gtk/gtklistitemmanager.c
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -26,6 +26,34 @@
+ #include "gtksectionmodel.h"
+ #include "gtkwidgetprivate.h"
+ 
++#include <string.h>
++
++/* A list sets the position of its anchor at every change of the scroll
++ * value, and setting it asked for a new size of the list every time: the
++ * whole window was measured and every widget from the window down to the
++ * list was allocated again in every frame of a scroll (0.5 ms on a OnePlus
++ * 6T). The size of a list comes from its rows, so when setting the position
++ * gave no row a widget and took none away, the size is what it was: the
++ * list is only allocated anew, which the caller asks for anyway. The count
++ * below goes up whenever a row gets or loses its widget.
++ * PP_GTK_PATCHES_OFF=0016 asks for the size every time.
++ */
++static gsize pp_tile_widget_changes;
++
++static gboolean
++pp_tracker_keeps_size (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0016"));
++    }
++
++  return enabled;
++}
++
+ typedef struct _GtkListItemChange GtkListItemChange;
+ 
+ struct _GtkListItemManager
+@@ -1173,6 +1201,7 @@
+                 {
+                   gtk_list_item_change_recycle (change, GTK_LIST_ITEM_BASE (tile->widget));
+                   tile->widget = NULL;
++                  pp_tile_widget_changes++;
+                 }
+               i += tile->n_items;
+               break;
+@@ -1326,6 +1355,7 @@
+                                                              GTK_LIST_TILE_UNMATCHED_FOOTER,
+                                                              GTK_LIST_TILE_HEADER);
+               g_assert (header != NULL && header->widget == NULL);
++              pp_tile_widget_changes++;
+               header->widget = GTK_WIDGET (gtk_list_item_change_get_header (change));
+               if (header->widget == NULL)
+                 header->widget = GTK_WIDGET (self->create_header_widget (self->widget));
+@@ -1370,6 +1400,7 @@
+                 {
+                   gpointer item = g_list_model_get_item (G_LIST_MODEL (self->model), position + i);
+                   tile->widget = GTK_WIDGET (gtk_list_item_change_get (change, item));
++                  pp_tile_widget_changes++;
+                   if (tile->widget == NULL)
+                     tile->widget = GTK_WIDGET (self->create_widget (self->widget));
+                   gtk_list_item_base_update (GTK_LIST_ITEM_BASE (tile->widget),
+@@ -1409,6 +1440,7 @@
+                   gtk_list_tile_set_type (tile, GTK_LIST_TILE_HEADER);
+                   g_assert (tile->widget == NULL);
+                   tile->widget = GTK_WIDGET (gtk_list_item_change_get_header (change));
++                  pp_tile_widget_changes++;
+                   if (tile->widget == NULL)
+                     tile->widget = GTK_WIDGET (self->create_header_widget (self->widget));
+                   item = g_list_model_get_item (G_LIST_MODEL (self->model), start);
+@@ -1947,6 +1979,7 @@
+   gtk_widget_queue_resize (self->widget);
+ }
+ 
++
+ void
+ gtk_list_item_tracker_set_position (GtkListItemManager *self,
+                                     GtkListItemTracker *tracker,
+@@ -1957,6 +1990,8 @@
+   GtkListItemChange change;
+   GtkListTile *tile;
+   guint n_items;
++  gboolean had_widget = tracker->widget != NULL;
++  gsize changes = pp_tile_widget_changes;
+ 
+   gtk_list_item_tracker_unset_position (self, tracker);
+ 
+@@ -1979,7 +2014,11 @@
+   if (tile)
+     tracker->widget = GTK_LIST_ITEM_BASE (tile->widget);
+ 
+-  gtk_widget_queue_resize (self->widget);
++  if (had_widget && tracker->widget != NULL &&
++      changes == pp_tile_widget_changes && pp_tracker_keeps_size ())
++    gtk_widget_queue_allocate (self->widget);
++  else
++    gtk_widget_queue_resize (self->widget);
+ }
+ 
+ guint

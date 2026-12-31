@@ -1,7 +1,7 @@
 diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 --- a/gsk/gpu/gskgpunodeprocessor.c
 +++ b/gsk/gpu/gskgpunodeprocessor.c
-@@ -4272,6 +4272,42 @@
+@@ -4275,6 +4275,42 @@
      }
  }
  
@@ -44,7 +44,7 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
  void
  gsk_gpu_node_processor_process (GskGpuFrame           *frame,
                                  GskGpuImage           *target,
-@@ -4289,6 +4325,8 @@
+@@ -4292,6 +4328,8 @@
  
    ccs = gdk_color_state_get_rendering_color_state (target_color_state);
  

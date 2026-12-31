@@ -1,0 +1,112 @@
+diff --git a/gtk/gtkimcontextwayland.c b/gtk/gtkimcontextwayland.c
+--- a/gtk/gtkimcontextwayland.c
++++ b/gtk/gtkimcontextwayland.c
+@@ -619,6 +619,64 @@
+                         update_css_node_state, GUINT_TO_POINTER (flags));
+ }
+ 
++/* Every text widget that was ever focused has a context here, and each one
++ * worked out where its cursor is on the surface after every layout: a walk
++ * from the widget up to the window, in every frame of a scroll, for cursors
++ * the compositor is told nothing about (only the focused context talks to
++ * it). Now only the focused context does, and one that gets the focus works
++ * it out then. PP_GTK_PATCHES_OFF=0013 keeps the walk for all of them.
++ */
++static gboolean
++pp_cursor_rect_of_focused_only (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0013"));
++    }
++
++  return enabled;
++}
++
++static gboolean
++pp_update_surface_cursor_rect (GtkIMContextWayland *context_wayland)
++{
++  cairo_rectangle_int_t rect;
++  GtkNative *native;
++  graphene_point_t p;
++  double nx, ny;
++
++  if (context_wayland->widget == NULL)
++    return FALSE;
++
++  native = gtk_widget_get_native (context_wayland->widget);
++  if (!native)
++    return FALSE;
++
++  rect = context_wayland->cursor_rect;
++
++  if (!gtk_widget_compute_point (context_wayland->widget,
++                                 GTK_WIDGET (native),
++                                 &GRAPHENE_POINT_INIT (rect.x, rect.y),
++                                 &p))
++    graphene_point_init (&p, rect.x, rect.y);
++
++  gtk_native_get_surface_transform (native, &nx, &ny);
++  rect.x = p.x + nx;
++  rect.y = p.y + ny;
++
++  if (context_wayland->surface_cursor_rect.x == rect.x &&
++      context_wayland->surface_cursor_rect.y == rect.y &&
++      context_wayland->surface_cursor_rect.width == rect.width &&
++      context_wayland->surface_cursor_rect.height == rect.height)
++    return FALSE;
++
++  context_wayland->surface_cursor_rect = rect;
++  return TRUE;
++}
++
+ static void
+ after_layout_cb (GtkIMContext *context)
+ {
+@@ -628,6 +686,19 @@
+   graphene_point_t p;
+   double nx, ny;
+ 
++  if (pp_cursor_rect_of_focused_only ())
++    {
++      if (gtk_im_context_wayland_get_global (context_wayland) == NULL)
++        return;
++
++      if (pp_update_surface_cursor_rect (context_wayland))
++        {
++          notify_cursor_location (context_wayland);
++          commit_state (context_wayland);
++        }
++      return;
++    }
++
+   native = gtk_widget_get_native (context_wayland->widget);
+   if (!native)
+     return;
+@@ -1016,7 +1087,11 @@
+   global->focused = TRUE;
+ 
+   if (global->current)
+-    enable (GTK_IM_CONTEXT_WAYLAND (global->current), global);
++    {
++      if (pp_cursor_rect_of_focused_only ())
++        pp_update_surface_cursor_rect (GTK_IM_CONTEXT_WAYLAND (global->current));
++      enable (GTK_IM_CONTEXT_WAYLAND (global->current), global);
++    }
+ }
+ 
+ static void
+@@ -1266,6 +1341,10 @@
+   if (!global->text_input)
+     return;
+ 
++  /* Not kept up to date while another context had the focus */
++  if (pp_cursor_rect_of_focused_only ())
++    pp_update_surface_cursor_rect (self);
++
+   if (global->focused)
+     enable (self, global);
+ }
