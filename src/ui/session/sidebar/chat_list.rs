@@ -126,6 +126,12 @@ mod imp {
             self.update_placeholder();
             self.setup_row_swipe();
             self.setup_factory();
+            // A page that is kept but not shown still gets every update of
+            // its list, and its rows were styled again in the frames of the
+            // page on screen. Invisible, they wait until the page is shown.
+            if !crate::ui::session::sidebar::perf::off("hide-pages") {
+                ui::style_scope::hide_while_unmapped(&*self.obj(), &*self.stack);
+            }
         }
 
         fn dispose(&self) {
@@ -164,13 +170,9 @@ mod imp {
                     row.set_item(item.item().and_downcast_ref::<model::ChatListItem>());
                 }
             });
-            factory.connect_unbind(|_, item| {
-                if let Some(item) = item.downcast_ref::<gtk::ListItem>()
-                    && let Some(row) = item.child().and_downcast::<ui::SidebarRow>()
-                {
-                    row.set_item(None);
-                }
-            });
+            // Nothing on unbind: a recycled row goes from one chat straight
+            // to the next and keeps what the two have in common. It gives
+            // its chat up when the list drops it (`row_pool::give`).
             factory.connect_teardown(|_, item| {
                 if let Some(item) = item.downcast_ref::<gtk::ListItem>()
                     && let Some(row) = item.child().and_downcast::<ui::SidebarRow>()

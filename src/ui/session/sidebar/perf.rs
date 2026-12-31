@@ -46,6 +46,7 @@ use crate::utils;
 /// - `pool`: rows are built ahead and kept (`row_pool.rs`)
 /// - `premeasure`: rows brought up to date off screen are measured there
 /// - `prepare-all`: pages are made ahead for the two neighbours only
+/// - `hide-pages`: rows of pages that are not shown stay visible to GTK
 pub(crate) fn off(what: &str) -> bool {
     thread_local! {
         static OFF: Vec<String> = std::env::var("PAPER_PLANE_SIDEBAR_OFF")
@@ -300,6 +301,20 @@ fn report(frames: &[Frame], pixels: f64, since: &Snapshot, turns: u32) -> String
             })
             .collect();
         out.push_str(&format!("      inside (n/ms): {}\n", inside.join(" ")));
+    }
+    // What the counters gained inside frames only: the rest of each total
+    // below was done between frames.
+    for stat in 0..STATS {
+        let n: u64 = frames.iter().map(|frame| u64::from(frame.inside[stat].0)).sum();
+        let ns: u64 = frames.iter().map(|frame| u64::from(frame.inside[stat].1)).sum();
+        if n > 0 {
+            out.push_str(&format!(
+                "in_frames {:<15} n {:>6} ms_per_frame {:>6.3}\n",
+                NAMES[stat],
+                n,
+                ns as f64 / 1e6 / frames.len().max(1) as f64,
+            ));
+        }
     }
     out.push_str(&format_counters(since, frames.len()));
     out
