@@ -3,6 +3,7 @@ mod client_manager_view;
 mod client_view;
 mod components;
 mod helpers;
+pub(crate) mod kept;
 mod login;
 pub(crate) mod playback;
 mod proxy_editor;

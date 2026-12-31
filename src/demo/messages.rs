@@ -637,10 +637,40 @@ impl World {
         };
         match self.deliver(int(request, "chat_id"), vec![content], request) {
             Some((messages, updates)) => {
+                self.echo_later(int(request, "chat_id"));
                 Reply::new(json(enums::Message::Message(messages[0].clone()))).with_updates(updates)
             }
             None => not_found(),
         }
+    }
+
+    /// `PAPER_PLANE_DEMO_ECHO=<ms>`: the other side of a private chat answers
+    /// a sent message that much later, for looking at (and measuring) an
+    /// incoming message in the open chat.
+    fn echo_later(&mut self, chat_id: i64) {
+        let Some(delay_ms) = std::env::var("PAPER_PLANE_DEMO_ECHO")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+        else {
+            return;
+        };
+        if chat_id <= 0 || chat_id == ME {
+            return;
+        }
+        let message = self
+            .text(chat_id, chat_id, 0, "Got it, thanks! See you at the hut then")
+            .clone();
+        let updates = [
+            json(enums::Update::NewMessage(types::UpdateNewMessage { message })),
+            self.last_message_update(chat_id),
+        ];
+        let client_id = self.client_id;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            for update in updates {
+                tdlib::mock::push_update(client_id, update);
+            }
+        });
     }
 
     fn send_album(&mut self, request: &Value) -> Reply {

@@ -62,6 +62,8 @@ mod imp {
         /// so reopening only refreshes the cheap "Recently Used" section instead of
         /// rebuilding — and re-downloading — every custom-emoji pack.
         pub(super) emoji_built: Cell<bool>,
+        /// Whether the first time on show was counted as a kept or a built page.
+        pub(super) counted: Cell<bool>,
         pub(super) sticker_search_active: Cell<bool>,
         pub(super) emoji_search_active: Cell<bool>,
         pub(super) sticker_generation: Cell<u64>,
@@ -249,7 +251,15 @@ mod imp {
             // template's layout manager; make sure the columns match the
             // panel at least whenever it comes on screen.
             self.obj().queue_reflow();
-            // Nothing is built for a picker that was never shown.
+            // Nothing is built for a picker that was never shown, unless
+            // the session built it ahead in a quiet moment.
+            if !self.counted.replace(true) {
+                if self.emoji_built.get() {
+                    ui::kept::hit(ui::kept::Kind::Picker);
+                } else {
+                    ui::kept::miss(ui::kept::Kind::Picker);
+                }
+            }
             self.obj().ensure_emoji_page();
         }
     }
@@ -1229,6 +1239,28 @@ impl ContentPicker {
             target: "strizh::content_picker",
             "picker ready; sticker and GIF content remains lazy"
         );
+    }
+
+    /// Whether the emoji page has its content.
+    pub(crate) fn is_emoji_built(&self) -> bool {
+        self.imp().emoji_built.get()
+    }
+
+    /// Builds the emoji page before the picker is on show, for a panel
+    /// `width` wide, so that the first opening does not build it inside its
+    /// own frame. The rows are still made when the list is first laid out.
+    pub(crate) fn prebuild(&self, width: i32) {
+        let imp = self.imp();
+        if imp.emoji_built.get() {
+            return;
+        }
+        // A hidden picker has no width of its own: chunk for the one it
+        // will get, or the first reflow would chunk everything again.
+        if width > 0 && self.width() <= 0 {
+            imp.emoji_columns
+                .set(emoji_row::columns_for_width(width) as usize);
+        }
+        self.ensure_emoji_page();
     }
 
     /// Builds the emoji page the first time it is on show: the picker is

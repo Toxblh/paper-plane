@@ -158,6 +158,24 @@ mod imp {
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
+            if crate::config::PROFILE == "Devel" {
+                // For the automation bridge: what a click on a photo or a
+                // video of the open chat does.
+                klass.install_action(
+                    "content.dev-open-media",
+                    Some(glib::VariantTy::INT64),
+                    |widget, _, parameter| {
+                        let message = parameter
+                            .and_then(glib::Variant::get::<i64>)
+                            .and_then(|id| widget.chat()?.message(id));
+                        if let Some(message) = message
+                            && let Some(window) = widget.root().and_downcast::<crate::ui::Window>()
+                        {
+                            window.open_media_viewer(&message);
+                        }
+                    },
+                );
+            }
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {

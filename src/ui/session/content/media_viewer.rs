@@ -268,15 +268,22 @@ mod imp {
             // Subtle "grow from the bottom": scale up from 96% about the bottom-centre
             // anchor while fading in. Driven by a spring, so it overshoots 1.0 a touch and
             // settles — a gentle pop rather than a bold zoom.
-            let scale = 0.96 + 0.04 * progress as f32;
-
+            //
+            // Only the picture is scaled (by the canvas itself): labels drawn at a new
+            // scale in every frame get a new font and new glyphs each time, which was
+            // most of the paint of each frame. The header just fades in.
             snapshot.push_opacity(progress.clamp(0.0, 1.0));
-            snapshot.save();
-            snapshot.translate(&graphene::Point::new(width / 2.0, height));
-            snapshot.scale(scale, scale);
-            snapshot.translate(&graphene::Point::new(-width / 2.0, -height));
-            self.parent_snapshot(snapshot);
-            snapshot.restore();
+            if scale_all() {
+                let scale = reveal_scale(progress);
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(width / 2.0, height));
+                snapshot.scale(scale, scale);
+                snapshot.translate(&graphene::Point::new(-width / 2.0, -height));
+                self.parent_snapshot(snapshot);
+                snapshot.restore();
+            } else {
+                self.parent_snapshot(snapshot);
+            }
             snapshot.pop();
         }
     }
@@ -349,6 +356,25 @@ mod imp {
             }
         }
     }
+}
+
+/// Scale of the reveal at `progress` of the open animation: from 96% to 100%,
+/// and no more once the spring has passed its end.
+fn reveal_scale(progress: f64) -> f32 {
+    if progress >= 1.0 {
+        1.0
+    } else {
+        0.96 + 0.04 * progress as f32
+    }
+}
+
+/// `PAPER_PLANE_VIEWER_SCALE_ALL=1`: the reveal scales the header too, as it
+/// did before, for comparing the two on one build.
+fn scale_all() -> bool {
+    thread_local! {
+        static ALL: bool = std::env::var_os("PAPER_PLANE_VIEWER_SCALE_ALL").is_some_and(|v| v == "1");
+    }
+    ALL.with(|all| *all)
 }
 
 glib::wrapper! {
@@ -487,13 +513,20 @@ impl MediaViewer {
             animation.pause();
         }
         imp.progress.set(0.0);
+        if !scale_all() {
+            imp.canvas.set_reveal_scale(reveal_scale(0.0));
+        }
         self.queue_draw();
 
         let target = adw::CallbackAnimationTarget::new(clone!(
             #[weak(rename_to = obj)]
             self,
             move |value| {
-                obj.imp().progress.set(value);
+                let imp = obj.imp();
+                imp.progress.set(value);
+                if !scale_all() {
+                    imp.canvas.set_reveal_scale(reveal_scale(value));
+                }
                 obj.queue_draw();
             }
         ));
@@ -531,6 +564,7 @@ impl MediaViewer {
             animation.pause();
         }
         imp.progress.set(1.0);
+        imp.canvas.set_reveal_scale(1.0);
         self.release_item();
         imp.message.replace(None);
         imp.photos.borrow_mut().clear();
