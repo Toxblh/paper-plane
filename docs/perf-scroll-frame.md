@@ -260,3 +260,116 @@ list's rows.
 ## Fourth round
 
 The draw phase against its floor is in `docs/perf-draw-floor.md`.
+
+## Fifth round
+
+Round 4 on the real screen left 54–97 operations and 0.5–1.2 ms of
+snapshot a frame in the history, and the chat list at 6.4 ms with seven
+render passes. This round: the chat list, the largest text rows, and what
+the frame does before drawing.
+
+### What was found
+
+- One frame of the text chat at finger speed (`GSK_DEBUG=verbose`): one
+  pass, 25 draws (17 textures, 3 gradients, 2 rounded colours, a border, a
+  shadow, a colour, one run of glyphs), and in every fifth frame a second
+  pass that makes the image of a row. The picture channel had 32 draws
+  and 1206 glyphs in one run: a long text over the size cap whose lines
+  are single nodes, so `mark_parts` found nothing to mark.
+- The chat list is a `GtkGridView`. Its frame before this round: 114
+  operations and seven passes (a scaled texture, a clipped pass and a
+  mask for every avatar with a picture). Its layout was the whole window:
+  `gtk_list_item_tracker_set_position` asks for a new size of the list at
+  every change of the scroll value, so the window is measured and every
+  widget down to the list allocated in every frame (22 % of the thread,
+  the list itself 11 %; measuring the window 6 %).
+- Every text widget that was ever focused works out where its cursor is
+  on the surface after every layout (`gtkimcontextwayland.c`), a walk up
+  the widget tree: 3.6 % of the thread in the text chat, 0.15 ms a frame.
+- Styles (`PP_GTK_STYLE_COUNT`, `gtk/0014`): the text chat at finger
+  speed, first pass over its rows, computes 5.5 styles a frame and
+  validation visits 190 nodes a frame; in the profile (rows seen before)
+  styles are 9.6 % of the thread, 0.41 ms a frame,
+  almost all of it the computing (47 µs a style: the selector tree of
+  libadwaita and the app's sheet). Half are computed when a row is
+  measured after it was bound (its classes change, and with them every
+  descendant whose rules name a class of an ancestor), half in validation
+  after the row is mapped. A row that becomes child-visible also sends
+  every later sibling and its subtree through validation
+  (`gtk_css_node_set_visible`): that is the 190 nodes. Not changed in
+  this round.
+- The snapshot stage of the text chat (0.75 ms in the profile): the
+  widgets between the window and the list, drawn again because the list
+  under them changed, 0.28 ms; the scrolled window's own (undershoot,
+  scrollbar) 0.16; the list's container 0.09; rows drawn for the first
+  time or turned into images 0.14; the wallpaper widget 0.08. No row is
+  snapshotted because it moved. Not changed in this round.
+
+### Levers: predicted and measured
+
+Headless, one build with the switch on and off unless said otherwise.
+
+| Lever (switch) | Predicted | Measured |
+| --- | --- | --- |
+| Lines of a long text marked in groups that fit the size cap (`PAPER_PLANE_ROW_CACHE_PARTS=0`) | picture channel at finger speed: 1206 glyphs → under 100, −0.6 ms | 49 glyphs in the frame looked at; against the round-4 build 3.68 → 2.95 ms p50, over 4 ms 226 → 44 of 590, record 1.20 → 0.46 ms |
+| A chat-list cell as one image, marked when it first comes on screen (`PAPER_PLANE_BAR_CACHE=0`), with `gtk/0008` keeping an image for each place between the pixels | 114 → 25 operations, 7 → 1.4 passes, 6.5 → 3.5 ms at 1500 px/s | marked after 150 ms of rest: 6.51 → 5.83 ms, 114 → 81 operations, 7 → 5.4 passes (a fling shows a cell before it has rested). Marked at once: 4.75 ms, 56 operations, 3.5 passes |
+| The avatar's picture as a texture in a rounded clip (`PAPER_PLANE_AVATAR_PLAIN=0`) | no pass for an avatar | in the 4.75 above; not measured apart |
+| List cells on the device pixel grid (`gtk/0015`) | passes 3.5 → 1.4, 4.75 → 3.6 ms | operations 37 → 25, passes 2.1 → 1.4, record 0.51 → 0.36 ms; work p50 4.26 → 4.31 ms. The frame did not get shorter |
+| The list keeps its size while no row gets or loses a widget (`gtk/0016`) | −0.5 ms at 600 px/s, −0.35 ms at 1500 px/s | mean 3.90 → 3.21 ms at 600 px/s, 4.26 → 3.75 ms at 1500 px/s (two runs each) |
+| Only the focused input context follows its cursor (`gtk/0013`) | −0.15 ms | text chat at finger speed mean 3.77 → 3.64 ms, p50 3.38 → 3.30 |
+
+Failed or short of the prediction: `0015` (cheaper drawing, same frame
+time: the frame of a fling is the cell that comes in, its binding, first
+snapshot and image, not the cells already there); the first `0016`, which
+compared the tracker's position and range (3.77 → 3.69 ms at 600 px/s over
+three runs each, inside their spread); the chat list
+as a whole, predicted at 3.5 ms from the images alone and there only with
+`0016`.
+
+### Where it stands
+
+`real-bench.sh --headless PP_GTK_FRAME_TIMES=300`, round 4 → now:
+
+| Scenario | p50 | p95 | max | over 16.7 ms | over 4 ms (before drawing / drawing) | draw mean | operations | passes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Picture channel, fling | 4.07 → 3.97 | 12.5 → 13.1 | 38 → 38 | 17 → 21 of 837 | 438 → 410 (47 / 363) | 3.94 → 3.98 | 83 → 84 | 1.04 |
+| Picture channel, finger speed | 3.68 → 2.81 | 5.58 → 5.23 | 13.7 → 11.0 | 0 → 0 | 226 → 56 of 589 (2 / 54) | 3.31 → 2.43 | 66 → 67 | 1.06 |
+| Text chat, fling | 5.99 → 5.76 | 11.3 → 11.3 | 30 → 31 | 20 → 22 of 846 | 664 → 654 (64 / 590) | 3.80 → 3.81 | 69 → 69 | 1.00 |
+| Text chat, finger speed | 3.52 → 3.29 | 6.51 → 6.11 | 11.4 → 11.7 | 0 → 0 | 159 → 126 of 591 (12 / 114) | 2.88 → 2.78 | 39 → 39 | 1.10 |
+| Chat list, 1500 px/s | 6.51 → 3.64 | 9.62 → 8.32 | 52 → 54 | 7 → 7 of 462 | 455 → 200 (1 / 199) | 5.23 → 4.34 | 114 → 47 | 7 → 3.0 |
+
+The chat list over rows it has shown before (the table's run is the
+first pass over them): 3.2 ms mean, 2.7 ms p50 at 600 px/s with 22
+operations and 1.2 passes; 3.75 ms, 3.6 ms p50 at 1500 px/s. Its target
+of 1.5 ms of drawing in one pass is not met: drawing is 2.5 ms at
+600 px/s, of which the snapshot is 0.86 ms (the widgets from the window
+down to the list, and each new cell), and a cell that comes in is bound,
+snapshotted and drawn into its image inside the frame. `GtkGridView`
+makes a cell when it becomes visible; cells made between frames need the
+list the history has.
+
+The flings did not move: nothing in this round is about a row's first
+frame. The frames over 16.7 ms and the part before drawing were not
+looked at.
+
+### Checked by eye and by numbers
+
+Screenshots at 2.5×, the same view drawn from images and drawn live
+(`PP_GTK_PATCHES_OFF=0008`, for the chat list also
+`PAPER_PLANE_AVATAR_PLAIN=0`), compared value by value:
+
+| View | Values that differ | Largest difference (of 255) |
+| --- | --- | --- |
+| Text chat after a scroll: rows and the action bar from images | 0.5–0.9 % | 3 on the build of round 4; 13 on this one, in one pixel column at the right edge of the bubbles |
+| Picture channel after a scroll: photo rows by parts, captions | 0.5–0.6 % | 19, in one pixel column at the left edge of an album cell |
+| Chat list at rest: cells from images, avatars as textures | 0.7 % | 8 |
+
+The crops are the same to the eye. The chat list after a scroll could
+not be compared by numbers (two runs do not stop at the same place); the
+picture is right to the eye. The single columns are an edge that falls
+between two device pixels and is rounded one way in the image and the
+other way live.
+
+Taps: `inspect-history` now starts with `taps: rows hit=… missed=…
+parked=…`, picking the middle of every row on screen. Right after a
+scroll and at rest: 14 hit, 0 missed, with 13–27 rows parked off screen.

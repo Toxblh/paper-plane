@@ -297,6 +297,8 @@ pub(crate) struct RestingImage {
     /// The content that was marked, and the mark around it.
     marked: RefCell<Option<(gsk::RenderNode, gsk::RenderNode)>>,
     timer: std::rc::Rc<RefCell<Option<glib::SourceId>>>,
+    /// Whether anything was drawn since the widget was last forgotten.
+    seen: std::cell::Cell<bool>,
 }
 
 /// `PAPER_PLANE_BAR_CACHE=0`: bars are drawn as they are.
@@ -308,12 +310,15 @@ fn resting_images() -> bool {
 impl RestingImage {
     /// Appends what `draw` draws: as it is while it changes, and marked for
     /// an image once it has been the same for `rest_ms`. `widget` is drawn
-    /// again when that time is over.
+    /// again when that time is over. With `first_at_once` what is drawn
+    /// first (since `forget`) is marked without the wait: for a widget that
+    /// comes on screen complete, like a list cell.
     pub(crate) fn snapshot(
         &self,
         widget: &impl IsA<gtk::Widget>,
         snapshot: &gtk::Snapshot,
         rest_ms: u32,
+        first_at_once: bool,
         draw: impl FnOnce(&gtk::Snapshot),
     ) {
         if !resting_images() {
@@ -336,8 +341,9 @@ impl RestingImage {
         }
         self.marked.take();
         let now = glib::monotonic_time();
-        if self.live.borrow().as_ref().is_some_and(same) {
-            if now - self.live_since.get() >= i64::from(rest_ms) * 1000 {
+        let first = first_at_once && !self.seen.replace(true);
+        if first || self.live.borrow().as_ref().is_some_and(same) {
+            if first || now - self.live_since.get() >= i64::from(rest_ms) * 1000 {
                 let mark: gsk::RenderNode = gsk::DebugNode::new(&node, CACHE_MARK.into()).upcast();
                 snapshot.append_node(&mark);
                 self.marked.replace(Some((node, mark)));
@@ -367,6 +373,7 @@ impl RestingImage {
     pub(crate) fn forget(&self) {
         self.live.take();
         self.marked.take();
+        self.seen.set(false);
         if let Some(id) = self.timer.take() {
             id.remove();
         }
@@ -405,7 +412,9 @@ fn has_several_leaves(node: &gsk::RenderNode) -> bool {
 /// copies. `None` when there is no such part.
 ///
 /// Looks into containers, clips and translations; anything else (an
-/// opacity, a scaled part) is taken or left as a whole.
+/// opacity, a scaled part) is taken or left as a whole. Neighbours in a
+/// container that are single nodes (the lines of a long text) are marked
+/// together, as many as fit.
 pub(crate) fn mark_parts(node: &gsk::RenderNode, scale: f32, max_pixels: f32) -> Option<gsk::RenderNode> {
     let bounds = node.bounds();
     let pixels = bounds.width() * scale * bounds.height() * scale;
@@ -414,15 +423,54 @@ pub(crate) fn mark_parts(node: &gsk::RenderNode, scale: f32, max_pixels: f32) ->
             .then(|| gsk::DebugNode::new(node, CACHE_MARK.into()).upcast());
     }
     if let Some(container) = node.downcast_ref::<gsk::ContainerNode>() {
-        let children: Vec<gsk::RenderNode> = (0..container.n_children()).map(|index| container.child(index)).collect();
-        let marked: Vec<Option<gsk::RenderNode>> =
-            children.iter().map(|child| mark_parts(child, scale, max_pixels)).collect();
-        if marked.iter().all(Option::is_none) {
-            return None;
+        // Children that are marked themselves stay where they are. The
+        // others that are small enough (the lines of a long text are one
+        // node each) go into groups of neighbours that fit together.
+        let mut parts: Vec<gsk::RenderNode> = Vec::new();
+        let mut group: Vec<gsk::RenderNode> = Vec::new();
+        let mut group_bounds: Option<gtk::graphene::Rect> = None;
+        let mut any = false;
+        let close = |group: &mut Vec<gsk::RenderNode>, parts: &mut Vec<gsk::RenderNode>, any: &mut bool| {
+            if group.len() > 1 {
+                let together = gsk::ContainerNode::new(group.as_slice());
+                parts.push(gsk::DebugNode::new(&together, CACHE_MARK.into()).upcast());
+                *any = true;
+            } else {
+                parts.append(group);
+            }
+            group.clear();
+        };
+        for index in 0..container.n_children() {
+            let child = container.child(index);
+            if let Some(marked) = mark_parts(&child, scale, max_pixels) {
+                close(&mut group, &mut parts, &mut any);
+                group_bounds = None;
+                parts.push(marked);
+                any = true;
+                continue;
+            }
+            let bounds = child.bounds();
+            let fits = |bounds: &gtk::graphene::Rect| {
+                let pixels = bounds.width() * scale * bounds.height() * scale;
+                pixels > 0.0 && pixels <= max_pixels
+            };
+            if !fits(&bounds) {
+                close(&mut group, &mut parts, &mut any);
+                group_bounds = None;
+                parts.push(child);
+                continue;
+            }
+            let joined = group_bounds.as_ref().map_or(bounds, |so_far| so_far.union(&bounds));
+            if fits(&joined) {
+                group_bounds = Some(joined);
+            } else {
+                close(&mut group, &mut parts, &mut any);
+                group_bounds = Some(bounds);
+            }
+            group.push(child);
         }
-        let children: Vec<gsk::RenderNode> =
-            marked.into_iter().zip(children).map(|(marked, child)| marked.unwrap_or(child)).collect();
-        Some(gsk::ContainerNode::new(&children).upcast())
+        close(&mut group, &mut parts, &mut any);
+        any.then(|| gsk::ContainerNode::new(&parts).upcast())
     } else if let Some(transform) = node.downcast_ref::<gsk::TransformNode>() {
         let by = transform.transform();
         if !matches!(by.category(), gsk::TransformCategory::Identity | gsk::TransformCategory::_2dTranslate) {
@@ -438,5 +486,48 @@ pub(crate) fn mark_parts(node: &gsk::RenderNode, scale: f32, max_pixels: f32) ->
         Some(gsk::RoundedClipNode::new(&child, &clip.clip()).upcast())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::*;
+
+    fn line(y: f32) -> gsk::RenderNode {
+        gsk::ColorNode::new(&gdk::RGBA::BLACK, &gtk::graphene::Rect::new(0.0, y, 100.0, 10.0)).upcast()
+    }
+
+    fn marks(node: &gsk::RenderNode) -> usize {
+        if node.downcast_ref::<gsk::DebugNode>().is_some() {
+            1
+        } else if let Some(container) = node.downcast_ref::<gsk::ContainerNode>() {
+            (0..container.n_children()).map(|index| marks(&container.child(index))).sum()
+        } else {
+            0
+        }
+    }
+
+    #[test]
+    fn what_fits_is_marked_whole() {
+        let text: gsk::RenderNode = gsk::ContainerNode::new(&[line(0.0), line(10.0), line(20.0)]).upcast();
+        let marked = mark_parts(&text, 1.0, 1e6).unwrap();
+        assert!(marked.downcast_ref::<gsk::DebugNode>().is_some());
+        // One node alone is not worth an image.
+        assert!(mark_parts(&line(0.0), 1.0, 1e6).is_none());
+    }
+
+    #[test]
+    fn lines_of_a_long_text_are_marked_in_groups_that_fit() {
+        let lines: Vec<gsk::RenderNode> = (0..5).map(|index| line(index as f32 * 10.0)).collect();
+        let text: gsk::RenderNode = gsk::ContainerNode::new(&lines).upcast();
+        // Two lines are 2000 pixels, three are 3000.
+        let marked = mark_parts(&text, 1.0, 2500.0).unwrap();
+        let container = marked.downcast_ref::<gsk::ContainerNode>().unwrap();
+        // Two groups of two and the last line as it is.
+        assert_eq!(container.n_children(), 3);
+        assert_eq!(marks(&marked), 2);
+        assert_eq!(marked.bounds(), text.bounds());
+        // At twice the scale a line alone is 4000 pixels: nothing fits.
+        assert!(mark_parts(&text, 2.0, 2500.0).is_none());
     }
 }

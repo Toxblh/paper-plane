@@ -530,6 +530,7 @@ impl super::Row {
         } else {
             imp.sidebar_avatar.remove_css_class("forum-squircle");
         }
+        imp.sidebar_avatar.set_picture_radius(if is_forum { 0.3 } else { 0.5 });
 
         let mut chips: Vec<(i32, String, i32, i64)> = Vec::new();
         if let (true, Some(list)) = (is_forum, list.as_ref()) {

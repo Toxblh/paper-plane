@@ -169,7 +169,8 @@ release.
 | `PAPER_PLANE_HISTORY_BUDGET_US` | 4000 | with `PAPER_PLANE_HISTORY_IDLE=0`: row realisation per frame, µs (the rows the viewport itself needs are not counted) |
 | `PAPER_PLANE_HISTORY_CULL` | on | `0`: rows a screen away are snapshotted and placed in every frame, as before |
 | `PAPER_PLANE_ROW_CACHE_PARTS` | on | `0`: a row too large for one image is drawn as it is, its parts are not marked |
-| `PAPER_PLANE_BAR_CACHE` | on | `0`: the bar under the history is drawn node by node in every frame |
+| `PAPER_PLANE_BAR_CACHE` | on | `0`: the bar under the history and the cells of the chat list are drawn node by node in every frame |
+| `PAPER_PLANE_AVATAR_PLAIN` | on | `0`: the pictures of the chat list's avatars are drawn by libadwaita (a scaled texture in a clipped widget: render passes of their own) |
 | `PAPER_PLANE_HISTORY_AHEAD` | 4 | screens of rows kept realised on each side of the viewport |
 | `PAPER_PLANE_HISTORY_SPARES` | on | `0`: no hidden resting rows and no rows made ahead while the view rests (to measure what they give) |
 | `PAPER_PLANE_HISTORY_COST_LOG` | | a file with one line per realised row: `kind pooled|new create_us bind_us measure_us` |

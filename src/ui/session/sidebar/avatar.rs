@@ -93,6 +93,7 @@ mod imp {
 
         fn constructed(&self) {
             self.parent_constructed();
+            self.avatar.set_plain_radius(0.5);
 
             // A click on an avatar with unread stories opens them (the
             // official clients); anything else falls through to the row.
@@ -227,6 +228,12 @@ impl Avatar {
             .bind(self, "is-online", Some(&session));
 
         self.imp().binding.replace(Some(is_online_binding));
+    }
+
+    /// The corners of the picture, in parts of the edge: the same as the
+    /// style sheet gives the avatar (a circle, or the squircle of a forum).
+    pub(crate) fn set_picture_radius(&self, radius: f32) {
+        self.imp().avatar.set_plain_radius(radius);
     }
 
     /// The edge of the avatar (48 px unless set).

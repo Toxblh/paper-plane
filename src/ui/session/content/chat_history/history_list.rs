@@ -1886,6 +1886,30 @@ impl HistoryList {
         let window = imp.window.borrow();
         let rows = imp.rows.borrow();
         let mut out = String::new();
+        // What a tap would hit: the middle of every row on screen must be
+        // that row, whatever rows are parked out of sight.
+        {
+            let (width, height) = (self.width() as f32, self.height() as f32);
+            let (mut hit, mut missed, mut parked) = (0, 0, 0);
+            for item in rows.iter().filter(|item| item.is_child_visible()) {
+                if item.imp().parked.get() {
+                    parked += 1;
+                }
+                let (top, row_height) = item.imp().placed.get();
+                let middle = top + row_height / 2.0;
+                if middle < 0.0 || middle >= height {
+                    continue;
+                }
+                let picked = self.pick(f64::from(width / 2.0), f64::from(middle), gtk::PickFlags::DEFAULT);
+                let own = picked.is_some_and(|picked| picked == *item || picked.is_ancestor(item));
+                if own {
+                    hit += 1;
+                } else {
+                    missed += 1;
+                }
+            }
+            let _ = writeln!(out, "taps: rows hit={hit} missed={missed} parked={parked}");
+        }
         let _ = writeln!(
             out,
             "window: items {}..{} of {} ({} rows), content {:.0}..{:.0}, anchor {:?}",

@@ -599,7 +599,7 @@ mod imp {
             // The bar lies over the history and is drawn again in every
             // frame of a scroll. Longer than a cursor blinks, so the bar
             // that is typed in stays as it is.
-            self.resting.snapshot(&*self.obj(), snapshot, 700, |snapshot| self.parent_snapshot(snapshot));
+            self.resting.snapshot(&*self.obj(), snapshot, 700, false, |snapshot| self.parent_snapshot(snapshot));
         }
 
         fn unmap(&self) {

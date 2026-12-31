@@ -162,3 +162,6 @@ and the scroll value a multiple of 0.4.
 A message row as one widget that draws itself would take the snapshot
 (0.85 ms) and the placing (0.4 ms) near the floor's 0.23 ms; it does not
 change the renderer's share, which images already took.
+
+What was done about the chat list and the rest after this is the fifth
+round in `docs/perf-scroll-frame.md`.

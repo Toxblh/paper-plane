@@ -51,6 +51,7 @@ mod imp {
         /// What the row shows is behind its item: it was bound, or its chat
         /// changed, while it was not on screen (see `defer_refresh`).
         pub(super) stale: Cell<bool>,
+        pub(super) resting: crate::utils::render_node::RestingImage,
         /// This row's context menu. Built lazily and parented to this row only:
         /// a popover shared between rows resolves its menu-model actions against
         /// the widget hierarchy captured at construction, so re-parenting it on
@@ -405,7 +406,18 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let _perf = perf::timer(perf::Stat::RowSnapshot);
-            self.parent_snapshot(snapshot);
+            // A cell is drawn from an image: one operation in a frame of a
+            // scroll where its text was hundreds. It is marked for one as
+            // it comes on screen, and again when it has changed and stayed
+            // the same for a moment (`PAPER_PLANE_BAR_CACHE=0` draws it as
+            // it is).
+            self.resting
+                .snapshot(&*self.obj(), snapshot, 150, true, |snapshot| self.parent_snapshot(snapshot));
+        }
+
+        fn unmap(&self) {
+            self.resting.forget();
+            self.parent_unmap();
         }
 
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {

@@ -8,6 +8,8 @@ use glib::clone;
 use gtk::CompositeTemplate;
 use gtk::gdk;
 use gtk::glib;
+use gtk::graphene;
+use gtk::gsk;
 use gtk::prelude::*;
 
 use crate::model;
@@ -34,6 +36,11 @@ mod imp {
         pub(super) hold: RefCell<Option<utils::Defer>>,
         /// The `(file id, pixel size)` of the custom image in place.
         pub(super) shown: Cell<Option<(i32, i32)>>,
+        /// The picture in place, and the corner radius (a part of the edge)
+        /// it is drawn with by the avatar itself; 0 leaves the drawing to
+        /// the libadwaita widget.
+        pub(super) texture: RefCell<Option<gdk::Texture>>,
+        pub(super) plain_radius: Cell<f32>,
         #[template_child]
         pub(super) avatar: TemplateChild<adw::Avatar>,
     }
@@ -101,6 +108,43 @@ mod imp {
     }
 
     impl WidgetImpl for Avatar {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let obj = self.obj();
+            let radius = self.plain_radius.get();
+            let texture = self.texture.borrow();
+            let bounds = texture
+                .as_ref()
+                .filter(|_| radius > 0.0 && plain_pictures())
+                .and_then(|_| self.avatar.compute_bounds(&*obj))
+                .filter(|bounds| bounds.width() > 0.0 && bounds.height() > 0.0);
+            let (Some(texture), Some(bounds)) = (texture.as_ref(), bounds) else {
+                self.parent_snapshot(snapshot);
+                return;
+            };
+            // libadwaita draws a picture scaled through a mipmap and clipped
+            // by a rounded widget: three more render passes for one avatar.
+            // The texture is decoded at the size shown, so here it is one
+            // texture in a rounded clip. It is not moved onto the device
+            // pixel grid: where the avatar is on the surface changes after
+            // this is drawn (a page sliding in, a scroll) without it being
+            // drawn again.
+            let edge = bounds.width().min(bounds.height());
+            let clip = gsk::RoundedRect::from_rect(bounds, edge * radius);
+            // The picture covers the avatar, whatever its proportions.
+            let (width, height) = (texture.width() as f32, texture.height() as f32);
+            let cover = (bounds.width() / width).max(bounds.height() / height);
+            let (width, height) = (width * cover, height * cover);
+            let picture = graphene::Rect::new(
+                bounds.x() + (bounds.width() - width) / 2.0,
+                bounds.y() + (bounds.height() - height) / 2.0,
+                width,
+                height,
+            );
+            snapshot.push_rounded_clip(&clip);
+            snapshot.append_texture(texture, &picture);
+            snapshot.pop();
+        }
+
         fn map(&self) {
             self.parent_map();
             self.demand.set(true);
@@ -115,6 +159,12 @@ mod imp {
         }
     }
     impl BinImpl for Avatar {}
+}
+
+/// `PAPER_PLANE_AVATAR_PLAIN=0`: every avatar picture is drawn by libadwaita.
+fn plain_pictures() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_AVATAR_PLAIN").is_none_or(|value| value != "0"))
 }
 
 glib::wrapper! {
@@ -213,6 +263,22 @@ impl Avatar {
         (f64::from(size) * texture_cache::pixel_scale(self)).ceil() as i32
     }
 
+    /// Puts the picture in place, or takes it away.
+    fn set_picture(&self, texture: Option<&gdk::Texture>) {
+        let imp = self.imp();
+        imp.avatar.set_custom_image(texture);
+        imp.texture.replace(texture.cloned());
+        self.queue_draw();
+    }
+
+    /// The avatar draws its picture itself, with corners of `radius` parts
+    /// of its edge (0.5 is a circle); 0 leaves it to the libadwaita widget.
+    pub(crate) fn set_plain_radius(&self, radius: f32) {
+        if self.imp().plain_radius.replace(radius) != radius {
+            self.queue_draw();
+        }
+    }
+
     fn clear_image(&self) {
         let imp = self.imp();
         imp.hold.take();
@@ -220,7 +286,7 @@ impl Avatar {
         if imp.avatar.custom_image().is_none() {
             return;
         }
-        imp.avatar.set_custom_image(gdk::Paintable::NONE);
+        self.set_picture(None);
         // While it had a picture the avatar did not size its initials (see
         // `set_item`); taking the picture away does not make it, this does.
         if imp.avatar.shows_initials() {
@@ -268,7 +334,7 @@ impl Avatar {
         let key = TextureKey::new(session.client_().id(), file.id, (pixel_size, pixel_size));
         if let Some(texture) = texture_cache::cached(Pool::Avatars, &key) {
             imp.hold.take();
-            imp.avatar.set_custom_image(Some(&texture));
+            self.set_picture(Some(&texture));
             imp.shown.set(shown);
             return;
         }
@@ -320,7 +386,7 @@ impl Avatar {
                 if let Some(texture) = texture
                     && obj.is_current(file_id, generation)
                 {
-                    obj.imp().avatar.set_custom_image(Some(&texture));
+                    obj.set_picture(Some(&texture));
                     obj.imp().shown.set(shown);
                 }
             }
