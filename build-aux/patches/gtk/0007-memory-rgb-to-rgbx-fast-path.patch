@@ -1,0 +1,55 @@
+diff --git a/gdk/gdkmemoryformat.c b/gdk/gdkmemoryformat.c
+index acf3c6d..8f3d3b1 100644
+--- a/gdk/gdkmemoryformat.c
++++ b/gdk/gdkmemoryformat.c
+@@ -7112,6 +7112,20 @@ typedef void (* FastConversionFunc) (guchar       *dest,
+                                      const guchar *src,
+                                      gsize         n);
+ 
++static gboolean
++rgb_to_rgbx_fast (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0007"));
++    }
++
++  return enabled;
++}
++
+ static FastConversionFunc
+ get_fast_conversion_func (GdkMemoryFormat dest_format,
+                           GdkMemoryFormat src_format)
+@@ -7159,6 +7173,29 @@ get_fast_conversion_func (GdkMemoryFormat dest_format,
+   else if (src_format == GDK_MEMORY_B8G8R8 && dest_format == GDK_MEMORY_A8R8G8B8)
+     return r8g8b8_to_a8b8g8r8;
+ 
++  /* 3 bytes per pixel to 4 with an unused byte: what the GPU renderers do
++   * with every RGB texture (a decoded JPEG) on a device without a 24 bit
++   * format, where the fallback of R8G8B8 is R8G8B8X8. Without these it went
++   * through floats, on the thread that draws the frame. The colour bytes
++   * come out the same; the unused byte is set to 255, which nothing reads.
++   * PP_GTK_PATCHES_OFF=0007 takes the slow path as before.
++   */
++  if (rgb_to_rgbx_fast ())
++    {
++      if ((src_format == GDK_MEMORY_R8G8B8 && dest_format == GDK_MEMORY_R8G8B8X8) ||
++          (src_format == GDK_MEMORY_B8G8R8 && dest_format == GDK_MEMORY_B8G8R8X8))
++        return r8g8b8_to_r8g8b8a8;
++      else if ((src_format == GDK_MEMORY_R8G8B8 && dest_format == GDK_MEMORY_B8G8R8X8) ||
++               (src_format == GDK_MEMORY_B8G8R8 && dest_format == GDK_MEMORY_R8G8B8X8))
++        return r8g8b8_to_b8g8r8a8;
++      else if ((src_format == GDK_MEMORY_R8G8B8 && dest_format == GDK_MEMORY_X8R8G8B8) ||
++               (src_format == GDK_MEMORY_B8G8R8 && dest_format == GDK_MEMORY_X8B8G8R8))
++        return r8g8b8_to_a8r8g8b8;
++      else if ((src_format == GDK_MEMORY_R8G8B8 && dest_format == GDK_MEMORY_X8B8G8R8) ||
++               (src_format == GDK_MEMORY_B8G8R8 && dest_format == GDK_MEMORY_X8R8G8B8))
++        return r8g8b8_to_a8b8g8r8;
++    }
++
+   return NULL;
+ }
+ 

@@ -1,16 +1,19 @@
 # Contributed performance patches for GTK and Pango
 
-Origin: contributed performance patches, written and measured outside this
-repository against GTK 4.22.3 / 4.22.5 and Pango 1.57.1. They are copied here
-unchanged, except for the one file named `*.gtk-4.24.patch`, which is our
-rebase (see below). None of them is upstream.
+Origin of `gtk/0001`–`0004` and `pango/0001`: contributed performance
+patches, written and measured outside this repository against GTK 4.22.3 /
+4.22.5 and Pango 1.57.1. They are copied here unchanged, except for the one
+file named `*.gtk-4.24.patch`, which is our rebase (see below).
+`gtk/0005`–`0007` are ours, written against GTK 4.24.2 from what a scroll
+frame costs on the phone ([docs/perf-scroll-frame.md](../../docs/perf-scroll-frame.md)).
+None of them is upstream.
 
 Nothing here touches system libraries. Where they are used:
 
 | Build | GTK | Patches applied |
 | --- | --- | --- |
 | Devel Flatpak (`build-aux/io.github.toxblh.Strizh.Devel.json`) | 4.22.4, built as a module | `gtk/0001`–`0004` (after `../gtk-reversed-list.patch`); GTK is built without Vulkan there, so `0001` and `0003` change no compiled code |
-| Phone (`build-aux/dev/build-phone.sh gtk`, opt-in `PP_PATCHED_GTK=1`) | the distro's version, rebuilt from its source package into the app prefix | `gtk/0001`, `0002`, `0004` by default (`PP_GTK_PATCHES`); `pango/0001` with `PP_PATCHED_PANGO=1` |
+| Phone (`build-aux/dev/build-phone.sh gtk`, opt-in `PP_PATCHED_GTK=1`) | the distro's version, rebuilt from its source package into the app prefix | `gtk/0001`, `0002`, `0004`–`0007` by default (`PP_GTK_PATCHES`); `pango/0001` with `PP_PATCHED_PANGO=1` |
 
 ## gtk/
 
@@ -44,6 +47,55 @@ Nothing here touches system libraries. Where they are used:
   10.9–13.0 → 6.3–7.5 ms. Labels with `WORD_CHAR` keep the old path, and that
   is what the message text of this app uses, so for the chat history it
   changes little.
+- `0005-css-recompute-change-flags-in-validation.patch`: a CSS node whose
+  style was first computed outside validation (every widget made during
+  layout: list rows) keeps a change mask that was computed without the
+  ancestors and is too wide, so it is recomputed at every state change of an
+  ancestor, which a touch causes twice. Inside validation the mask is now
+  computed again. Rig, per tap in a chat of 114 rows: the lift 0.8 → 0.3 ms,
+  140 → 7 nodes recomputed ([docs/perf-style-validation.md](../../docs/perf-style-validation.md)).
+  Phone, scrolling: no change, as predicted (nothing changes state).
+- `0006-gpu-cache-glyphs-without-ink.patch`: a glyph without ink (a space)
+  never got an entry in the glyph cache, so every space of every text node
+  went through `gsk_reload_font` on every frame, which copies a fontconfig
+  pattern whenever two fonts take turns (5.2 % of the main thread's CPU in
+  the picture channel). Such glyphs now get an entry without an image. The
+  same patch drops a font reference that the cache entry leaked. Phone
+  (headless, see the doc), work per frame, mean: picture channel 8.12 →
+  7.49 ms with `0007`; chat list 8.28 → 6.49 ms; text chat no change.
+  Predicted for the picture channel: −0.45 ms.
+- `0007-memory-rgb-to-rgbx-fast-path.patch`: a texture of 3 bytes a pixel
+  (what a decoded JPEG is) was converted for upload one pixel at a time
+  through floats (`gdk_memory_convert_generic`, 7.2 % of the CPU in the
+  picture channel, all of it in the frames that show a new photo). The
+  byte-copying functions that already exist are now used for RGB → RGBX too.
+  Phone, picture channel: mean −0.4 ms, p95 about 30 → 26 ms. Predicted:
+  −0.6 ms mean.
+
+`0005`–`0007` each read the environment once: `PP_GTK_PATCHES_OFF` with the
+patch's number in it (`PP_GTK_PATCHES_OFF="0006 0007"`) gives the old code
+path, for A/B on one build. One exception: the leaked font reference that
+`0006` drops stays dropped, and without the leak GTK reloads fonts more
+often, so "`0006` off" is slower than the system's GTK. Compare with the
+system's GTK (`PP_SYSTEM_GTK=1`) instead.
+
+GTK's own test suite (all of it, 9296 tests on a headless Weston with a
+software Vulkan and GL, GTK 4.24.2 as the distro builds it): the build with
+`0001`, `0002`, `0004` and the build with `0005`–`0007` on top give the same
+result for every single test, the 274 of the `css` suite and the renderer
+comparisons on Vulkan, GL and Cairo among them. (104 tests fail in both:
+they need hardware the container lacks.)
+
+Tried and not kept:
+
+- Binding a Vulkan pipeline only when it differs from the last one bound
+  (`vkCmdBindPipeline` is 6 % of the CPU in the driver). Predicted −0.35 ms,
+  measured 0: GSK already merges neighbours of one pipeline into one draw, so
+  what is left alternates.
+- `0002` on the phone's Vulkan driver: no difference with and without (7.49
+  and 7.46 ms). It stays in the list; the memory is not write-combined there.
+- `pango/0001` for scrolling: no gain (a little worse), as its description
+  says: a layout whose width never changes gains nothing.
 
 Which GPU memory `0002` saves a read from (from the GTK 4.22 / 4.24 sources):
 with the GL renderer the instance buffer is a persistently mapped buffer
@@ -65,7 +117,7 @@ mapping of a given phone GPU is write-combined has to be measured there.
 
 ```sh
 tar xf gtk-<version>.tar.xz && cd gtk-<version>
-for p in <repo>/build-aux/patches/gtk/000[1-4]-*.patch; do   # skip *.gtk-4.24.patch on 4.22
+for p in <repo>/build-aux/patches/gtk/000[1-7]-*.patch; do   # skip *.gtk-4.24.patch on 4.22
     git apply --check -p1 "$p" && git apply -p1 "$p"
 done
 ```
@@ -79,6 +131,9 @@ next to them on download.gnome.org):
 | GTK 4.24.2 | applies | **does not apply**; the `.gtk-4.24` rebase does | applies | applies | |
 | Pango 1.57.1 | | | | | applies |
 | Pango 1.58.3 | | | | | applies |
+
+`0005`–`0007` apply to GTK 4.24.2, in this order after the others. They were
+not tried on 4.22 and are not in the Flatpak manifest.
 
 A patch that does not apply must not be edited to fit without checking what
 the generated or compiled code becomes; the phone build stops in that case.

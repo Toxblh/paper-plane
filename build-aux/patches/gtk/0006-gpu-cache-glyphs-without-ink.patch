@@ -1,0 +1,66 @@
+diff --git a/gsk/gpu/gskgpucachedglyph.c b/gsk/gpu/gskgpucachedglyph.c
+index 223ff28..4afb7c9 100644
+--- a/gsk/gpu/gskgpucachedglyph.c
++++ b/gsk/gpu/gskgpucachedglyph.c
+@@ -34,7 +34,8 @@ gsk_gpu_cached_glyph_finalize (GskGpuCached *cached)
+   g_hash_table_remove (priv->glyph_cache, self);
+ 
+   g_object_unref (self->font);
+-  g_object_unref (self->image);
++  /* No image: a glyph without ink, see gsk_gpu_cached_glyph_lookup() */
++  g_clear_object (&self->image);
+ }
+ 
+ static gboolean
+@@ -147,6 +148,20 @@ draw_glyph_print (gpointer  data,
+   pango_font_description_free (desc);
+ }
+ 
++static gboolean
++cache_empty_glyphs (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0006"));
++    }
++
++  return enabled;
++}
++
+ GskGpuImage *
+ gsk_gpu_cached_glyph_lookup (GskGpuCache            *self,
+                              GskGpuFrame            *frame,
+@@ -191,7 +206,29 @@ gsk_gpu_cached_glyph_lookup (GskGpuCache            *self,
+   pango_font_get_glyph_extents (scaled_font, glyph, &ink_rect, NULL);
+ 
+   if (ink_rect.width == 0 || ink_rect.height == 0)
+-    return NULL;
++    {
++      /* A glyph without ink (every space) has nothing to cache, so it came
++       * here again for every frame it was on screen, and with it the font
++       * reload above, which is a fontconfig pattern copy whenever two fonts
++       * take turns. Remember it as an entry without an image; it is
++       * collected like a glyph outside an atlas, when it was not used for
++       * a while. PP_GTK_PATCHES_OFF=0006 looks it up every time as before.
++       */
++      if (cache_empty_glyphs ())
++        {
++          cache = gsk_gpu_cached_new (self, &GSK_GPU_CACHED_GLYPH_CLASS);
++          cache->font = g_object_ref (font);
++          cache->glyph = glyph;
++          cache->flags = flags;
++          cache->scale = scale;
++          cache->image = NULL;
++          g_hash_table_insert (priv->glyph_cache, cache, cache);
++          gsk_gpu_cached_use ((GskGpuCached *) cache);
++        }
++
++      g_object_unref (scaled_font);
++      return NULL;
++    }
+ 
+   origin.x = floor (ink_rect.x * 1.0 / PANGO_SCALE + subpixel_x);
+   origin.y = floor (ink_rect.y * 1.0 / PANGO_SCALE + subpixel_y);

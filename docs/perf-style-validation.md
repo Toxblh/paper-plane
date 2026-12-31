@@ -73,9 +73,14 @@ again, this time with the ancestors taken into account, so a node with a
 too-wide mask is recomputed once more and then left alone. Measured in a
 scratch build of GTK with exactly this change: the lift goes from 0.8 ms and
 140 nodes recomputed to 0.3 ms and 7; chat open and back navigation lose about
-40 % of their validation time. It is not in `build-aux/patches/` yet: it
-has been tried on the rig only, not on the phone and not with the test
-suite of GTK.
+40 % of their validation time. It is now
+`build-aux/patches/gtk/0005-css-recompute-change-flags-in-validation.patch`
+(with a switch, `PP_GTK_PATCHES_OFF=0005`) and part of the phone's patched
+GTK. GTK's own test suite gives the same result for every test with and
+without it (see `build-aux/patches/README.md`). On the phone it was measured
+only in a scroll, where it changes nothing, as expected: no state of an
+ancestor changes while the list moves. Its effect per touch has still been
+seen on the rig only.
 
 Without the patch the same could be had from the app by making GTK
 recompute a row's style once after it was created (a class added to the row

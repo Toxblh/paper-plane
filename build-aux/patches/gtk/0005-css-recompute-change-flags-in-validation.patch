@@ -1,0 +1,44 @@
+diff --git a/gtk/gtkcssnode.c b/gtk/gtkcssnode.c
+index 50b7c8f..5d52d84 100644
+--- a/gtk/gtkcssnode.c
++++ b/gtk/gtkcssnode.c
+@@ -355,6 +355,20 @@ store_in_global_parent_cache (GtkCssNode                  *node,
+                                                  style);
+ }
+ 
++static gboolean
++recompute_change_with_filter (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0005"));
++    }
++
++  return enabled;
++}
++
+ static GtkCssStyle *
+ gtk_css_node_create_style (GtkCssNode                   *cssnode,
+                            const GtkCountingBloomFilter *filter,
+@@ -372,7 +386,17 @@ gtk_css_node_create_style (GtkCssNode                   *cssnode,
+ 
+   created_styles++;
+ 
+-  if (change & GTK_CSS_CHANGE_NEEDS_RECOMPUTE)
++  /* The change flags of the old style may have been computed outside of
++   * validation, without the Bloom filter of the ancestors (the first
++   * gtk_css_node_get_style() of a widget made during layout, a list row):
++   * then every rule whose last compound matches counts, whatever its
++   * ancestors, and the node is recomputed on every state change of any
++   * ancestor from then on. With a filter at hand, compute them again: the
++   * node is recomputed once more and then left alone.
++   * PP_GTK_PATCHES_OFF=0005 keeps the flags as before.
++   */
++  if ((change & GTK_CSS_CHANGE_NEEDS_RECOMPUTE) ||
++      (filter != NULL && recompute_change_with_filter ()))
+     {
+       /* Need to recompute the change flags */
+       style_change = 0;
