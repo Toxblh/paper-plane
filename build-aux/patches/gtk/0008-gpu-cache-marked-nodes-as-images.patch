@@ -9,7 +9,7 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
  #include "gskgpucachedglyphprivate.h"
  #include "gskgpucachedfillprivate.h"
  #include "gskgpucachedstrokeprivate.h"
-@@ -3628,10 +3629,216 @@
+@@ -3628,10 +3629,233 @@
      gsk_gpu_node_processor_add_node (self, children[i], i);
  }
  
@@ -38,6 +38,8 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +  GdkColorState *ccs;
 +  graphene_size_t scale;
 +  graphene_rect_t tex_rect;
++  /* Where between the device pixels the image was made, as fractions */
++  float phase_x, phase_y;
 +} PpCachedNode;
 +
 +static gboolean
@@ -146,6 +148,7 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +  GskGpuCache *cache;
 +  GHashTable *table;
 +  PpCachedNode *entry;
++  float phase_x, phase_y;
 +
 +  if (!g_str_equal (gsk_debug_node_get_message (node), "pp-cache") ||
 +      !pp_node_cache_enabled ())
@@ -162,6 +165,18 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +      gsk_gpu_cached_free ((GskGpuCached *) entry);
 +      entry = NULL;
 +    }
++
++  phase_x = self->offset.x * self->scale.width;
++  phase_y = self->offset.y * self->scale.height;
++  phase_x -= floorf (phase_x);
++  phase_y -= floorf (phase_y);
++
++  /* The image has the pixels of the place it was made at. Somewhere else
++   * between the device pixels it would be drawn resampled: the node is
++   * drawn as it is there. */
++  if (entry &&
++      (fabsf (entry->phase_x - phase_x) > 0.01f || fabsf (entry->phase_y - phase_y) > 0.01f))
++    return FALSE;
 +
 +  if (entry == NULL)
 +    {
@@ -196,6 +211,8 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +      entry->ccs = gdk_color_state_ref (self->ccs);
 +      entry->scale = self->scale;
 +      entry->tex_rect = tex_rect;
++      entry->phase_x = phase_x;
++      entry->phase_y = phase_y;
 +      ((GskGpuCached *) entry)->pixels = gsk_gpu_image_get_width (image) * gsk_gpu_image_get_height (image);
 +      g_hash_table_insert (table, child, entry);
 +      gsk_gpu_cached_use ((GskGpuCached *) entry);

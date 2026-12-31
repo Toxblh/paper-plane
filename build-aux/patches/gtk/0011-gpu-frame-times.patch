@@ -1,0 +1,322 @@
+diff --git a/gtk/gtknative.c b/gtk/gtknative.c
+--- a/gtk/gtknative.c
++++ b/gtk/gtknative.c
+@@ -38,6 +38,11 @@
+ #include "gdk/gdkprofilerprivate.h"
+ #include "gdk/gdksurfaceprivate.h"
+ 
++/* gsk/gpu/gskgpuframe.c */
++void pp_frame_times_start  (void);
++void pp_frame_times_mark   (int stage);
++void pp_frame_times_finish (void);
++
+ typedef struct _GtkNativePrivate
+ {
+   gulong update_handler_id;
+@@ -160,12 +165,16 @@
+   if (renderer == NULL)
+     return TRUE;
+ 
++  pp_frame_times_start ();
++
+   snapshot = gtk_snapshot_new ();
+   gtk_native_get_surface_transform (GTK_NATIVE (widget), &x, &y);
+   gtk_snapshot_translate (snapshot, &GRAPHENE_POINT_INIT (x, y));
+   gtk_widget_snapshot (widget, snapshot);
+   root = gtk_snapshot_free_to_node (snapshot);
+ 
++  pp_frame_times_mark (0);
++
+   if (GDK_PROFILER_IS_RUNNING)
+     {
+       before_render = GDK_PROFILER_CURRENT_TIME;
+@@ -188,6 +197,8 @@
+       gdk_profiler_end_mark (before_render, "Widget render", "");
+     }
+ 
++  pp_frame_times_finish ();
++
+   return TRUE;
+ }
+ 
+diff --git a/gsk/gpu/gskgpurenderer.c b/gsk/gpu/gskgpurenderer.c
+--- a/gsk/gpu/gskgpurenderer.c
++++ b/gsk/gpu/gskgpurenderer.c
+@@ -467,8 +467,12 @@
+   frame = gsk_gpu_renderer_get_frame (self);
+   scale = gdk_surface_get_scale (gdk_draw_context_get_surface (priv->context));
+ 
++  pp_frame_times_mark (PP_FRAME_TIME_GET_FRAME);
++
+   gsk_gpu_frame_begin (frame, priv->context, root, region);
+ 
++  pp_frame_times_mark (PP_FRAME_TIME_BEGIN);
++
+   backbuffer = GSK_GPU_RENDERER_GET_CLASS (self)->get_backbuffer (self);
+ 
+   render_region = cairo_region_copy (gdk_draw_context_get_render_region (priv->context));
+@@ -497,6 +501,8 @@
+ 
+   gsk_gpu_frame_end (frame, priv->context);
+ 
++  pp_frame_times_mark (PP_FRAME_TIME_END);
++
+   g_object_unref (backbuffer);
+ 
+   gsk_gpu_device_queue_gc (priv->device);
+diff --git a/gsk/gpu/gskgpuframe.c b/gsk/gpu/gskgpuframe.c
+--- a/gsk/gpu/gskgpuframe.c
++++ b/gsk/gpu/gskgpuframe.c
+@@ -1,5 +1,9 @@
+ #include "config.h"
+ 
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++
+ #include "gskgpuframeprivate.h"
+ 
+ #include "gskgpubufferprivate.h"
+@@ -796,6 +800,137 @@
+   gsk_gpu_frame_cleanup (self);
+ }
+ 
++/* PP_GTK_FRAME_TIMES=N prints, every N frames that were drawn, where their
++ * time went: the mean of each stage in microseconds, as time that passed
++ * and as time the thread was on a CPU. Where the two differ the thread
++ * waited (for the GPU, the compositor or a lock). Off when it is not set.
++ *
++ * snapshot: the widgets make their render nodes; get-frame: a free frame
++ * object, waiting for the oldest when all are in flight; begin: the next
++ * image of the swapchain; cleanup: what the frame object's last use left;
++ * record: render nodes to GSK's operations; sort: ordering them, buffers
++ * unmapped; commands: Vulkan commands recorded; queue-submit: handed to the
++ * driver; end: presented.
++ */
++static struct {
++  int every;
++  gboolean active;
++  gint64 wall, cpu;
++  gint64 frame_wall;
++  gint64 frame_stage_wall[PP_FRAME_TIME_N], frame_stage_cpu[PP_FRAME_TIME_N];
++  gint64 sum_wall[PP_FRAME_TIME_N], sum_cpu[PP_FRAME_TIME_N];
++  gint64 total, total_max;
++  gsize frames, ops, passes, loads;
++} pp_frame_times = { -1, };
++
++static gint64
++pp_frame_times_cpu (void)
++{
++  struct timespec ts;
++
++  clock_gettime (CLOCK_THREAD_CPUTIME_ID, &ts);
++  return (gint64) ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
++}
++
++void
++pp_frame_times_start (void)
++{
++  if (G_UNLIKELY (pp_frame_times.every < 0))
++    {
++      const char *every = g_getenv ("PP_GTK_FRAME_TIMES");
++      pp_frame_times.every = every ? MAX (atoi (every), 0) : 0;
++      if (pp_frame_times.every == 1)
++        pp_frame_times.every = 120;
++    }
++  if (pp_frame_times.every == 0)
++    return;
++
++  pp_frame_times.active = TRUE;
++  memset (pp_frame_times.frame_stage_wall, 0, sizeof (pp_frame_times.frame_stage_wall));
++  memset (pp_frame_times.frame_stage_cpu, 0, sizeof (pp_frame_times.frame_stage_cpu));
++  pp_frame_times.wall = pp_frame_times.frame_wall = g_get_monotonic_time ();
++  pp_frame_times.cpu = pp_frame_times_cpu ();
++}
++
++void
++pp_frame_times_mark (int stage)
++{
++  gint64 wall, cpu;
++
++  if (!pp_frame_times.active)
++    return;
++
++  wall = g_get_monotonic_time ();
++  cpu = pp_frame_times_cpu ();
++  pp_frame_times.frame_stage_wall[stage] += wall - pp_frame_times.wall;
++  pp_frame_times.frame_stage_cpu[stage] += cpu - pp_frame_times.cpu;
++  pp_frame_times.wall = wall;
++  pp_frame_times.cpu = cpu;
++}
++
++void
++pp_frame_times_count (gsize ops,
++                      gsize passes,
++                      gsize loads)
++{
++  if (!pp_frame_times.active)
++    return;
++
++  pp_frame_times.ops += ops;
++  pp_frame_times.passes += passes;
++  pp_frame_times.loads += loads;
++}
++
++void
++pp_frame_times_finish (void)
++{
++  static const char *names[PP_FRAME_TIME_N] = {
++    "snapshot", "get-frame", "begin", "cleanup", "record", "sort", "commands", "queue-submit", "end"
++  };
++  GString *line;
++  gint64 total;
++  double n;
++  int i;
++
++  if (!pp_frame_times.active)
++    return;
++  pp_frame_times.active = FALSE;
++
++  /* Nothing had changed: no frame was drawn */
++  if (pp_frame_times.frame_stage_wall[PP_FRAME_TIME_END] == 0)
++    return;
++
++  for (i = 0; i < PP_FRAME_TIME_N; i++)
++    {
++      pp_frame_times.sum_wall[i] += pp_frame_times.frame_stage_wall[i];
++      pp_frame_times.sum_cpu[i] += pp_frame_times.frame_stage_cpu[i];
++    }
++
++  total = g_get_monotonic_time () - pp_frame_times.frame_wall;
++  pp_frame_times.total += total;
++  pp_frame_times.total_max = MAX (pp_frame_times.total_max, total);
++  pp_frame_times.frames++;
++  if (pp_frame_times.frames < pp_frame_times.every)
++    return;
++
++  n = pp_frame_times.frames;
++  line = g_string_new (NULL);
++  g_string_append_printf (line, "pp-frame-times frames=%zu draw_us mean=%.0f max=%" G_GINT64_FORMAT,
++                          pp_frame_times.frames, pp_frame_times.total / n, pp_frame_times.total_max);
++  for (i = 0; i < PP_FRAME_TIME_N; i++)
++    g_string_append_printf (line, " %s=%.0f/%.0f", names[i],
++                            pp_frame_times.sum_wall[i] / n, pp_frame_times.sum_cpu[i] / n);
++  g_string_append_printf (line, " ops=%.1f passes=%.2f loads=%.2f (stage=passed/on-cpu)",
++                          pp_frame_times.ops / n, pp_frame_times.passes / n, pp_frame_times.loads / n);
++  g_printerr ("%s\n", line->str);
++  g_string_free (line, TRUE);
++
++  memset (pp_frame_times.sum_wall, 0, sizeof (pp_frame_times.sum_wall));
++  memset (pp_frame_times.sum_cpu, 0, sizeof (pp_frame_times.sum_cpu));
++  pp_frame_times.total = pp_frame_times.total_max = 0;
++  pp_frame_times.frames = pp_frame_times.ops = pp_frame_times.passes = pp_frame_times.loads = 0;
++}
++
+ static void
+ gsk_gpu_frame_record (GskGpuFrame            *self,
+                       gint64                  timestamp,
+@@ -828,6 +963,8 @@
+ {
+   GskGpuFramePrivate *priv = gsk_gpu_frame_get_instance_private (self);
+ 
++  pp_frame_times_mark (PP_FRAME_TIME_RECORD);
++
+   gsk_gpu_frame_seal_ops (self);
+   gsk_gpu_frame_verbose_print (self, "start of frame");
+   gsk_gpu_frame_sort_ops (self);
+@@ -855,6 +992,8 @@
+       priv->storage_buffer_used = 0;
+     }
+ 
++  pp_frame_times_mark (PP_FRAME_TIME_SORT);
++
+   GSK_GPU_FRAME_GET_CLASS (self)->submit (self,
+                                           pass_type,
+                                           priv->vertex_buffer,
+@@ -878,6 +1017,8 @@
+ 
+   gsk_gpu_frame_cleanup (self);
+ 
++  pp_frame_times_mark (PP_FRAME_TIME_CLEANUP);
++
+   gsk_gpu_frame_record (self, timestamp, target, target_color_state, clip, node, viewport, texture);
+ 
+   gsk_gpu_frame_submit (self, pass_type);
+diff --git a/gsk/gpu/gskgpuframeprivate.h b/gsk/gpu/gskgpuframeprivate.h
+--- a/gsk/gpu/gskgpuframeprivate.h
++++ b/gsk/gpu/gskgpuframeprivate.h
+@@ -138,4 +138,25 @@
+ 
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC(GskGpuFrame, g_object_unref)
+ 
++/* Where the time of a frame goes: see gskgpuframe.c */
++enum {
++  PP_FRAME_TIME_SNAPSHOT,
++  PP_FRAME_TIME_GET_FRAME,
++  PP_FRAME_TIME_BEGIN,
++  PP_FRAME_TIME_CLEANUP,
++  PP_FRAME_TIME_RECORD,
++  PP_FRAME_TIME_SORT,
++  PP_FRAME_TIME_COMMANDS,
++  PP_FRAME_TIME_QUEUE_SUBMIT,
++  PP_FRAME_TIME_END,
++  PP_FRAME_TIME_N
++};
++
++void                    pp_frame_times_start                            (void);
++void                    pp_frame_times_mark                             (int                     stage);
++void                    pp_frame_times_count                            (gsize                   ops,
++                                                                         gsize                   passes,
++                                                                         gsize                   loads);
++void                    pp_frame_times_finish                           (void);
++
+ G_END_DECLS
+diff --git a/gsk/gpu/gskvulkanframe.c b/gsk/gpu/gskvulkanframe.c
+--- a/gsk/gpu/gskvulkanframe.c
++++ b/gsk/gpu/gskvulkanframe.c
+@@ -298,10 +298,15 @@
+                              GskVulkanCommandState *state,
+                              GskGpuOp              *op)
+ {
++  gsize ops = 0;
++
+   while (op)
+     {
+       op = gsk_gpu_op_vk_command (op, GSK_GPU_FRAME (frame), state);
++      ops++;
+     }
++
++  pp_frame_times_count (ops, 0, 0);
+ }
+ 
+ static void
+@@ -385,6 +390,8 @@
+ 
+   GSK_VK_CHECK (vkEndCommandBuffer, priv->vk_command_buffer);
+ 
++  pp_frame_times_mark (PP_FRAME_TIME_COMMANDS);
++
+   GSK_VK_CHECK (vkQueueSubmit, gsk_vulkan_device_get_vk_queue (device),
+                                1,
+                                &(VkSubmitInfo) {
+@@ -404,6 +411,8 @@
+                                },
+                                priv->vk_fence);
+ 
++  pp_frame_times_mark (PP_FRAME_TIME_QUEUE_SUBMIT);
++
+   gsk_semaphores_clear (&semaphores.wait_semaphores);
+   gsk_semaphore_values_clear (&semaphores.wait_semaphore_values);
+   gsk_pipeline_stages_clear (&semaphores.wait_stages);
+diff --git a/gsk/gpu/gskgpurenderpassop.c b/gsk/gpu/gskgpurenderpassop.c
+--- a/gsk/gpu/gskgpurenderpassop.c
++++ b/gsk/gpu/gskgpurenderpassop.c
+@@ -167,6 +167,8 @@
+                         .maxDepth = 1
+                     });
+ 
++  pp_frame_times_count (0, 1, self->load_op == GSK_GPU_LOAD_OP_LOAD ? 1 : 0);
++
+   vkCmdBeginRenderPass (state->vk_command_buffer,
+                         &(VkRenderPassBeginInfo) {
+                             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,

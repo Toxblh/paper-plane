@@ -1,0 +1,55 @@
+diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
+--- a/gsk/gpu/gskgpunodeprocessor.c
++++ b/gsk/gpu/gskgpunodeprocessor.c
+@@ -4272,6 +4272,42 @@
+     }
+ }
+ 
++/* The node tree is walked once for every rectangle of the region that is
++ * drawn, and what is under two of them is drawn twice: the window's
++ * background, every node that crosses from one into the other. A list that
++ * scrolls next to a scrollbar is such a region: three bands of nearly the
++ * same width, one on top of the other. When the rectangles fill their
++ * extents but for a fifth, the extents are drawn in one go.
++ * PP_GTK_PATCHES_OFF=0012 keeps the rectangles.
++ */
++static void
++pp_merge_rectangles (cairo_region_t *clip)
++{
++  static int enabled = -1;
++  cairo_rectangle_int_t extents, rect;
++  gint64 area = 0;
++  int i, n;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0012"));
++    }
++
++  n = cairo_region_num_rectangles (clip);
++  if (!enabled || n < 2)
++    return;
++
++  for (i = 0; i < n; i++)
++    {
++      cairo_region_get_rectangle (clip, i, &rect);
++      area += (gint64) rect.width * rect.height;
++    }
++  cairo_region_get_extents (clip, &extents);
++  if ((gint64) extents.width * extents.height * 4 <= area * 5)
++    cairo_region_union_rectangle (clip, &extents);
++}
++
+ void
+ gsk_gpu_node_processor_process (GskGpuFrame           *frame,
+                                 GskGpuImage           *target,
+@@ -4289,6 +4325,8 @@
+ 
+   ccs = gdk_color_state_get_rendering_color_state (target_color_state);
+ 
++  pp_merge_rectangles (clip);
++
+   if (gdk_color_state_equal (ccs, target_color_state))
+     {
+       gsk_gpu_occlusion_render_node (frame, target, target_color_state, pass_type, clip, viewport, node);

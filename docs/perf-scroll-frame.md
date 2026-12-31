@@ -256,3 +256,7 @@ between, a placeholder of the estimated height when a fling outruns the
 rows, rebinding pooled rows by difference, Pango layouts and heights kept
 by text and width across reuse, style sharing between equal rows, the chat
 list's rows.
+
+## Fourth round
+
+The draw phase against its floor is in `docs/perf-draw-floor.md`.

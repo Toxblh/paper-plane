@@ -4,7 +4,7 @@ Origin of `gtk/0001`–`0004` and `pango/0001`: contributed performance
 patches, written and measured outside this repository against GTK 4.22.3 /
 4.22.5 and Pango 1.57.1. They are copied here unchanged, except for the one
 file named `*.gtk-4.24.patch`, which is our rebase (see below).
-`gtk/0005`–`0009` are ours, written against GTK 4.24.2 from what a scroll
+`gtk/0005`–`0012` are ours, written against GTK 4.24.2 from what a scroll
 frame costs on the phone ([docs/perf-scroll-frame.md](../../docs/perf-scroll-frame.md)).
 None of them is upstream.
 
@@ -95,7 +95,11 @@ Nothing here touches system libraries. Where they are used:
   row with a photo took 25–35 ms of the frame that first showed it. With
   both, scrolling at finger speed has no frame over 16.7 ms in either chat
   (longest 12–13 ms); the picture channel is back at p50 4.4 ms, the text
-  chat keeps its gain.
+  chat keeps its gain. An image is only drawn where it was made between
+  the device pixels (the fractions of its place times the scale): a marked
+  node that comes somewhere else is drawn as it is, not resampled. The app
+  also marks the bar under the history and the parts of a row that is too
+  large as a whole (`mark_parts` in `src/utils/render_node.rs`).
 - `0009-vulkan-keep-freed-device-memory.patch`: device memory that GSK
   frees is kept (48 MiB per memory type, `PP_GTK_VK_POOL_MB`) and handed
   out again for a request of the same size, sizes rounded up to four steps
@@ -106,8 +110,38 @@ Nothing here touches system libraries. Where they are used:
   24 ms. Phone (headless), picture channel, one run each: fling frames over
   16.7 ms 74 → 59, p95 27.4 → 24.7 ms; finger-speed scroll p95 7.1 → 5.3 ms.
   No prediction was made for this one.
+- `0010-gpu-keep-pipelines.patch`: compiled shader programs (GL) and
+  pipelines (Vulkan) are kept for as long as the renderer's cache lives;
+  GSK collects them like any other cache entry after 15 s without use and
+  compiles them again in the frame that needs one. What it gives is in
+  `docs/perf-actions.md`. Both halves compile; the Vulkan one is the one
+  the phone runs.
+- `0011-gpu-frame-times.patch`: a measuring tool, off unless
+  `PP_GTK_FRAME_TIMES=N` is set. Every N drawn frames it prints one line
+  to stderr: the mean of each stage of drawing in microseconds, as time
+  that passed and as time the thread was on a CPU (where the two differ
+  the thread waited: for the GPU, the compositor or a lock), and the
+  operations, render passes and passes that load their target per frame.
+  The stages: `snapshot` (widgets to render nodes), `get-frame`, `begin`
+  (the next swapchain image), `cleanup`, `record` (render nodes to GSK
+  operations), `sort`, `commands` (Vulkan commands), `queue-submit`, `end`
+  (present). `docs/perf-draw-floor.md` is made with it.
+- `0012-gpu-draw-near-rectangular-regions-in-one-go.patch`: GSK walks the
+  node tree once for every rectangle of the region it draws, and draws
+  what lies under two of them twice. A list that scrolls beside its
+  scrollbar is a region of three bands of nearly the same width, and with
+  rows left out of the snapshot it is a band for every row. When the
+  rectangles fill their extents but for a fifth, the extents are drawn as
+  one rectangle; that pass then also starts from a clear and not from the
+  old content of the image (`loads` 1 → 0 per frame). Phone (headless),
+  scrolling at finger speed, operations per frame and work per frame p50
+  without → with: text chat 160 → 40, 5.33 → 3.67 ms; picture channel
+  115 → 86, 4.55 → 4.54 ms; chat list 154 → 110, 6.82 → 6.42 ms.
+  Predicted for the text chat from the list of operations of one frame:
+  65 → 50 operations, −0.3 ms (against the build before the rows were
+  left out of the snapshot, which had 65 and 4.13 ms).
 
-`0005`–`0009` each read the environment once: `PP_GTK_PATCHES_OFF` with the
+`0005`–`0010` and `0012` each read the environment once: `PP_GTK_PATCHES_OFF` with the
 patch's number in it (`PP_GTK_PATCHES_OFF="0006 0007"`) gives the old code
 path, for A/B on one build. One exception: the leaked font reference that
 `0006` drops stays dropped, and without the leak GTK reloads fonts more
@@ -130,6 +164,12 @@ drawn from their images and one with the same rows drawn as they are
 differ in 0.4 % of the colour values, by at most 3 of 255.
 With one image a frame added to `0008` the suite was run the same way
 again: the same result for every test, with the two patches on and off.
+With `0010` and `0011` added: the same result for every test with
+`PP_GTK_PATCHES_OFF=0010` and without (`0011` does nothing unless asked).
+With the place between the pixels added to `0008`, and `0012`: the same
+result for every test with `PP_GTK_PATCHES_OFF=0008,0012` and without.
+What `0012` does to a picture was not compared pixel by pixel: it draws
+more of the same frame, nothing else.
 
 Tried and not kept:
 
@@ -182,7 +222,7 @@ next to them on download.gnome.org):
 | Pango 1.57.1 | | | | | applies |
 | Pango 1.58.3 | | | | | applies |
 
-`0005`–`0009` apply to GTK 4.24.2, in this order after the others. They were
+`0005`–`0012` apply to GTK 4.24.2, in this order after the others. They were
 not tried on 4.22 and are not in the Flatpak manifest.
 
 A patch that does not apply must not be edited to fit without checking what
