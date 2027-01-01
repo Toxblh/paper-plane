@@ -298,6 +298,10 @@ impl Content {
         self.imp().chat_history.focus_message_entry();
     }
 
+    pub(crate) fn warm_rows(&self, message: &model::Message) {
+        self.imp().chat_history.warm_rows(message);
+    }
+
     pub(crate) fn message_entry_backspace(&self) {
         self.imp().chat_history.message_entry_backspace();
     }

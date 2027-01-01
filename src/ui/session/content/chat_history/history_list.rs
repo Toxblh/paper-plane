@@ -75,8 +75,27 @@ const POOL_WARM: usize = 24;
 const POOL_MESSAGES: usize = 160;
 /// Rows of the other pooled kinds that wait for reuse hidden, at most.
 const POOL_OTHERS: usize = 24;
-/// How long the pool outlives a list that is no longer shown.
-const POOL_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+/// Seconds the pool outlives a list that is no longer shown. A chat opened
+/// later than that makes every row anew (59–71 rows, 380–500 ms on the
+/// phone). `PAPER_PLANE_HISTORY_POOL_TTL=0` keeps the pool for good: tried,
+/// and a chat opened again then had a row placed at the height of what it
+/// showed before (a critical from GTK, a frame of 100 ms), so not the
+/// default.
+const POOL_TTL_DEFAULT: u64 = 10;
+/// Message rows made after start-up, before any chat is opened.
+const WARM_ROWS: usize = 72;
+
+/// Seconds the pool outlives a list that is no longer shown; 0: for good.
+fn pool_ttl() -> u64 {
+    static TTL: OnceLock<u64> = OnceLock::new();
+    *TTL.get_or_init(|| env_number("PAPER_PLANE_HISTORY_POOL_TTL").map_or(POOL_TTL_DEFAULT, |value| value.max(0.0) as u64))
+}
+
+/// `PAPER_PLANE_HISTORY_WARM=0`: no rows are made before a chat is opened.
+fn warm_rows() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_number("PAPER_PLANE_HISTORY_WARM").is_none_or(|value| value != 0.0))
+}
 /// Rows this many viewport heights above and below the screen are mapped
 /// too. A mapped row loads what it shows (pictures are decoded, covers and
 /// previews fetched), so that is done when it scrolls in, and a row that
@@ -1790,8 +1809,11 @@ mod imp {
             if let Some(timer) = self.pool_timer.take() {
                 timer.remove();
             }
+            if pool_ttl() == 0 {
+                return;
+            }
             let timer = glib::timeout_add_local_once(
-                POOL_TTL,
+                std::time::Duration::from_secs(pool_ttl()),
                 clone!(
                     #[weak(rename_to = obj)]
                     self.obj(),
@@ -1808,6 +1830,50 @@ mod imp {
                 ),
             );
             self.pool_timer.replace(Some(timer));
+        }
+
+        /// Makes one message row out of `sample` (an item of a history, of
+        /// any chat) and puts it with the hidden spare ones: made, bound
+        /// once so that it has its content widget and its styles, measured,
+        /// unbound. Returns whether more are wanted.
+        pub(super) fn warm_one(&self, sample: &glib::Object) -> bool {
+            let have = self.resting.borrow().get(&RowKind::Message).map_or(0, VecDeque::len)
+                + self.pool.borrow().get(&RowKind::Message).map_or(0, Vec::len)
+                + self.fresh.borrow().len()
+                + self.rows.borrow().len();
+            if have >= WARM_ROWS || !spares() || RowKind::of(sample) != RowKind::Message {
+                return false;
+            }
+            let start = glib::monotonic_time();
+            let item = HistoryListItem::new();
+            log_children("new");
+            item.set_child_visible(false);
+            item.insert_before(&self.host(), gtk::Widget::NONE);
+            let settle = settle_rows();
+            if settle {
+                // SAFETY: the data is only looked at for being there.
+                unsafe { item.set_data(RESIZE_STOP, true) };
+            }
+            item.row().set_item(Some(sample.clone()));
+            let settled = settle && item.activate_action(SETTLE, None).is_ok();
+            let lane = match self.lane.get() {
+                lane if lane > 0 => lane,
+                _ => self.obj().root().map_or(0, |root| root.width()).clamp(1, LANE_WIDTH),
+            };
+            let (_, height, _, _) = item.measure(gtk::Orientation::Vertical, lane);
+            if settled {
+                item.allocate(lane, height.max(0), -1, None);
+            }
+            if settle {
+                // SAFETY: set above, as a `bool`.
+                unsafe { item.steal_data::<bool>(RESIZE_STOP) };
+            }
+            item.row().unbind();
+            self.rest(item, RowKind::Message);
+            if frame_log() {
+                eprintln!("pp-warm t={start} us={} have={}", glib::monotonic_time() - start, have + 1);
+            }
+            true
         }
 
         /// The position of an item to make a spare message row with, when
@@ -2844,6 +2910,33 @@ impl Default for HistoryList {
 impl HistoryList {
     pub(crate) fn model(&self) -> Option<gio::ListModel> {
         self.imp().model.borrow().as_ref().map(|(model, _)| model.clone())
+    }
+
+    /// Makes spare message rows out of `sample` while nothing else is
+    /// going on, one a turn of the main loop, so that the first chat that
+    /// is opened finds its rows made (see `warm_one`).
+    pub(crate) fn warm_pool(&self, sample: &glib::Object) {
+        if !warm_rows() {
+            return;
+        }
+        let sample = sample.clone();
+        glib::idle_add_local_full(
+            glib::Priority::LOW,
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    // Not while a chat is open: its own rows come first.
+                    if obj.imp().model.borrow().is_some() || !obj.imp().warm_one(&sample) {
+                        glib::ControlFlow::Break
+                    } else {
+                        glib::ControlFlow::Continue
+                    }
+                }
+            ),
+        );
     }
 
     pub(crate) fn set_model(&self, model: Option<&impl IsA<gio::ListModel>>) {

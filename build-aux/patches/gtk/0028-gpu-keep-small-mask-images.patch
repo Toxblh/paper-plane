@@ -1,0 +1,172 @@
+The image of a small mask node is kept
+
+A symbolic icon is its paths used as the mask of its colour. The paths
+are drawn into an image of their own every time the icon is drawn: a
+render pass an icon, 8 of the 20 passes of a frame that draws a whole
+page on the phone, and the same in any frame that draws a header, a bar
+or a menu. A mask node of at most 64x64 logical pixels is now kept as an
+image like a node marked "pp-cache" (0008), found by the node (which stays
+while its widget is not drawn again) and the place between the device
+pixels: the pass is paid once, the icon is one quad after that. Such an
+image is made in the frame that first draws the node, whatever else that
+frame makes. PP_GTK_PATCHES_OFF=0028: drawn as before.
+
+diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
+--- a/gsk/gpu/gskgpunodeprocessor.c
++++ b/gsk/gpu/gskgpunodeprocessor.c
+@@ -2597,6 +2597,9 @@
+   g_object_unref (child_image);
+ }
+ 
++static gboolean pp_add_small_mask_node (GskGpuRenderPass *self,
++                                        GskRenderNode    *node);
++
+ static void
+ gsk_gpu_node_processor_add_mask_node (GskGpuRenderPass *self,
+                                       GskRenderNode       *node)
+@@ -2606,6 +2609,9 @@
+   graphene_rect_t bounds, mask_rect;
+   GskMaskMode mask_mode;
+ 
++  if (pp_add_small_mask_node (self, node))
++    return;
++
+   source_child = gsk_mask_node_get_source (node);
+   mask_child = gsk_mask_node_get_mask (node);
+   mask_mode = gsk_mask_node_get_mask_mode (node);
+@@ -4013,16 +4019,15 @@
+   return TRUE;
+ }
+ 
++static gboolean pp_add_cached (GskGpuRenderPass *self,
++                               GskRenderNode    *child,
++                               gboolean          near,
++                               gboolean          small);
++
+ static gboolean
+ pp_add_cached_node (GskGpuRenderPass *self,
+                     GskRenderNode    *node)
+ {
+-  GskRenderNode *child;
+-  GskGpuCache *cache;
+-  GHashTable *table;
+-  PpCachedNode *entry;
+-  float phase_x, phase_y;
+-  gpointer key;
+   gboolean near = FALSE;
+ 
+   if (!pp_node_cache_enabled ())
+@@ -4035,7 +4040,50 @@
+       near = TRUE;
+     }
+ 
+-  child = gsk_debug_node_get_child (node);
++  return pp_add_cached (self, gsk_debug_node_get_child (node), near, FALSE);
++}
++
++/* A mask node of the size of an icon is kept as an image too. A symbolic
++ * icon is its paths, used as the mask of its colour: the paths are drawn
++ * into an image of their own every time the icon is drawn, a render pass
++ * an icon (13-16 of the 20 passes of a frame that draws a whole page on the
++ * phone). The node stays the same while the widget is not drawn again, so
++ * its image is found by it like that of a marked node, and the icon is one
++ * quad. Not limited to one image a frame: making it costs the pass the icon
++ * cost anyway. PP_GTK_PATCHES_OFF=0028: drawn as before. */
++static GskRenderNode *pp_small_mask_making = NULL;
++
++static gboolean
++pp_add_small_mask_node (GskGpuRenderPass *self,
++                        GskRenderNode    *node)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0028"));
++    }
++  if (!enabled || !pp_node_cache_enabled () ||
++      node == pp_small_mask_making ||
++      node->bounds.size.width * node->bounds.size.height > 64 * 64)
++    return FALSE;
++
++  return pp_add_cached (self, node, FALSE, TRUE);
++}
++
++static gboolean
++pp_add_cached (GskGpuRenderPass *self,
++               GskRenderNode    *child,
++               gboolean          near,
++               gboolean          small)
++{
++  GskGpuCache *cache;
++  GHashTable *table;
++  PpCachedNode *entry;
++  float phase_x, phase_y;
++  gpointer key;
++
+   cache = gsk_gpu_device_get_cache (gsk_gpu_frame_get_device (self->frame));
+   table = pp_node_cache_table (cache, TRUE);
+ 
+@@ -4071,25 +4119,47 @@
+ 
+       /* One image a frame: the frame that makes it draws the child and
+        * then the image. The others are drawn as they are this time. */
+-      if (last_image == gsk_gpu_frame_get_timestamp (self->frame))
++      if (!small)
+         {
+-          pp_cache_trace[2]++;
+-          return FALSE;
++          if (last_image == gsk_gpu_frame_get_timestamp (self->frame))
++            {
++              pp_cache_trace[2]++;
++              return FALSE;
++            }
++          last_image = gsk_gpu_frame_get_timestamp (self->frame);
+         }
+-      last_image = gsk_gpu_frame_get_timestamp (self->frame);
+ 
+       if (!gsk_rect_snap_to_grid_grow (&child->bounds, &self->scale, &self->offset, &clip))
+         return FALSE;
+-      /* The frame keeps track of the node it is in */
+-      gsk_gpu_frame_start_node (self->frame, child, 0);
+-      image = gsk_gpu_get_node_as_image_via_offscreen (self->frame,
+-                                                       0,
+-                                                       self->ccs,
+-                                                       &clip,
+-                                                       &self->scale,
+-                                                       child,
+-                                                       &tex_rect);
+-      gsk_gpu_frame_end_node (self->frame);
++      /* The frame keeps track of the node it is in; a mask node is
++       * already the one it is in */
++      if (!small)
++        gsk_gpu_frame_start_node (self->frame, child, 0);
++      if (small)
++        {
++          /* drawing it into the image comes by here again */
++          GskRenderNode *outer = pp_small_mask_making;
++
++          pp_small_mask_making = child;
++          image = gsk_gpu_get_node_as_image_via_offscreen (self->frame,
++                                                           0,
++                                                           self->ccs,
++                                                           &clip,
++                                                           &self->scale,
++                                                           child,
++                                                           &tex_rect);
++          pp_small_mask_making = outer;
++        }
++      else
++        image = gsk_gpu_get_node_as_image_via_offscreen (self->frame,
++                                                         0,
++                                                         self->ccs,
++                                                         &clip,
++                                                         &self->scale,
++                                                         child,
++                                                         &tex_rect);
++      if (!small)
++        gsk_gpu_frame_end_node (self->frame);
+       if (image == NULL)
+         return FALSE;
+ 

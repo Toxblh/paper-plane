@@ -943,6 +943,14 @@ impl ChatHistory {
         self.imp().chat_action_bar.focus_message_entry();
     }
 
+    /// Rows for the first chat that will be opened, made out of `message`
+    /// while the application is idle after start-up.
+    pub(crate) fn warm_rows(&self, message: &model::Message) {
+        if let Some(list) = self.imp().history_list.get() {
+            list.warm_pool(model::ChatHistoryItem::for_message(message.clone()).upcast_ref());
+        }
+    }
+
     pub(crate) fn message_entry_backspace(&self) {
         self.imp().chat_action_bar.message_entry_backspace();
     }

@@ -389,6 +389,7 @@ mod imp {
             self.obj().setup_saved_messages_action();
             calls::setup(&self.obj());
             server_prompts::setup(&self.obj());
+            self.obj().warm_history_rows();
         }
 
         fn dispose(&self) {
@@ -428,6 +429,42 @@ const PICKER_MIN_WIDTH: i32 = 260;
 const PICKER_MAX_WIDTH: i32 = 560;
 
 impl Session {
+    /// Some time after start-up, when the chat list is there: has the
+    /// history make its rows out of a text message of one of the first
+    /// chats, so that the first chat opened finds them made.
+    fn warm_history_rows(&self) {
+        let tries = Cell::new(0u32);
+        glib::timeout_add_local(
+            std::time::Duration::from_millis(1500),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    tries.set(tries.get() + 1);
+                    let sample = obj.model().and_then(|session| {
+                        let chats = session.main_chat_list();
+                        (0..chats.n_items().min(30))
+                            .filter_map(|index| chats.item(index).and_downcast::<model::ChatListItem>())
+                            .filter_map(|item| item.chat().and_then(|chat| chat.last_message()))
+                            .find(|message| {
+                                matches!(message.content().0, tdlib::enums::MessageContent::MessageText(_))
+                            })
+                    });
+                    match sample {
+                        Some(message) => {
+                            obj.imp().content.warm_rows(&message);
+                            glib::ControlFlow::Break
+                        }
+                        None if tries.get() < 20 => glib::ControlFlow::Continue,
+                        None => glib::ControlFlow::Break,
+                    }
+                }
+            ),
+        );
+    }
+
     pub(crate) fn model(&self) -> Option<model::ClientStateSession> {
         self.imp().model.upgrade()
     }
