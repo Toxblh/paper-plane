@@ -1,0 +1,141 @@
+Count the nodes drawn into images of their own
+
+PP_GTK_OFFSCREEN_TRACE=N prints, every N nodes that were drawn into an
+image of their own (a render pass each), how many of which node type with
+their mean size, and what became of the marked nodes of 0008 meanwhile:
+shown by their image, image made, drawn as they are because a frame makes
+one image. PP_GTK_OFFSCREEN_DUMP=N prints, for N small ones, who asked and
+the node as text. Off unless asked for.
+
+diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
+--- a/gsk/gpu/gskgpunodeprocessor.c
++++ b/gsk/gpu/gskgpunodeprocessor.c
+@@ -2,6 +2,8 @@
+ 
+ #include "gskgpunodeprocessorprivate.h"
+ 
++#include <execinfo.h>
++
+ #include "gskgpuarithmeticopprivate.h"
+ #include "gskgpuborderopprivate.h"
+ #include "gskgpuboxshadowopprivate.h"
+@@ -442,6 +444,85 @@
+   gsk_gpu_frame_end_node (self->frame);
+ }
+ 
++/* PP_GTK_OFFSCREEN_TRACE=N: every N nodes drawn into an image of their own
++ * (a render pass each), a line with how many of which node type and their
++ * mean size in logical pixels, and what pp_add_cached_node() did with the
++ * marked nodes meanwhile. */
++static gsize pp_cache_trace[3];
++
++static void
++pp_offscreen_trace (const char            *type,
++                    const graphene_rect_t *bounds)
++{
++  static int every = -1;
++  static struct { const char *type; gsize n; double px; } seen[24];
++  static gsize total = 0;
++  GString *line;
++  int i;
++
++  if (G_UNLIKELY (every < 0))
++    {
++      const char *env = g_getenv ("PP_GTK_OFFSCREEN_TRACE");
++      every = env ? MAX (atoi (env), 0) : 0;
++    }
++  if (every == 0)
++    return;
++
++  for (i = 0; i < 23 && seen[i].type != NULL && seen[i].type != type; i++)
++    ;
++  seen[i].type = type;
++  seen[i].n++;
++  seen[i].px += bounds->size.width * bounds->size.height;
++  if (++total < (gsize) every)
++    return;
++
++  line = g_string_new ("pp-offscreen");
++  for (i = 0; i < 24 && seen[i].type != NULL; i++)
++    g_string_append_printf (line, " %s=%zu/%.0f", seen[i].type, seen[i].n, seen[i].px / seen[i].n);
++  g_string_append_printf (line, " marked: image=%zu made=%zu drawn=%zu",
++                          pp_cache_trace[0], pp_cache_trace[1], pp_cache_trace[2]);
++  g_printerr ("%s\n", line->str);
++  g_string_free (line, TRUE);
++  memset (seen, 0, sizeof (seen));
++  memset (pp_cache_trace, 0, sizeof (pp_cache_trace));
++  total = 0;
++}
++
++/* PP_GTK_OFFSCREEN_DUMP=N: for N such nodes of under 1000 logical pixels,
++ * skipping the first 200, who asked (return addresses, for addr2line) and
++ * the start of the node as text. */
++static void
++pp_offscreen_dump (GskRenderNode         *node,
++                   const graphene_rect_t *bounds)
++{
++  static int left = -1, skip = 200;
++  void *frames[12];
++  GBytes *bytes;
++  int n;
++
++  if (G_UNLIKELY (left < 0))
++    {
++      const char *env = g_getenv ("PP_GTK_OFFSCREEN_DUMP");
++      left = env ? MAX (atoi (env), 0) : 0;
++    }
++  if (left == 0 || bounds->size.width * bounds->size.height > 1000)
++    return;
++  if (skip > 0)
++    {
++      skip--;
++      return;
++    }
++  left--;
++
++  g_printerr ("pp-offscreen-dump %s %.0fx%.0f\n", g_type_name_from_instance ((GTypeInstance *) node),
++              bounds->size.width, bounds->size.height);
++  n = backtrace (frames, 12);
++  backtrace_symbols_fd (frames, n, 2);
++  bytes = gsk_render_node_serialize (node);
++  g_printerr ("%.*s\npp-offscreen-dump-end\n", (int) MIN (g_bytes_get_size (bytes), 700), (const char *) g_bytes_get_data (bytes, NULL));
++  g_bytes_unref (bytes);
++}
++
+ static GskGpuImage *
+ gsk_gpu_get_node_as_image_via_offscreen (GskGpuFrame           *frame,
+                                          GskGpuAsImageFlags     flags,
+@@ -453,6 +534,8 @@
+ {
+   GskGpuImage *result;
+ 
++  pp_offscreen_trace (g_type_name_from_instance ((GTypeInstance *) node), clip_bounds);
++  pp_offscreen_dump (node, clip_bounds);
+   GSK_DEBUG (FALLBACK, "Offscreening node '%s'", g_type_name_from_instance ((GTypeInstance *) node));
+   result = gsk_gpu_node_processor_create_offscreen (frame,
+                                                     ccs,
+@@ -3989,7 +4072,10 @@
+       /* One image a frame: the frame that makes it draws the child and
+        * then the image. The others are drawn as they are this time. */
+       if (last_image == gsk_gpu_frame_get_timestamp (self->frame))
+-        return FALSE;
++        {
++          pp_cache_trace[2]++;
++          return FALSE;
++        }
+       last_image = gsk_gpu_frame_get_timestamp (self->frame);
+ 
+       if (!gsk_rect_snap_to_grid_grow (&child->bounds, &self->scale, &self->offset, &clip))
+@@ -4025,10 +4111,12 @@
+       gsk_gpu_cached_use ((GskGpuCached *) entry);
+       if (!near)
+         pp_node_cache_trim (table, (GskGpuCached *) entry);
++      pp_cache_trace[1]++;
+     }
+   else
+     {
+       gsk_gpu_cached_use ((GskGpuCached *) entry);
++      pp_cache_trace[0]++;
+     }
+ 
+   gsk_gpu_node_processor_image_op (self,

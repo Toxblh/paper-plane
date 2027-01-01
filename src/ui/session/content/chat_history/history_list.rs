@@ -1180,7 +1180,7 @@ mod imp {
                     allocated += 1;
                 }
                 let transform = gsk::Transform::new().translate(&graphene::Point::new(x, y));
-                item.allocate(lane, row_height, -1, Some(transform));
+                self.allocate_item(item, lane, row_height, transform);
             }
             self.near.set(range.unwrap_or((0, 0)));
             if changed && let Some(canvas) = self.canvas.get() {
@@ -1208,7 +1208,7 @@ mod imp {
             for item in near {
                 let (y, height) = item.imp().placed.get();
                 let transform = gsk::Transform::new().translate(&graphene::Point::new(x, y));
-                item.allocate(lane, height as i32, -1, Some(transform));
+                self.allocate_item(&item, lane, height as i32, transform);
             }
         }
 
@@ -1401,7 +1401,7 @@ mod imp {
                     self.add_stats(|stats| stats.allocated += 1);
                 }
                 let transform = gsk::Transform::new().translate(&graphene::Point::new(x, y));
-                item.allocate(lane, height, -1, Some(transform));
+                self.allocate_item(&item, lane, height, transform);
                 canvas.queue_draw();
                 if prepare {
                     self.draw_ahead(canvas, &item);
@@ -1679,6 +1679,20 @@ mod imp {
                 });
             }
             Some((item, height))
+        }
+
+        /// Gives a row its place. The height is the one the window keeps
+        /// for it; a row that asked for a resize since (GTK then has no
+        /// size for it, and says so when it is allocated unasked) is
+        /// measured here, and if it is another height now, all rows are
+        /// measured again in the next layout. Otherwise GTK answers from
+        /// what it remembers.
+        fn allocate_item(&self, item: &HistoryListItem, lane: i32, height: i32, transform: gsk::Transform) {
+            let (minimum, natural, _, _) = item.measure(gtk::Orientation::Vertical, lane.max(1));
+            if natural.max(0) != height && !self.remeasure.replace(true) {
+                self.obj().queue_allocate();
+            }
+            item.allocate(lane, height.max(minimum), -1, Some(transform));
         }
 
         fn measure_item(&self, item: &HistoryListItem) -> i32 {
@@ -2298,6 +2312,8 @@ mod imp {
                     canvas.queue_draw();
                 }
                 let transform = gsk::Transform::new().translate(&graphene::Point::new(0.0, shift));
+                // A row that asks for a resize asks the canvas too.
+                let _ = canvas.measure(gtk::Orientation::Horizontal, -1);
                 canvas.allocate(width, height, -1, Some(transform));
                 if self.place_pending.get() {
                     self.place_rows();
@@ -2366,7 +2382,7 @@ mod imp {
                 }
                 imp.parked.set(idle);
                 let transform = gsk::Transform::new().translate(&graphene::Point::new(x, y));
-                item.allocate(lane, row_height, -1, Some(transform));
+                self.allocate_item(item, lane, row_height, transform);
             }
 
             let at_edge = {

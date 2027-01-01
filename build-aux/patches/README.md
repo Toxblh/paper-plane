@@ -308,7 +308,20 @@ Nothing here touches system libraries. Where they are used:
   summed the pixels of every entry at every eviction; it keeps a running
   total. Nothing measurable at the cache's present size.
 
-`0005`–`0010`, `0012`, `0013`, `0015`, `0016`, `0017` and `0019`–`0025` each read the environment once: `PP_GTK_PATCHES_OFF` with the
+- `0026-gpu-sliding-page-image.patch`: a debug node named `pp-cache-near`
+  is a whole page in a transition. It gets one image, made where it is
+  first seen, and that image is drawn at any other place on its own
+  device pixels; such images do not count against the limit of `0008`
+  and go a second after they were last drawn, when a new one is made.
+  The app names the two pages of the session so while they slide
+  (`PaplSlidePage`). Frames over 4 ms when a chat is left 7–15 → 2–6. Two
+  earlier forms of this patch did nothing and were dropped, see the
+  eleventh round in `docs/perf-scroll-frame.md`.
+- `0027-gpu-offscreen-count.patch`: `PP_GTK_OFFSCREEN_TRACE=N` prints
+  which node types were drawn into images of their own,
+  `PP_GTK_OFFSCREEN_DUMP=N` who asked for N small ones and the node.
+
+`0005`–`0010`, `0012`, `0013`, `0015`, `0016`, `0017` and `0019`–`0026` each read the environment once: `PP_GTK_PATCHES_OFF` with the
 patch's number in it (`PP_GTK_PATCHES_OFF="0006 0007"`) gives the old code
 path, for A/B on one build. One exception: the leaked font reference that
 `0006` drops stays dropped, and without the leak GTK reloads fonts more
@@ -353,6 +366,9 @@ of.
 With the reworked `0019` and `0025`, with `0023`, with `0024`, each on
 and off (`PP_GTK_PATCHES_OFF=0019,0025`, `=0023`, `=0024`): 0 of the 9296
 tests changed, three times.
+With `0026` on and off (`PP_GTK_PATCHES_OFF=0026`): 0 of the 9296 tests
+changed (the suite has no node named `pp-cache-near`; what it does was
+compared on the phone).
 With `0018`–`0020`: the same result for every one of the 9296 tests with
 `PP_GTK_PATCHES_OFF=0019,0020` and without (8729 pass). A first run had
 four tests crash that pass without the patches (`empty-debug`, GL and

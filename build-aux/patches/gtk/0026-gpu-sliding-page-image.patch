@@ -1,0 +1,179 @@
+A page that slides is drawn from one image
+
+Every frame of a page transition (a navigation view, a sheet over a page)
+draws both pages whole: 180-260 operations and 20-25 render passes on the
+phone, 5-6 ms, where a frame of a scrolling list has 50 and two. A debug
+node named "pp-cache-near" says that its child is such a page: it gets one
+image, like a node named "pp-cache" (0008), made where it is first seen on
+a quarter of a device pixel, and at any other place that image is drawn,
+on the device pixels it was made for (up to half a device pixel from where
+the page is, not resampled). These images are as large as the window, so
+they do not count against the limit of the others; those not drawn for a
+second go when a new one is made. PP_GTK_PATCHES_OFF=0026: such a node is
+drawn as it is.
+
+diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
+--- a/gsk/gpu/gskgpunodeprocessor.c
++++ b/gsk/gpu/gskgpunodeprocessor.c
+@@ -3659,6 +3659,8 @@
+   gpointer key;
+   /* The pixels that pp_node_cache_pixels holds for this one. */
+   gsize counted;
++  /* Of a node named "pp-cache-near", see pp_add_cached_node() */
++  gboolean near;
+ } PpCachedNode;
+ 
+ void pp_frame_times_image (gsize pixels);
+@@ -3832,6 +3834,102 @@
+   seen->origin = GRAPHENE_POINT_INIT (x - floorf (x), y - floorf (y));
+ }
+ 
++/* A debug node with the message "pp-cache-near" is one whose child is there
++ * for a short while and moves over any place: a whole page while it slides.
++ * It has one image, made where it is first seen on a quarter of a device
++ * pixel, and anywhere else that image is drawn, on the device pixels it was
++ * made for: the page is shown up to half a device pixel from where it is,
++ * not resampled. These images are as large as the window, so they do not
++ * count against the limit of the others (they would push the rows' images
++ * out); instead, those not drawn for a second go when a new one is made.
++ * PP_GTK_PATCHES_OFF=0026: such a node is drawn as it is. */
++static gboolean
++pp_node_cache_near_enabled (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0026"));
++    }
++
++  return enabled;
++}
++
++static void
++pp_node_cache_drop_near (GHashTable *table,
++                         gint64      timestamp)
++{
++  GHashTableIter iter;
++  gpointer value;
++  GSList *old = NULL;
++
++  g_hash_table_iter_init (&iter, table);
++  while (g_hash_table_iter_next (&iter, NULL, &value))
++    {
++      PpCachedNode *entry = value;
++
++      if (entry->near && ((GskGpuCached *) entry)->timestamp + G_USEC_PER_SEC < timestamp)
++        old = g_slist_prepend (old, entry);
++    }
++  g_slist_free_full (old, (GDestroyNotify) gsk_gpu_cached_free);
++}
++
++/* @phase_x and @phase_y: where the node lies, in quarters of a device pixel */
++static gboolean
++pp_add_cached_node_near (GskGpuRenderPass *self,
++                         GskRenderNode    *child,
++                         GHashTable       *table,
++                         float             phase_x,
++                         float             phase_y)
++{
++  PpCachedNode *best = NULL;
++  float best_dx = 0, best_dy = 0, best_d = G_MAXFLOAT;
++  graphene_rect_t rect;
++  int i;
++
++  for (i = 0; i < 16; i++)
++    {
++      PpCachedNode *entry = g_hash_table_lookup (table, (guint8 *) child + i);
++      float dx, dy;
++
++      if (entry == NULL ||
++          !graphene_size_equal (&entry->scale, &self->scale) ||
++          !gdk_color_state_equal (entry->ccs, self->ccs))
++        continue;
++
++      /* from here to the place that image was made for, in device pixels,
++       * the short way */
++      dx = ((i % 4) - phase_x) / 4;
++      dy = ((i / 4) - phase_y) / 4;
++      dx -= roundf (dx);
++      dy -= roundf (dy);
++      if (fabsf (dx) + fabsf (dy) < best_d)
++        {
++          best_d = fabsf (dx) + fabsf (dy);
++          best_dx = dx;
++          best_dy = dy;
++          best = entry;
++        }
++    }
++  if (best == NULL)
++    return FALSE;
++
++  gsk_gpu_cached_use ((GskGpuCached *) best);
++  rect = best->tex_rect;
++  rect.origin.x += best_dx / self->scale.width;
++  rect.origin.y += best_dy / self->scale.height;
++  gsk_gpu_node_processor_image_op (self,
++                                   best->image,
++                                   best->ccs,
++                                   GSK_GPU_SAMPLER_DEFAULT,
++                                   &rect,
++                                   &rect);
++
++  return TRUE;
++}
++
+ static gboolean
+ pp_add_cached_node (GskGpuRenderPass *self,
+                     GskRenderNode    *node)
+@@ -3842,10 +3940,17 @@
+   PpCachedNode *entry;
+   float phase_x, phase_y;
+   gpointer key;
++  gboolean near = FALSE;
+ 
+-  if (!g_str_equal (gsk_debug_node_get_message (node), "pp-cache") ||
+-      !pp_node_cache_enabled ())
++  if (!pp_node_cache_enabled ())
+     return FALSE;
++  if (g_strcmp0 (gsk_debug_node_get_message (node), "pp-cache") != 0)
++    {
++      if (g_strcmp0 (gsk_debug_node_get_message (node), "pp-cache-near") != 0 ||
++          !pp_node_cache_near_enabled ())
++        return FALSE;
++      near = TRUE;
++    }
+ 
+   child = gsk_debug_node_get_child (node);
+   cache = gsk_gpu_device_get_cache (gsk_gpu_frame_get_device (self->frame));
+@@ -3860,6 +3965,8 @@
+   phase_y = self->offset.y * self->scale.height;
+   phase_x = (phase_x - floorf (phase_x)) * 4;
+   phase_y = (phase_y - floorf (phase_y)) * 4;
++  if (near && pp_add_cached_node_near (self, child, table, phase_x, phase_y))
++    return TRUE;
+   if (fabsf (phase_x - roundf (phase_x)) > 0.04f || fabsf (phase_y - roundf (phase_y)) > 0.04f)
+     return FALSE;
+   key = (guint8 *) child + (((int) roundf (phase_x)) % 4) + 4 * (((int) roundf (phase_y)) % 4);
+@@ -3907,11 +4014,17 @@
+       entry->scale = self->scale;
+       entry->tex_rect = tex_rect;
+       entry->key = key;
+-      ((GskGpuCached *) entry)->pixels = gsk_gpu_image_get_width (image) * gsk_gpu_image_get_height (image);
++      entry->near = near;
++      entry->counted = 0;
++      if (near)
++        pp_node_cache_drop_near (table, gsk_gpu_frame_get_timestamp (self->frame));
++      else
++        ((GskGpuCached *) entry)->pixels = gsk_gpu_image_get_width (image) * gsk_gpu_image_get_height (image);
+       g_hash_table_insert (table, key, entry);
+-      pp_frame_times_image (((GskGpuCached *) entry)->pixels);
++      pp_frame_times_image (gsk_gpu_image_get_width (image) * gsk_gpu_image_get_height (image));
+       gsk_gpu_cached_use ((GskGpuCached *) entry);
+-      pp_node_cache_trim (table, (GskGpuCached *) entry);
++      if (!near)
++        pp_node_cache_trim (table, (GskGpuCached *) entry);
+     }
+   else
+     {

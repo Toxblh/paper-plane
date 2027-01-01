@@ -154,6 +154,8 @@ mod imp {
         pub(super) shown: OnceCell<gio::ListStore>,
         /// The search whose results `shown` holds.
         pub(super) shown_generation: Cell<u64>,
+        /// The search whose places are being added a few a frame.
+        pub(super) filling: Cell<Option<u64>>,
         /// The pending update of `shown`, and the list and search it is for.
         pub(super) show_source: RefCell<Option<glib::SourceId>>,
         pub(super) show_pending: RefCell<Option<(gio::ListStore, u64)>>,
@@ -269,6 +271,22 @@ const MIN_ROW_HEIGHT: usize = 32;
 /// Places the list is given at once whatever its height (it has none
 /// before the page is first shown).
 const FILL_MIN: usize = 24;
+
+/// Up to this many places are added a few a turn; the list keeps no more
+/// rows than that for a view of a phone or a sidebar.
+const PLACES_IN_STEPS: usize = 96;
+
+/// Places added in one turn while the list does not fill its view yet.
+/// `PAPER_PLANE_SEARCH_FILL_STEP=0`: all of them at once.
+fn fill_step() -> usize {
+    static STEP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *STEP.get_or_init(|| {
+        std::env::var("PAPER_PLANE_SEARCH_FILL_STEP")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(3)
+    })
+}
 
 /// How many chats each suggestion section of the empty search page shows.
 const EMPTY_QUERY_SUGGESTIONS: i32 = 8;
@@ -440,7 +458,10 @@ impl Search {
         let _span = utils::frame_log::span("search.show");
         let new = list.snapshot();
         let had = shown.n_items() as usize;
-        if had > 0 {
+        let filling = imp.filling.replace(None) == Some(generation);
+        if filling {
+            // The same search, adding places: counted when it began.
+        } else if had > 0 {
             ui::kept::hit(ui::kept::Kind::SearchRows);
         } else {
             ui::kept::miss(ui::kept::Kind::SearchRows);
@@ -458,14 +479,27 @@ impl Search {
             // shows. So the list gets enough places to fill the view now
             // and the others after it has been laid out.
             let fill = (imp.results_view.height().max(0) as usize / MIN_ROW_HEIGHT + 4).max(FILL_MIN);
-            let upto = if had >= fill {
+            // And those places a few at a time, between frames: each is a
+            // row made, 3 ms on the phone. The list keeps rows for what it
+            // reckons fills the view and makes them in the call that adds
+            // the items: 24 places at once were one frame of 57–78 ms at
+            // the first letter, and the rest, two frames later, one of
+            // 94 ms (the list reckons with its lowest row).
+            let step = fill_step();
+            let upto = if step == 0 {
+                if had >= fill { new.len() } else { new.len().min(fill) }
+            } else if had >= PLACES_IN_STEPS {
                 new.len()
+            } else if had >= fill {
+                new.len().min(had + 2 * step)
             } else {
-                new.len().min(fill)
+                new.len().min(had + step)
             };
             let slots: Vec<Slot> = new[had..upto].iter().map(Slot::new).collect();
             shown.extend_from_slice(&slots);
-            if upto < new.len() {
+            if upto < new.len() && step > 0 {
+                self.show_more_between_frames(list, generation);
+            } else if upto < new.len() {
                 self.show_rest_after_layout(list, generation);
             }
         } else if new.len() < had {
@@ -476,6 +510,39 @@ impl Search {
             imp.results_view
                 .scroll_to(0, gtk::ListScrollFlags::NONE, None);
         }
+    }
+
+    /// Calls [`Self::show_results`] again after the frame that shows the
+    /// places the list has now, for the next few.
+    fn show_more_between_frames(&self, list: &gio::ListStore, generation: u64) {
+        // A tick is in a frame; an idle source started from it runs after
+        // that frame's drawing (it is below the frame clock), one turn a
+        // frame.
+        self.add_tick_callback(clone!(
+            #[strong]
+            list,
+            move |obj, _| {
+                glib::idle_add_local_full(
+                    glib::Priority::DEFAULT_IDLE,
+                    clone!(
+                        #[weak]
+                        obj,
+                        #[strong]
+                        list,
+                        #[upgrade_or]
+                        glib::ControlFlow::Break,
+                        move || {
+                            if !obj.is_stale(generation) {
+                                obj.imp().filling.set(Some(generation));
+                                obj.show_results(&list, generation);
+                            }
+                            glib::ControlFlow::Break
+                        }
+                    ),
+                );
+                glib::ControlFlow::Break
+            }
+        ));
     }
 
     /// Calls [`Self::show_results`] again once the list has been laid out

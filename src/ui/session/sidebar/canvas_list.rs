@@ -1040,7 +1040,11 @@ mod imp {
                 perf::count(perf::Stat::CellMove);
             }
             let transform = gsk::Transform::new().translate(&graphene::Point::new(0.0, y));
-            cell.allocate(width, height, -1, Some(transform));
+            // A cell that asked for a resize since its height was taken has
+            // no size GTK knows of: measured here (an answer from memory
+            // otherwise), and the layout that follows takes a new height.
+            let (minimum, ..) = cell.measure(gtk::Orientation::Vertical, width);
+            cell.allocate(width, height.max(minimum), -1, Some(transform));
         }
 
         /// Gives every cell of the band the place it has now.
@@ -1224,6 +1228,7 @@ mod imp {
                 None => (self.origin.get() - value.floor()) as f32,
             };
             let transform = gsk::Transform::new().translate(&graphene::Point::new(0.0, shift));
+            let _ = self.canvas().measure(gtk::Orientation::Horizontal, -1);
             self.canvas().allocate(width, height, -1, Some(transform));
             if let Some(hadjustment) = self.hadjustment.borrow().as_ref() {
                 let width = f64::from(width);
