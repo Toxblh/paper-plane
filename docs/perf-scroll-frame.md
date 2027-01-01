@@ -568,3 +568,104 @@ Distance to the floor, p50 in ms:
   images, the scroll bar's fade.
 - Opening a chat and an incoming message.
 
+## Eighth round: the frames over 4 ms
+
+The measure of this round is the number of frames over 4 ms and over
+16.7 ms, not the median. Each such frame of a fling and of the finger
+bench was taken apart first: `PP_GTK_FRAME_SLOW` (GTK patch `0018`)
+prints the stages of a slow frame, `PAPER_PLANE_HISTORY_FRAME_LOG` what
+the history did in it, and `perf` with the monotonic clock was cut into
+the samples of exactly those frames.
+
+### Causes, before
+
+Phone, headless, side by side with the user's instance, frames of about
+850 (flings, 1500 px/s) and 590 (finger, 600 px/s back and forth).
+
+| scenario | cause | frames | ms each |
+|---|---|---|---|
+| text fling | the spacer row dropped and made anew when a page of messages lands: every change of the canvas' children sends the style validation through all rows (2100 nodes visited, 7 computed) | 21–28 | 24–28 |
+| text fling | rows drawn as they are (not imaged in a fling), 68 operations | 261 | 5.0 |
+| text fling | image of a row made in the frame | 27 | 5.9 (up to 10.5) |
+| text fling, after the two above | frame after a row was bound between frames: styles validated (1.1 ms), everything from the window down measured and laid out (1.7 ms) | 260 | 4.3–5.0 |
+| picture fling | image made in the frame | 21–35 | 6.5–7.9 |
+| picture fling | rows drawn as they are | 59 | 5.6–6.7 |
+| picture fling | a long row mapped, laid out (text shaped) and drawn inside a frame | 4–7 | 10–25 |
+| picture fling | record 9–13 ms and commands 15–21 ms with 40–57 operations, no image made, all of it on the CPU | 2–5 | 13–36 |
+| text finger | a row that comes back redrawn (unmapping had thrown its nodes away) and mapped in the frame | 73 | 5.2 |
+| text finger | image made in the frame | 29–35 | 4.6–5.9 |
+
+### Levers: predicted and measured
+
+| lever | predicted | measured |
+|---|---|---|
+| The spacer row goes to the pool like the others (`PAPER_PLANE_HISTORY_POOL_OTHER`) | text fling: the 21–24 frames of 26 ms gone | 24 → 1, then 28 → 0 in the table below |
+| Rows that leave the drawn band stay mapped (`_KEEP`): only rows at rest (nothing new drawn for 120 ms, so no animation); a kept row whose place changes is unmapped | text finger: redrawn-on-return frames 70 → under 10, frames over 4 ms 87 → 40 | 73 → 1; with the next lever 91 → 27 |
+| Images between frames in GSK (`0019`, `_BAKE`), rows marked at any speed | text fling: operations 68 → 38, p50 4.1 → 3.0 ms, over 4 ms 420 → 120; picture fling 245 → 150 | operations 35, p50 3.2 ms, **over 4 ms 312**; picture fling 113. The count in the text fling did not come: the next cause kept the frames over 4 ms |
+| A row is settled where it is bound (`0020`, `_SETTLE`) | text fling over 4 ms 313 → 60, p50 3.3 → 2.6 ms | by GTK's clock (layout + drawing) 129 → 20; **by the bench 283**, p95 7.9 → 5.5 ms, mean 4.0 → 3.4. Time before the drawing 3.5 → 1.7 ms; the frames stayed over 4 ms by their drawing |
+| A frame maps only rows 96 px from the view, the rest is for the time between frames, which is now asked for whenever a row waits (`_BAND`) | picture fling: the frames with a row laid out inside them gone | rows mapped in a frame: 0 in the last run; over 16.7 ms 5–7 → 2–3 |
+| Rows made ready in batches of half a screen (`_BAND`) | the canvas puts its picture together in 15 % of the frames of a fling, not 70 %; text fling over 4 ms 283 → 80, p50 2.3 ms | **57 % of the frames**, over 4 ms 230–265, p50 2.6–2.9 ms. What still makes the canvas draw in the other frames was not found |
+
+### Where it stands
+
+One build, the levers of this round off (`PAPER_PLANE_HISTORY_KEEP=0
+_BAKE=0 _POOL_OTHER=0 _SETTLE=0 _BAND=0 PP_GTK_PATCHES_OFF=0019,0020`, the
+chat list as a `GtkGridView`) and on. Work per frame in ms.
+
+| scenario | p50 | p95 | over 16.7 ms | over 4 ms | now / bound / floor (p50) |
+|---|---|---|---|---|---|
+| text fling | 4.25 → 2.57 | 9.21 → 5.29 | 28 → 0 | 448 → 230 of 846 | 2.6 / 2.0 / 0.85 |
+| picture fling | 3.26 → 2.03 | 9.00 → 4.87 | 7 → 3 | 243 → 75 of 858 | 2.0 / 2.5 / 0.85 |
+| text finger | 2.06 → 2.02 | 4.54 → 3.01 | 0 → 0 (longest 13.7 → 7.2) | 33 → 7 of 594 | 2.0 / 1.4 / 0.85 |
+| picture finger | 2.22 → 2.38 | 3.10 → 3.06 | 1 → 1 | 16 → 4 of 595 | 2.0–2.4 / 1.5 / 0.85 |
+| chat list, first pass | 3.94 → 2.09 | 7.88 → 5.26 | 7 → 5 | 226 → 57 of 463 | 2.1 / 2.0 / 0.85 |
+| chat list, second pass | 3.82 → 1.90 | 6.07 → 3.10 | 0 → 0 | 212 → 9 of 472 | 1.9 / 2.0 / 0.85 |
+
+The chat list rows are the canvas list of `docs/perf-chat-list.md`
+against `PAPER_PLANE_SIDEBAR_OFF=canvas`, measured here on the phone for
+the first time: operations 25.1 → 22.5 and passes 1.44 → 1.16 a frame,
+snapshot 1.19 → 0.30 ms. At rest the list draws no frame (0 in 5 s; about
+a second of frames after a scroll ends, then none).
+
+The bound of the picture fling (2.5 ms) was too careful: it is at 2.0.
+Frame intervals over 20 ms in a fling (work between frames that runs
+into the next one) are where they were, 45–56 of 850 with and without:
+this round moved work out of frames and did not make it less.
+
+### Causes, after
+
+| scenario | cause | frames | ms each |
+|---|---|---|---|
+| text fling | the canvas puts its picture together (snapshot 0.7–1.7 ms, every ancestor with it): 480 of 846 frames, about half of them over 4 ms by the bench's clock | 230–265 | 4.2–5.5 |
+| text fling | all rows placed anew (layout 1.4–1.9 ms) | 6–12 | 4.6–5.0 |
+| picture fling | record 9–12 ms or commands 15–21 ms on the CPU with 40 operations: most likely a photo's pixels on their way to the GPU in the frame that first draws it (a photo over 400 000 device pixels is not part of any image made ahead) | 2–4 | 12–36 |
+| picture fling | waiting for a free frame of the renderer, 35 ms on the CPU, once in a run | 1 | 39 |
+| picture fling | a row redrawn in the frame | 7–15 | 4.8–8 |
+| text finger | canvas picture | 7 | 4.2 |
+
+### Checked
+
+- `check.sh test` (982 pass) and `check.sh clippy`.
+- GTK's suite with `0018`–`0020`: see `build-aux/patches/README.md`.
+- Screenshots at scale 2.5, text chat and picture channel, at four
+  places (opened, scrolled 1853 px up, back, and after six more moves),
+  this round's levers on and off: 0.1–0.7 % of the values differ, by at
+  most 2, apart from the text cursor of the entry and one 30 px patch
+  (differences up to 12) that blink with time. Rows made ready between
+  frames against rows mapped in frames (`PAPER_PLANE_HISTORY_PREPARE=0`):
+  at most 3, with emoji in the texts; the shift of a line with an emoji
+  that the chat list shows on the Mac does not show here.
+- Taps after every bench, kept rows among them: 14 hit and 0 missed in
+  the text chat, 1 and 0 in the picture channel. A click on a chat list
+  cell opens the chat.
+- Not checked: the real screen and a finger; kept rows with an animation
+  that starts while they are out of view (they stay mapped until they
+  leave the window); live reordering of the chat list and touch on it.
+
+### Not done
+
+- What draws the canvas in 57 % of the frames of a fling.
+- A photo's upload ahead of the frame that shows it.
+- Strips, photo rows as one image, header, pinned bar and date pill as
+  images, the scroll bar's fade: no frame over 4 ms pointed at them.
+- Opening a chat and an incoming message from rows made ahead.
