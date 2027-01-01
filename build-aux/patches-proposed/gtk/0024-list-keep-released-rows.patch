@@ -1,0 +1,341 @@
+A list keeps the row widgets it lets go for the next rows it needs
+
+PROPOSED, not in the build: measured on the Mac only (GTK 4.24.2 with
+0002-0023), see docs/perf-navigation.md.
+
+A GtkListView handed a row widget on only inside one change of its model:
+to the same item, or from a row scrolled out to one scrolled in. Every
+other widget it let go was destroyed and every other row was made by the
+factory: the results of a search at every letter (31-96 rows made per
+letter in the sidebar search), a new model, a far jump. Making a row is
+what such a frame is made of: the widgets, their first styles, their
+first measure.
+
+Up to 48 widgets let go are now kept as children of the list, not
+visible and still bound to their last item, and a row that needs a widget
+takes one before asking the factory; the usual update binds it to its
+item. On for GtkListView and GtkGridView only; the kept widgets are
+dropped when the factory or single-click-activate changes and with the
+list.
+
+PP_GTK_PATCHES_OFF=0024 gives the old code. PP_GTK_ROW_POOL=N prints the
+rows taken and made, every N.
+
+--- a/gtk/gtkgridview.c
++++ b/gtk/gtkgridview.c
+@@ -280,6 +280,9 @@
+ {
+   GtkListTile *tile;
+ 
++  /* the kept rows were made for the old setting */
++  gtk_list_item_manager_pp_drop_pool (self->item_manager);
++
+   for (tile = gtk_list_item_manager_get_first (self->item_manager);
+        tile != NULL;
+        tile = gtk_rb_tree_node_get_next (tile))
+@@ -1246,6 +1249,7 @@
+ gtk_grid_view_init (GtkGridView *self)
+ {
+   self->item_manager = gtk_list_base_get_manager (GTK_LIST_BASE (self));
++  gtk_list_item_manager_pp_set_pool (self->item_manager);
+ 
+   self->min_columns = 1;
+   self->max_columns = DEFAULT_MAX_COLUMNS;
+@@ -1491,6 +1495,9 @@
+ 
+   self->single_click_activate = single_click_activate;
+ 
++  /* the kept rows were made for the old setting */
++  gtk_list_item_manager_pp_drop_pool (self->item_manager);
++
+   for (tile = gtk_list_item_manager_get_first (self->item_manager);
+        tile != NULL;
+        tile = gtk_rb_tree_node_get_next (tile))
+--- a/gtk/gtklistitemmanager.c
++++ b/gtk/gtklistitemmanager.c
+@@ -71,6 +71,12 @@
+   GtkListItemBase * (* create_widget) (GtkWidget *);
+   void (* prepare_section) (GtkWidget *, GtkListTile *, guint);
+   GtkListHeaderBase * (* create_header_widget) (GtkWidget *);
++
++  /* Row widgets that no item uses, kept for the next item that needs one:
++   * children of the list, not visible, still bound to the item they last
++   * showed. See pp_pool_put(). */
++  GQueue pp_pool;
++  gboolean pp_pool_on;
+ };
+ 
+ struct _GtkListItemManagerClass
+@@ -88,6 +94,7 @@
+ 
+ struct _GtkListItemChange
+ {
++  GtkListItemManager *manager;
+   GHashTable *deleted_items;
+   GQueue recycled_items;
+   GQueue recycled_headers;
+@@ -95,9 +102,112 @@
+ 
+ G_DEFINE_TYPE (GtkListItemManager, gtk_list_item_manager, G_TYPE_OBJECT)
+ 
++/* A list used to keep a row widget only inside one change of its model: a
++ * row whose item stayed kept its widget, a row that scrolled out gave its
++ * widget to one that scrolled in. Every other widget let go was destroyed
++ * and every other row needed was made from the factory: a new model (the
++ * results of a search, at every letter), items replaced by others, a jump
++ * of the scroll position farther than a page. Making a row is most of what
++ * such a frame costs: the factory's widgets, the first style of every one
++ * of them, their first measure.
++ *
++ * Now a widget let go is kept by the list, up to PP_POOL_MAX of them: not
++ * visible (so it is not mapped, not drawn, not focusable and does not
++ * count as a sibling in the style sheets) and still bound to its last
++ * item, as a widget that is handed on inside one change is; the next row
++ * that needs a widget takes it and is bound to its item by the same update
++ * call. The items of the kept widgets stay alive with them.
++ *
++ * On for GtkListView and GtkGridView (gtk_list_item_manager_pp_set_pool()),
++ * not for the rows of a column view, which are told about their columns by
++ * walking the list's children. PP_GTK_PATCHES_OFF=0024 gives the old code.
++ * PP_GTK_ROW_POOL=N prints the rows taken from the pool and made, every N.
++ */
++#define PP_POOL_MAX 48
++
++static gboolean
++pp_pool_enabled (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0024"));
++    }
++
++  return enabled;
++}
++
++static void
++pp_pool_count (gboolean taken)
++{
++  static int every = -1;
++  static guint n_taken, n_made;
++
++  if (G_UNLIKELY (every < 0))
++    {
++      const char *env = g_getenv ("PP_GTK_ROW_POOL");
++      every = env ? MAX (atoi (env), 0) : 0;
++    }
++  if (every == 0)
++    return;
++
++  if (taken)
++    n_taken++;
++  else
++    n_made++;
++  if ((n_taken + n_made) % every == 0)
++    g_printerr ("pp-row-pool taken=%u made=%u\n", n_taken, n_made);
++}
++
++static void
++pp_pool_put (GtkListItemManager *self,
++             GtkWidget          *widget)
++{
++  if (self == NULL ||
++      !self->pp_pool_on ||
++      g_queue_get_length (&self->pp_pool) >= PP_POOL_MAX ||
++      gtk_widget_in_destruction (self->widget))
++    {
++      gtk_widget_unparent (widget);
++      return;
++    }
++
++  gtk_widget_set_visible (widget, FALSE);
++  g_queue_push_tail (&self->pp_pool, widget);
++}
++
++static GtkWidget *
++pp_pool_take (GtkListItemManager *self)
++{
++  GtkWidget *widget = g_queue_pop_tail (&self->pp_pool);
++
++  if (widget)
++    gtk_widget_set_visible (widget, TRUE);
++
++  return widget;
++}
++
++void
++gtk_list_item_manager_pp_drop_pool (GtkListItemManager *self)
++{
++  GtkWidget *widget;
++
++  while ((widget = g_queue_pop_head (&self->pp_pool)))
++    gtk_widget_unparent (widget);
++}
++
++void
++gtk_list_item_manager_pp_set_pool (GtkListItemManager *self)
++{
++  self->pp_pool_on = pp_pool_enabled ();
++}
++
+ static void
+ gtk_list_item_change_init (GtkListItemChange *change)
+ {
++  change->manager = NULL;
+   change->deleted_items = NULL;
+   g_queue_init (&change->recycled_items);
+   g_queue_init (&change->recycled_headers);
+@@ -108,10 +218,22 @@
+ {
+   GtkWidget *widget;
+ 
+-  g_clear_pointer (&change->deleted_items, g_hash_table_destroy);
++  if (change->deleted_items)
++    {
++      GHashTableIter iter;
++      gpointer value;
++
++      g_hash_table_iter_init (&iter, change->deleted_items);
++      while (g_hash_table_iter_next (&iter, NULL, &value))
++        {
++          g_hash_table_iter_steal (&iter);
++          pp_pool_put (change->manager, value);
++        }
++      g_clear_pointer (&change->deleted_items, g_hash_table_destroy);
++    }
+ 
+   while ((widget = g_queue_pop_head (&change->recycled_items)))
+-    gtk_widget_unparent (widget);
++    pp_pool_put (change->manager, widget);
+   while ((widget = g_queue_pop_head (&change->recycled_headers)))
+     gtk_widget_unparent (widget);
+ }
+@@ -1402,6 +1524,11 @@
+                   tile->widget = GTK_WIDGET (gtk_list_item_change_get (change, item));
+                   pp_tile_widget_changes++;
+                   if (tile->widget == NULL)
++                    {
++                      tile->widget = pp_pool_take (self);
++                      pp_pool_count (tile->widget != NULL);
++                    }
++                  if (tile->widget == NULL)
+                     tile->widget = GTK_WIDGET (self->create_widget (self->widget));
+                   gtk_list_item_base_update (GTK_LIST_ITEM_BASE (tile->widget),
+                                              position + i,
+@@ -1487,6 +1614,7 @@
+   guint n_items;
+ 
+   gtk_list_item_change_init (&change);
++  change.manager = self;
+   n_items = g_list_model_get_n_items (G_LIST_MODEL (self->model));
+ 
+   gtk_list_item_manager_remove_items (self, &change, position, removed);
+@@ -1681,6 +1809,7 @@
+     return;
+ 
+   gtk_list_item_change_init (&change);
++  change.manager = self;
+ 
+   tile = gtk_list_item_manager_get_nth (self, position, &offset);
+   header = gtk_list_tile_get_header (self, tile);
+@@ -1774,6 +1903,7 @@
+     return;
+ 
+   gtk_list_item_change_init (&change);
++  change.manager = self;
+   gtk_list_item_manager_remove_items (self, &change, 0, g_list_model_get_n_items (G_LIST_MODEL (self->model)));
+   gtk_list_item_change_finish (&change);
+   for (l = self->trackers; l; l = l->next)
+@@ -1806,6 +1936,7 @@
+   GtkListItemManager *self = GTK_LIST_ITEM_MANAGER (object);
+ 
+   gtk_list_item_manager_clear_model (self);
++  gtk_list_item_manager_pp_drop_pool (self);
+ 
+   g_clear_pointer (&self->items, gtk_rb_tree_unref);
+ 
+@@ -1823,6 +1954,7 @@
+ static void
+ gtk_list_item_manager_init (GtkListItemManager *self)
+ {
++  g_queue_init (&self->pp_pool);
+ }
+ 
+ void
+@@ -1862,6 +1994,8 @@
+                           self);
+ 
+       gtk_list_item_change_init (&change);
++      change.manager = self;
++  change.manager = self;
+       gtk_list_item_manager_add_items (self, &change, 0, g_list_model_get_n_items (G_LIST_MODEL (model)));
+       gtk_list_item_manager_ensure_items (self, &change, G_MAXUINT, 0);
+       gtk_list_item_change_finish (&change);
+@@ -1892,6 +2026,7 @@
+   self->has_sections = has_sections;
+ 
+   gtk_list_item_change_init (&change);
++  change.manager = self;
+ 
+   if (had_sections && !gtk_list_item_manager_has_sections (self))
+     {
+@@ -1973,6 +2108,7 @@
+   g_free (tracker);
+ 
+   gtk_list_item_change_init (&change);
++  change.manager = self;
+   gtk_list_item_manager_ensure_items (self, &change, G_MAXUINT, 0);
+   gtk_list_item_change_finish (&change);
+ 
+@@ -2007,6 +2143,7 @@
+   tracker->n_after = n_after;
+ 
+   gtk_list_item_change_init (&change);
++  change.manager = self;
+   gtk_list_item_manager_ensure_items (self, &change, G_MAXUINT, 0);
+   gtk_list_item_change_finish (&change);
+ 
+--- a/gtk/gtklistitemmanagerprivate.h
++++ b/gtk/gtklistitemmanagerprivate.h
+@@ -83,6 +83,9 @@
+                                                                  void                    (* prepare_section) (GtkWidget *, GtkListTile *, guint),
+                                                                  GtkListHeaderBase *     (* create_header_widget) (GtkWidget *));
+ 
++void                    gtk_list_item_manager_pp_set_pool       (GtkListItemManager     *self);
++void                    gtk_list_item_manager_pp_drop_pool      (GtkListItemManager     *self);
++
+ void                    gtk_list_item_manager_get_tile_bounds   (GtkListItemManager     *self,
+                                                                  GdkRectangle           *out_bounds);
+ gpointer                gtk_list_item_manager_get_root          (GtkListItemManager     *self);
+--- a/gtk/gtklistview.c
++++ b/gtk/gtklistview.c
+@@ -225,6 +225,9 @@
+ {
+   GtkListTile *tile;
+ 
++  /* the kept rows were made for the old setting */
++  gtk_list_item_manager_pp_drop_pool (self->item_manager);
++
+   for (tile = gtk_list_item_manager_get_first (self->item_manager);
+        tile != NULL;
+        tile = gtk_rb_tree_node_get_next (tile))
+@@ -1017,6 +1020,7 @@
+ gtk_list_view_init (GtkListView *self)
+ {
+   self->item_manager = gtk_list_base_get_manager (GTK_LIST_BASE (self));
++  gtk_list_item_manager_pp_set_pool (self->item_manager);
+ 
+   gtk_list_base_set_anchor_max_widgets (GTK_LIST_BASE (self),
+                                         GTK_LIST_VIEW_MAX_LIST_ITEMS,
+@@ -1272,6 +1276,9 @@
+ 
+   self->single_click_activate = single_click_activate;
+ 
++  /* the kept rows were made for the old setting */
++  gtk_list_item_manager_pp_drop_pool (self->item_manager);
++
+   for (tile = gtk_list_item_manager_get_first (self->item_manager);
+        tile != NULL;
+        tile = gtk_rb_tree_node_get_next (tile))

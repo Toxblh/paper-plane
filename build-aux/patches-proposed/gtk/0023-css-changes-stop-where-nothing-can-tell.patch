@@ -1,0 +1,449 @@
+A style change stops at the nodes whose style cannot tell it happened
+
+PROPOSED, not in the build: measured on the Mac only (GTK 4.24.2 with
+0002-0022), see docs/perf-navigation.md.
+
+gtk_css_node_invalidate marked the node, everything below it and every
+sibling after it with everything below those, at once, and the next
+validation then visited every one of them to find, for nearly all, that
+the change flags of their style do not name the change. A page of an
+AdwNavigationView is moved among its siblings at every transition (the
+shield is put in and the shown page goes last), and a node that changes
+place also marked its next sibling with no change at all, which is a
+full new style for it: 9 400-13 900 CSS nodes visited for one "back", an
+open chat, a search opened or closed, with 3-40 styles really computed.
+
+Now a change is marked on the node alone and handed down during
+validation, as the children of a changed node already were, and it is not
+handed to a child when neither the child's style nor any style below it
+can depend on it:
+
+- every node keeps below_change, the union of the change flags of the
+  styles below it. It is exact after a validation that went through the
+  node and only grows in between (a new style, a node moved in);
+- a change made only of selector flags (no GTK_CSS_RADICAL_CHANGE, no
+  timestamp, no animation) goes to a child only when the child's own
+  flags or its below_change, seen from the child, have one of its bits;
+- the bitless invalidation of the next sibling on a place change is gone:
+  the siblings get the sibling and position flags they always got, and
+  those say which of them can tell;
+- the style cache of a parent (styles of children by declaration and
+  first/last place) could be trusted only because every child was looked
+  up again after a change above; it is now dropped when a change was made
+  at or above the parent after it was filled (cut_seq / cache_seq);
+- gtk_css_node_get_style of a node under a not yet validated ancestor
+  first validates from there (it used to be marked already).
+
+PP_GTK_PATCHES_OFF=0023 gives the old code. PP_GTK_STYLE_CHECK=1 computes
+after every validation the style of every visible node afresh and prints
+those that differ from the kept one (2: a line per validation), which is
+how the patch was checked against the old code in the app.
+
+--- a/gtk/gtkcssnode.c
++++ b/gtk/gtkcssnode.c
+@@ -290,6 +290,95 @@
+   return TRUE;
+ }
+ 
++
++/* Changes stop where nothing can tell.
++ *
++ * A change used to mark the style of the node, of every node below it and of
++ * every later sibling with everything below as invalid, and validation then
++ * visited each of them to find the few whose style can depend on the change.
++ * A page of a navigation view put after another one, a dialog added to a
++ * window, a touch that makes the window :active: each was a walk over most
++ * of the window.
++ *
++ * Now a change marks its node only. When the node's style is brought up to
++ * date the change goes to its children as before, except that a child is
++ * left out when neither its own style nor any style below it has a change
++ * flag the change can meet (below_change, the union of the change flags
++ * below a node). That holds for the changes whose only effect on a node is
++ * decided by those flags: the ones in PP_CHANGE_BY_FLAGS.
++ *
++ * What the marks of the old code were also good for:
++ * - gtk_css_node_get_style() outside validation saw at the node itself that
++ *   something above was pending. It now looks at the nodes above, once per
++ *   node for each change made from outside (checked_seq).
++ * - A node that was visited dropped its cache of children's styles. A cache
++ *   is now used only if no change arrived at its node or above it since it
++ *   was set (cut_seq, cache_seq).
++ *
++ * PP_GTK_PATCHES_OFF=0023 gives the old code. PP_GTK_STYLE_CHECK=1 computes
++ * every visible node's style anew after each validation and prints the
++ * ones that differ from what the node has.
++ */
++#define PP_CHANGE_BY_FLAGS(change) (((change) & (GTK_CSS_RADICAL_CHANGE | GTK_CSS_CHANGE_TIMESTAMP | GTK_CSS_CHANGE_ANIMATIONS)) == 0)
++
++static guint64 pp_change_seq = 1;
++static gboolean pp_in_propagate;
++
++static gboolean
++pp_changes_stop (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0023"));
++    }
++
++  return enabled;
++}
++
++static inline GtkCssChange
++pp_node_style_change (GtkCssNode *cssnode)
++{
++  return gtk_css_static_style_get_change (GTK_CSS_STATIC_STYLE (gtk_css_style_get_static_style (cssnode->style)));
++}
++
++/* The styles below @cssnode (and below the nodes above it) can depend on @change. */
++static void
++pp_below_add (GtkCssNode   *cssnode,
++              GtkCssChange  change)
++{
++  for (; cssnode && (cssnode->below_change & change) != change; cssnode = cssnode->parent)
++    cssnode->below_change |= change;
++}
++
++/* Whether @change, arriving at @cssnode from its parent, can change the
++ * style of @cssnode or of a node below it. */
++static inline gboolean
++pp_change_matters (GtkCssNode   *cssnode,
++                   GtkCssChange  change)
++{
++  return (change & pp_node_style_change (cssnode)) != 0 ||
++         (_gtk_css_change_for_child (change) & cssnode->below_change) != 0;
++}
++
++/* Whether the cache of @parent was set after the last change that arrived
++ * at it or above it. */
++static gboolean
++pp_cache_is_current (GtkCssNode *parent)
++{
++  GtkCssNode *iter;
++
++  for (iter = parent; iter; iter = iter->parent)
++    {
++      if (iter->cut_seq > parent->cache_seq)
++        return FALSE;
++    }
++
++  return TRUE;
++}
++
+ static gboolean
+ may_use_global_parent_cache (GtkCssNode *node)
+ {
+@@ -319,10 +408,14 @@
+       !may_use_global_parent_cache (node))
+     return NULL;
+ 
++  if (parent->cache != NULL && pp_changes_stop () && !pp_cache_is_current (parent))
++    g_clear_pointer (&parent->cache, gtk_css_node_style_cache_unref);
++
+   if (parent->cache == NULL)
+     return NULL;
+ 
+   g_assert (node->cache == NULL);
++  node->cache_seq = pp_change_seq;
+   node->cache = gtk_css_node_style_cache_lookup (parent->cache,
+                                                  decl,
+                                                  gtk_css_node_is_first_child (node),
+@@ -348,9 +441,16 @@
+       !may_use_global_parent_cache (node))
+     return;
+ 
++  if (parent->cache != NULL && pp_changes_stop () && !pp_cache_is_current (parent))
++    g_clear_pointer (&parent->cache, gtk_css_node_style_cache_unref);
++
+   if (parent->cache == NULL)
+-    parent->cache = gtk_css_node_style_cache_new (parent->style);
++    {
++      parent->cache = gtk_css_node_style_cache_new (parent->style);
++      parent->cache_seq = pp_change_seq;
++    }
+ 
++  node->cache_seq = pp_change_seq;
+   node->cache = gtk_css_node_style_cache_insert (parent->cache,
+                                                  (GtkCssNodeDeclaration *) decl,
+                                                  gtk_css_node_is_first_child (node),
+@@ -882,7 +982,7 @@
+         {
+           if (node->previous_sibling == NULL)
+             gtk_css_node_invalidate (node->next_sibling, GTK_CSS_CHANGE_FIRST_CHILD);
+-          else
++          else if (!pp_changes_stop ())
+             gtk_css_node_invalidate_style (node->next_sibling);
+         }
+       else if (node->previous_sibling)
+@@ -892,16 +992,30 @@
+     }
+   else
+     {
+-      if (node->next_sibling)
++      if (node->next_sibling && !pp_changes_stop ())
+         gtk_css_node_invalidate_style (node->next_sibling);
+     }
+ 
++  if (pp_changes_stop ())
++    {
++      /* The children of these have other siblings or another place now:
++       * what their caches hold was computed for the old ones. */
++      pp_change_seq++;
++      if (old_parent)
++        old_parent->cut_seq = pp_change_seq;
++      if (new_parent)
++        new_parent->cut_seq = pp_change_seq;
++    }
++
+   gtk_css_node_invalidate (node, (old_parent != new_parent ? GTK_CSS_CHANGE_ANY_PARENT : 0)
+                                  | GTK_CSS_CHANGE_ANY_SIBLING
+                                  | GTK_CSS_CHANGE_NTH_CHILD
+                                  | (node->previous_sibling ? 0 : GTK_CSS_CHANGE_FIRST_CHILD)
+                                  | (node->next_sibling ? 0 : GTK_CSS_CHANGE_LAST_CHILD));
+ 
++  if (new_parent && old_parent != new_parent)
++    pp_below_add (new_parent, pp_node_style_change (node) | node->below_change);
++
+   if (new_parent && new_parent->children_observer)
+     {
+       if (old_previous && old_parent == new_parent)
+@@ -1042,7 +1156,19 @@
+        child = gtk_css_node_get_next_sibling (child))
+     {
+       child_change = child->pending_changes;
+-      gtk_css_node_invalidate (child, change);
++      if (change != 0 &&
++          pp_changes_stop () &&
++          PP_CHANGE_BY_FLAGS (change) &&
++          !pp_change_matters (child, change))
++        {
++          /* Nothing at the child or below it can tell. */
++        }
++      else
++        {
++          pp_in_propagate = TRUE;
++          gtk_css_node_invalidate (child, change);
++          pp_in_propagate = FALSE;
++        }
+       if (child->visible)
+         change |= _gtk_css_change_for_sibling (child_change);
+     }
+@@ -1077,6 +1203,9 @@
+ 
+       style_changed = gtk_css_node_set_style (cssnode, new_style);
+       g_object_unref (new_style);
++
++      if (cssnode->parent)
++        pp_below_add (cssnode->parent, pp_node_style_change (cssnode) | cssnode->below_change);
+     }
+   else
+     {
+@@ -1089,6 +1218,31 @@
+   cssnode->style_is_invalid = FALSE;
+ }
+ 
++/* Whether a node above @cssnode has a change that it has not handed to its
++ * children yet. Looked at once for each change made from outside: a change
++ * handed down by a parent reaches only nodes that had to come here anyway.
++ */
++static gboolean
++pp_pending_above (GtkCssNode *cssnode)
++{
++  GtkCssNode *iter;
++
++  if (cssnode->checked_seq == pp_change_seq)
++    return FALSE;
++
++  for (iter = cssnode->parent; iter; iter = iter->parent)
++    {
++      if (gtk_css_node_needs_new_style (iter))
++        return TRUE;
++      if (iter->checked_seq == pp_change_seq)
++        break;
++    }
++
++  cssnode->checked_seq = pp_change_seq;
++
++  return FALSE;
++}
++
+ static void
+ gtk_css_node_ensure_style (GtkCssNode                   *cssnode,
+                            const GtkCountingBloomFilter *filter,
+@@ -1096,7 +1250,8 @@
+ {
+   GtkCssNode *sibling;
+ 
+-  if (!gtk_css_node_needs_new_style (cssnode))
++  if (!gtk_css_node_needs_new_style (cssnode) &&
++      !(pp_changes_stop () && pp_pending_above (cssnode)))
+     return;
+ 
+   if (cssnode->parent)
+@@ -1122,7 +1277,8 @@
+ GtkCssStyle *
+ gtk_css_node_get_style (GtkCssNode *cssnode)
+ {
+-  if (gtk_css_node_needs_new_style (cssnode))
++  if (gtk_css_node_needs_new_style (cssnode) ||
++      (pp_changes_stop () && pp_pending_above (cssnode)))
+     {
+       gint64 timestamp = gtk_css_node_get_timestamp (cssnode);
+ 
+@@ -1144,6 +1300,13 @@
+   cssnode->visible = visible;
+   g_object_notify_by_pspec (G_OBJECT (cssnode), cssnode_properties[PROP_VISIBLE]);
+ 
++  if (pp_changes_stop () && cssnode->parent)
++    {
++      /* Which child is the first or the last may be different now. */
++      pp_change_seq++;
++      cssnode->parent->cut_seq = pp_change_seq;
++    }
++
+   if (cssnode->invalid)
+     {
+       if (cssnode->visible)
+@@ -1415,7 +1578,23 @@
+ 
+   if (cssnode->parent)
+     cssnode->parent->needs_propagation = TRUE;
+-  gtk_css_node_invalidate_style (cssnode);
++
++  if (pp_changes_stop ())
++    {
++      if (!pp_in_propagate)
++        pp_change_seq++;
++      cssnode->cut_seq = pp_change_seq;
++
++      if (!cssnode->style_is_invalid)
++        {
++          cssnode->style_is_invalid = TRUE;
++          gtk_css_node_set_invalid (cssnode, TRUE);
++        }
++    }
++  else
++    {
++      gtk_css_node_invalidate_style (cssnode);
++    }
+ }
+ 
+ static void
+@@ -1458,6 +1637,91 @@
+ 
+   if (bloomed)
+     gtk_css_node_declaration_remove_bloom_hashes (cssnode->decl, filter);
++
++  if (pp_changes_stop ())
++    {
++      /* Every child has what is below it by now: take exactly that, so
++       * that what a node no longer has below stops counting. */
++      GtkCssChange below = 0;
++
++      for (child = gtk_css_node_get_first_child (cssnode);
++           child;
++           child = gtk_css_node_get_next_sibling (child))
++        below |= pp_node_style_change (child) | child->below_change;
++
++      cssnode->below_change = below;
++    }
++}
++
++
++/* PP_GTK_STYLE_CHECK=1: after a validation, compute the style of every
++ * visible node from the style sheets again and compare it with the one the
++ * node has. A difference is a change that stopped too early. Nodes in a
++ * transition or an animation, and the ones below them, are left out: their
++ * values are between two styles. 2 also prints a line when all are equal.
++ */
++typedef struct { guint nodes, bad, pending, shown; GString *names; } PpStyleCheck;
++
++static void
++pp_style_check_walk (GtkCssNode   *cssnode,
++                     PpStyleCheck *check)
++{
++  GtkCssNode *child;
++  GtkCssStyle *fresh, *have;
++  guint i;
++
++  if (!gtk_css_style_is_static (cssnode->style))
++    return;
++
++  check->nodes++;
++  if (gtk_css_node_needs_new_style (cssnode))
++    check->pending++;
++
++  have = cssnode->style;
++  fresh = gtk_css_static_style_new_compute (gtk_css_node_get_style_provider (cssnode), NULL, cssnode, 0);
++  for (i = 0; i < GTK_CSS_PROPERTY_N_PROPERTIES; i++)
++    {
++      if (!gtk_css_value_equal (gtk_css_style_get_value (have, i), gtk_css_style_get_value (fresh, i)))
++        {
++          check->bad++;
++          if (check->shown++ < 6)
++            {
++              g_string_append_c (check->names, ' ');
++              gtk_css_node_declaration_print (cssnode->decl, check->names);
++              g_string_append_printf (check->names, "[prop %u flags %" G_GINT64_MODIFIER "x below %" G_GINT64_MODIFIER "x]",
++                                      i, (guint64) pp_node_style_change (cssnode), (guint64) cssnode->below_change);
++            }
++          break;
++        }
++    }
++  g_object_unref (fresh);
++
++  for (child = cssnode->first_child; child; child = child->next_sibling)
++    {
++      if (child->visible)
++        pp_style_check_walk (child, check);
++    }
++}
++
++static void
++pp_style_check (GtkCssNode *root)
++{
++  static int level = -1;
++  PpStyleCheck check = { 0, };
++
++  if (G_UNLIKELY (level < 0))
++    {
++      const char *env = g_getenv ("PP_GTK_STYLE_CHECK");
++      level = env ? atoi (env) : 0;
++    }
++  if (level <= 0)
++    return;
++
++  check.names = g_string_new (NULL);
++  pp_style_check_walk (root, &check);
++  if (check.bad || check.pending || level > 1)
++    g_printerr ("pp-style-check nodes=%u differ=%u pending=%u%s\n", check.nodes, check.bad, check.pending, check.names->str);
++  g_string_free (check.names, TRUE);
+ }
+ 
+ void
+@@ -1475,6 +1739,8 @@
+ 
+   gtk_css_node_validate_internal (cssnode, &filter, timestamp);
+ 
++  pp_style_check (cssnode);
++
+   pp_style_count_print ();
+ 
+   if (GDK_PROFILER_IS_RUNNING)
+--- a/gtk/gtkcssnodeprivate.h
++++ b/gtk/gtkcssnodeprivate.h
+@@ -53,6 +53,10 @@
+   GtkCssNodeStyleCache  *cache;                 /* cache for children to look up styles */
+ 
+   GtkCssChange           pending_changes;       /* changes that accumulated since the style was last computed */
++  GtkCssChange           below_change;          /* what the styles of the nodes below this one can depend on: their change flags, or more */
++  guint64                cut_seq;               /* the change count when a change last arrived at this node */
++  guint64                cache_seq;             /* the change count when the cache was set */
++  guint64                checked_seq;           /* the change count at which no node above had a change pending */
+ 
+   guint                  visible :1;            /* node will be skipped when validating or computing styles */
+   guint                  invalid :1;            /* node or a child needs to be validated (even if just for animation) */
