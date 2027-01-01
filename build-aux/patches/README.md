@@ -290,7 +290,25 @@ Nothing here touches system libraries. Where they are used:
   computed when the search opens 892 → 376, nodes visited when it closes
   9050 → 4722, its slowest frame 25–37 → 23 ms.
 
-`0005`–`0010`, `0012`, `0013`, `0015`, `0016`, `0017` and `0019`–`0022` each read the environment once: `PP_GTK_PATCHES_OFF` with the
+- `0019` again (tenth round): what the bake has seen (colour state, scale,
+  origin) is kept per renderer, not in one global, and a bake is made only
+  while two renderer frames are idle, so one stays free for the next
+  presentation. Predicted: the 11–17 ms frames that wait for a renderer
+  frame go under 5 ms. Not shown by the measurement (see the tenth round
+  in `docs/perf-scroll-frame.md`).
+- `0023-css-changes-stop-where-nothing-can-tell.patch`: from the
+  navigation work, `docs/perf-navigation.md`. On the phone, worst frame:
+  back 28–40 → 15–21 ms, search close 24–26 → 9–13, open of a built chat
+  26–36 → 19–24. `PP_GTK_STYLE_CHECK=1|2` compares every validation with
+  the old walk.
+- `0024-list-keep-released-rows.patch`: from the navigation work. On the
+  phone, worst frame of a search letter after the first 68–70 → 28–31 ms.
+  `PP_GTK_ROW_POOL=N` sets the pool's size.
+- `0025-gpu-node-cache-running-total.patch`: the image cache of `0008`
+  summed the pixels of every entry at every eviction; it keeps a running
+  total. Nothing measurable at the cache's present size.
+
+`0005`–`0010`, `0012`, `0013`, `0015`, `0016`, `0017` and `0019`–`0025` each read the environment once: `PP_GTK_PATCHES_OFF` with the
 patch's number in it (`PP_GTK_PATCHES_OFF="0006 0007"`) gives the old code
 path, for A/B on one build. One exception: the leaked font reference that
 `0006` drops stays dropped, and without the leak GTK reloads fonts more
@@ -332,6 +350,9 @@ changed). With `0022`: the same for every test with
 `PP_GTK_PATCHES_OFF=0022` and without (8729 pass, 108 fail, 0 changed);
 the change tests print the new bits as the state change they are a part
 of.
+With the reworked `0019` and `0025`, with `0023`, with `0024`, each on
+and off (`PP_GTK_PATCHES_OFF=0019,0025`, `=0023`, `=0024`): 0 of the 9296
+tests changed, three times.
 With `0018`–`0020`: the same result for every one of the 9296 tests with
 `PP_GTK_PATCHES_OFF=0019,0020` and without (8729 pass). A first run had
 four tests crash that pass without the patches (`empty-debug`, GL and

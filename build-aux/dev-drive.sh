@@ -25,6 +25,7 @@
 #   build-aux/dev-drive.sh close-dialogs       # close every popover, dialog and secondary window
 #   build-aux/dev-drive.sh profile CHAT        # open a chat's profile window
 #   build-aux/dev-drive.sh click where:LABEL   # press nothing, print the match's place in the window: "ok: X Y W H"
+#   build-aux/dev-drive.sh focus               # the focused widget of the topmost window and its ancestors
 #   build-aux/dev-drive.sh watch-frames        # from now on: a line `pp-act …` on stderr per frame over 4 ms
 #   build-aux/dev-drive.sh menu MSG            # open the context menu of an on-screen message
 #   build-aux/dev-drive.sh popover-shot [OUT]  # capture the open popover -> OUT (default: /tmp/pp-popover.png)
@@ -166,6 +167,10 @@ case "$cmd" in
         ;;
     ui)
         f=$(request_artifact ui.txt 5 auto-dump-ui)
+        cat "$f"
+        ;;
+    focus)
+        f=$(request_artifact focus.txt 5 auto-focus)
         cat "$f"
         ;;
     back)          activate auto-back ;;

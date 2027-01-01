@@ -1,7 +1,7 @@
 A list keeps the row widgets it lets go for the next rows it needs
 
-PROPOSED, not in the build: measured on the Mac only (GTK 4.24.2 with
-0002-0023), see docs/perf-navigation.md.
+Counts from the Mac in docs/perf-navigation.md, from the phone in
+docs/perf-scroll-frame.md (tenth round).
 
 A GtkListView handed a row widget on only inside one change of its model:
 to the same item, or from a row scrolled out to one scrolled in. Every

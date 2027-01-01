@@ -1,13 +1,22 @@
 diff --git a/gsk/gpu/gskgpuframe.c b/gsk/gpu/gskgpuframe.c
 --- a/gsk/gpu/gskgpuframe.c
 +++ b/gsk/gpu/gskgpuframe.c
-@@ -1070,6 +1070,29 @@
+@@ -1070,6 +1070,38 @@
    gsk_render_node_unref (node);
  }
  
 +/* A frame that shows nothing: it makes the images of the marked nodes
 + * below @node that have none, see gsk_gpu_node_processor_pp_bake(). Nothing
 + * waits for it, the frames after it find the images. */
++/* The renderer of the frame, for what is kept per renderer. */
++GObject *
++gsk_gpu_frame_pp_get_renderer (GskGpuFrame *self)
++{
++  GskGpuFramePrivate *priv = gsk_gpu_frame_get_instance_private (self);
++
++  return G_OBJECT (priv->renderer);
++}
++
 +gsize
 +gsk_gpu_frame_pp_bake (GskGpuFrame   *self,
 +                       gint64         timestamp,
@@ -21,7 +30,7 @@ diff --git a/gsk/gpu/gskgpuframe.c b/gsk/gpu/gskgpuframe.c
 +  priv->timestamp = timestamp;
 +  gsk_gpu_cache_set_time (gsk_gpu_device_get_cache (priv->device), timestamp);
 +
-+  baked = gsk_gpu_node_processor_pp_bake (priv->device, self, node);
++  baked = gsk_gpu_node_processor_pp_bake (priv->device, self, priv->renderer, node);
 +
 +  gsk_gpu_frame_submit (self, GSK_RENDER_PASS_OFFSCREEN);
 +
@@ -34,10 +43,11 @@ diff --git a/gsk/gpu/gskgpuframe.c b/gsk/gpu/gskgpuframe.c
 diff --git a/gsk/gpu/gskgpuframeprivate.h b/gsk/gpu/gskgpuframeprivate.h
 --- a/gsk/gpu/gskgpuframeprivate.h
 +++ b/gsk/gpu/gskgpuframeprivate.h
-@@ -122,6 +122,9 @@
+@@ -122,6 +122,10 @@
                                                                           GskRenderNode          *node,
                                                                           const graphene_rect_t  *viewport,
                                                                           GdkTexture            **texture);
++GObject *               gsk_gpu_frame_pp_get_renderer                   (GskGpuFrame            *self);
 +gsize                   gsk_gpu_frame_pp_bake                           (GskGpuFrame            *self,
 +                                                                         gint64                  timestamp,
 +                                                                         GskRenderNode          *node);
@@ -47,39 +57,60 @@ diff --git a/gsk/gpu/gskgpuframeprivate.h b/gsk/gpu/gskgpuframeprivate.h
 diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 --- a/gsk/gpu/gskgpunodeprocessor.c
 +++ b/gsk/gpu/gskgpunodeprocessor.c
-@@ -3759,6 +3759,31 @@
+@@ -3759,6 +3759,52 @@
      }
  }
  
-+/* What the last node named "pp-row" was drawn with in a frame: colour
-+ * state, scale, and where between the device pixels its origin lay (in
-+ * device pixels, 0 to 1). See gsk_gpu_node_processor_pp_bake(). */
-+static struct
++/* What the last node named "pp-row" was drawn with in a frame of a
++ * renderer: colour state, scale, and where between the device pixels its
++ * origin lay (in device pixels, 0 to 1). Kept on the renderer, so that
++ * what another surface draws (a second window, a popover) does not change
++ * what is baked for this one. See gsk_gpu_node_processor_pp_bake(). */
++typedef struct
 +{
 +  GdkColorState *ccs;
 +  graphene_size_t scale;
 +  graphene_point_t origin;
-+} pp_seen = { NULL, };
++} PpSeen;
++
++/* The one the bake that runs now is made with. */
++static const PpSeen *pp_seen = NULL;
++
++static void
++pp_seen_free (gpointer data)
++{
++  PpSeen *seen = data;
++
++  g_clear_pointer (&seen->ccs, gdk_color_state_unref);
++  g_free (seen);
++}
 +
 +static void
 +pp_see_row (GskGpuRenderPass *self)
 +{
++  GObject *renderer = gsk_gpu_frame_pp_get_renderer (self->frame);
++  PpSeen *seen = g_object_get_data (renderer, "pp-seen");
 +  float x = self->offset.x * self->scale.width;
 +  float y = self->offset.y * self->scale.height;
 +
-+  if (pp_seen.ccs == NULL || !gdk_color_state_equal (pp_seen.ccs, self->ccs))
++  if (seen == NULL)
 +    {
-+      g_clear_pointer (&pp_seen.ccs, gdk_color_state_unref);
-+      pp_seen.ccs = gdk_color_state_ref (self->ccs);
++      seen = g_new0 (PpSeen, 1);
++      g_object_set_data_full (renderer, "pp-seen", seen, pp_seen_free);
 +    }
-+  pp_seen.scale = self->scale;
-+  pp_seen.origin = GRAPHENE_POINT_INIT (x - floorf (x), y - floorf (y));
++  if (seen->ccs == NULL || !gdk_color_state_equal (seen->ccs, self->ccs))
++    {
++      g_clear_pointer (&seen->ccs, gdk_color_state_unref);
++      seen->ccs = gdk_color_state_ref (self->ccs);
++    }
++  seen->scale = self->scale;
++  seen->origin = GRAPHENE_POINT_INIT (x - floorf (x), y - floorf (y));
 +}
 +
  static gboolean
  pp_add_cached_node (GskGpuRenderPass *self,
                      GskRenderNode    *node)
-@@ -3855,6 +3880,188 @@
+@@ -3855,6 +3901,197 @@
    return TRUE;
  }
  
@@ -123,7 +154,7 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +  if (frame == NULL)
 +    return 1;
 +
-+  image = gsk_gpu_lookup_texture (frame, pp_seen.ccs, texture, mipmap, &image_cs);
++  image = gsk_gpu_lookup_texture (frame, pp_seen->ccs, texture, mipmap, &image_cs);
 +  if (image == NULL)
 +    return 0;
 +  if (mipmap &&
@@ -150,7 +181,7 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +    {
 +    case GSK_TEXTURE_NODE:
 +      return pp_upload_texture (device, frame, gsk_texture_node_get_texture (node),
-+                                frame && texture_node_should_mipmap (node, frame, &pp_seen.scale));
++                                frame && texture_node_should_mipmap (node, frame, &pp_seen->scale));
 +
 +    case GSK_TEXTURE_SCALE_NODE:
 +      return pp_upload_texture (device, frame, gsk_texture_scale_node_get_texture (node),
@@ -169,8 +200,8 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +          gpointer key;
 +
 +          /* As in pp_add_cached_node() */
-+          phase_x = offset->x * pp_seen.scale.width;
-+          phase_y = offset->y * pp_seen.scale.height;
++          phase_x = offset->x * pp_seen->scale.width;
++          phase_y = offset->y * pp_seen->scale.height;
 +          phase_x = (phase_x - floorf (phase_x)) * 4;
 +          phase_y = (phase_y - floorf (phase_y)) * 4;
 +          if (fabsf (phase_x - roundf (phase_x)) > 0.04f || fabsf (phase_y - roundf (phase_y)) > 0.04f)
@@ -179,22 +210,22 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +
 +          entry = g_hash_table_lookup (table, key);
 +          if (entry &&
-+              graphene_size_equal (&entry->scale, &pp_seen.scale) &&
-+              gdk_color_state_equal (entry->ccs, pp_seen.ccs))
++              graphene_size_equal (&entry->scale, &pp_seen->scale) &&
++              gdk_color_state_equal (entry->ccs, pp_seen->ccs))
 +            return 0;
 +          if (frame == NULL)
 +            return 1;
 +          if (entry)
 +            gsk_gpu_cached_free ((GskGpuCached *) entry);
 +
-+          if (!gsk_rect_snap_to_grid_grow (&child->bounds, &pp_seen.scale, offset, &clip))
++          if (!gsk_rect_snap_to_grid_grow (&child->bounds, &pp_seen->scale, offset, &clip))
 +            return 0;
 +          gsk_gpu_frame_start_node (frame, child, 0);
 +          image = gsk_gpu_get_node_as_image_via_offscreen (frame,
 +                                                           0,
-+                                                           pp_seen.ccs,
++                                                           pp_seen->ccs,
 +                                                           &clip,
-+                                                           &pp_seen.scale,
++                                                           &pp_seen->scale,
 +                                                           child,
 +                                                           &tex_rect);
 +          gsk_gpu_frame_end_node (frame);
@@ -204,8 +235,8 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +          entry = gsk_gpu_cached_new (cache, &PP_CACHED_NODE_CLASS);
 +          entry->node = gsk_render_node_ref (child);
 +          entry->image = image;
-+          entry->ccs = gdk_color_state_ref (pp_seen.ccs);
-+          entry->scale = pp_seen.scale;
++          entry->ccs = gdk_color_state_ref (pp_seen->ccs);
++          entry->scale = pp_seen->scale;
 +          entry->tex_rect = tex_rect;
 +          entry->key = key;
 +          ((GskGpuCached *) entry)->pixels = gsk_gpu_image_get_width (image) * gsk_gpu_image_get_height (image);
@@ -250,25 +281,34 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +gsize
 +gsk_gpu_node_processor_pp_bake (GskGpuDevice  *device,
 +                                GskGpuFrame   *frame,
++                                gpointer       renderer,
 +                                GskRenderNode *node)
 +{
 +  graphene_point_t offset;
++  gsize result;
 +
-+  if (pp_seen.ccs == NULL || !pp_node_cache_enabled () ||
++  pp_seen = g_object_get_data (G_OBJECT (renderer), "pp-seen");
++  if (pp_seen == NULL || pp_seen->ccs == NULL || !pp_node_cache_enabled () ||
 +      gsk_render_node_get_node_type (node) != GSK_DEBUG_NODE ||
 +      g_strcmp0 (gsk_debug_node_get_message (node), "pp-row") != 0)
-+    return 0;
++    {
++      pp_seen = NULL;
++      return 0;
++    }
 +
-+  offset = GRAPHENE_POINT_INIT (pp_seen.origin.x / pp_seen.scale.width,
-+                                pp_seen.origin.y / pp_seen.scale.height);
++  offset = GRAPHENE_POINT_INIT (pp_seen->origin.x / pp_seen->scale.width,
++                                pp_seen->origin.y / pp_seen->scale.height);
 +
-+  return pp_bake_below (device, frame, node, &offset, TRUE);
++  result = pp_bake_below (device, frame, node, &offset, TRUE);
++  pp_seen = NULL;
++
++  return result;
 +}
 +
  static void
  gsk_gpu_node_processor_add_debug_node (GskGpuRenderPass *self,
                                         GskRenderNode       *node)
-@@ -3862,6 +4069,9 @@
+@@ -3862,6 +4099,9 @@
    if (pp_add_cached_node (self, node))
      return;
  
@@ -281,12 +321,13 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 diff --git a/gsk/gpu/gskgpunodeprocessorprivate.h b/gsk/gpu/gskgpunodeprocessorprivate.h
 --- a/gsk/gpu/gskgpunodeprocessorprivate.h
 +++ b/gsk/gpu/gskgpunodeprocessorprivate.h
-@@ -12,6 +12,9 @@
+@@ -12,6 +12,10 @@
                                                                           GskRenderNode                  *node,
                                                                           const graphene_rect_t          *viewport,
                                                                           GskRenderPassType               pass_type);
 +gsize                   gsk_gpu_node_processor_pp_bake                  (GskGpuDevice                   *device,
 +                                                                         GskGpuFrame                    *frame,
++                                                                         gpointer                        renderer,
 +                                                                         GskRenderNode                  *node);
  GskGpuImage *           gsk_gpu_node_processor_convert_image            (GskGpuFrame                    *frame,
                                                                           GdkMemoryFormat                 target_format,
@@ -329,7 +370,7 @@ diff --git a/gsk/gpu/gskgpurenderer.c b/gsk/gpu/gskgpurenderer.c
    gdk_profiler_end_mark (start_time, "Realize GskGpuRenderer", NULL);
  
    return TRUE;
-@@ -372,6 +379,62 @@
+@@ -372,6 +379,70 @@
    return texture;
  }
  
@@ -362,7 +403,7 @@ diff --git a/gsk/gpu/gskgpurenderer.c b/gsk/gpu/gskgpurenderer.c
 +{
 +  GskGpuRendererPrivate *priv = gsk_gpu_renderer_get_instance_private (self);
 +  GskGpuFrame *frame = NULL;
-+  guint i;
++  guint i, idle = 0;
 +
 +  if (!pp_bake_enabled () ||
 +      gsk_render_node_get_node_type (root) != GSK_DEBUG_NODE ||
@@ -370,17 +411,25 @@ diff --git a/gsk/gpu/gskgpurenderer.c b/gsk/gpu/gskgpurenderer.c
 +    return FALSE;
 +
 +  root = gsk_debug_node_get_child (root);
-+  if (gsk_gpu_node_processor_pp_bake (priv->device, NULL, root) == 0)
++  if (gsk_gpu_node_processor_pp_bake (priv->device, NULL, self, root) == 0)
 +    return TRUE;
 +
-+  for (i = 0; i < G_N_ELEMENTS (priv->frames) && frame == NULL; i++)
++  for (i = 0; i < G_N_ELEMENTS (priv->frames); i++)
 +    {
 +      if (priv->frames[i] == NULL)
 +        priv->frames[i] = gsk_gpu_renderer_create_frame (self);
 +      if (!gsk_gpu_frame_is_busy (priv->frames[i]))
-+        frame = priv->frames[i];
++        {
++          idle++;
++          if (frame == NULL)
++            frame = priv->frames[i];
++        }
 +    }
-+  if (frame == NULL)
++  /* One frame stays free for what is shown next: a frame that found all
++   * of them busy with bakes waited for the oldest (8 to 13 ms on the
++   * phone). What is not baked now gets its image in the frame that shows
++   * it. */
++  if (frame == NULL || idle < 2)
 +    return TRUE;
 +
 +  gsk_gpu_renderer_make_current (self);
@@ -392,7 +441,7 @@ diff --git a/gsk/gpu/gskgpurenderer.c b/gsk/gpu/gskgpurenderer.c
  static GdkTexture *
  gsk_gpu_renderer_render_texture (GskRenderer           *renderer,
                                   GskRenderNode         *root,
-@@ -387,6 +450,9 @@
+@@ -387,6 +458,9 @@
    cairo_region_t *clip_region;
    gint64 timestamp;
  

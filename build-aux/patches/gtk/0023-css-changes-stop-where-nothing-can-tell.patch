@@ -1,7 +1,7 @@
 A style change stops at the nodes whose style cannot tell it happened
 
-PROPOSED, not in the build: measured on the Mac only (GTK 4.24.2 with
-0002-0022), see docs/perf-navigation.md.
+Counts from the Mac in docs/perf-navigation.md, from the phone in
+docs/perf-scroll-frame.md (tenth round).
 
 gtk_css_node_invalidate marked the node, everything below it and every
 sibling after it with everything below those, at once, and the next

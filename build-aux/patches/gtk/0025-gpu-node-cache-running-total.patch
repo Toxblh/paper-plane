@@ -1,0 +1,71 @@
+The node cache looks through its images only when they are too many
+
+pp_node_cache_trim() summed the pixels of every image of a marked node
+each time one was added, to see whether they fit. A running total says
+that, and the images are looked through only to find the oldest when they
+do not. PP_GTK_PATCHES_OFF=0025: looked through every time, as before.
+
+diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
+--- a/gsk/gpu/gskgpunodeprocessor.c
++++ b/gsk/gpu/gskgpunodeprocessor.c
+@@ -3657,6 +3657,8 @@
+   /* What the image is found by: the node and where between the device
+    * pixels it lies, see pp_add_cached_node() */
+   gpointer key;
++  /* The pixels that pp_node_cache_pixels holds for this one. */
++  gsize counted;
+ } PpCachedNode;
+ 
+ void pp_frame_times_image (gsize pixels);
+@@ -3690,12 +3692,18 @@
+   return table;
+ }
+ 
++/* The pixels of all images of marked nodes, so that pp_node_cache_trim()
++ * looks through them only when there are too many. */
++static gsize pp_node_cache_pixels = 0;
++
+ static void
+ pp_cached_node_finalize (GskGpuCached *cached)
+ {
+   PpCachedNode *self = (PpCachedNode *) cached;
+   GHashTable *table = pp_node_cache_table (cached->cache, FALSE);
+ 
++  pp_node_cache_pixels -= MIN (pp_node_cache_pixels, self->counted);
++
+   if (table && g_hash_table_lookup (table, self->key) == self)
+     g_hash_table_remove (table, self->key);
+   g_clear_object (&self->image);
+@@ -3722,6 +3730,20 @@
+   pp_cached_node_should_collect
+ };
+ 
++static gboolean
++pp_node_cache_total_enabled (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0025"));
++    }
++
++  return enabled;
++}
++
+ /* Frees the images drawn longest ago until all fit, never one drawn in
+  * the frame @newest was drawn in: an op of this frame may use it. */
+ static void
+@@ -3736,6 +3758,11 @@
+       limit = pixels ? MAX (g_ascii_strtoull (pixels, NULL, 10), 1) : 4 * 1080 * 2340;
+     }
+ 
++  ((PpCachedNode *) newest)->counted = newest->pixels;
++  pp_node_cache_pixels += newest->pixels;
++  if (pp_node_cache_pixels <= limit && pp_node_cache_total_enabled ())
++    return;
++
+   while (TRUE)
+     {
+       GHashTableIter iter;

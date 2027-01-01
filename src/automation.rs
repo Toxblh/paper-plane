@@ -442,6 +442,25 @@ impl Application {
             app.auto_type(&text);
         });
         self.add_auto_action("auto-dump-ui", None, |app, _| app.auto_dump_ui());
+        // `focus.txt`: the focused widget of the topmost window, with the
+        // widgets above it up to the window.
+        self.add_auto_action("auto-focus", None, |app, _| {
+            let window = app.top_window();
+            let mut text = match gtk::prelude::RootExt::focus(&window) {
+                Some(focus) => {
+                    let mut text = format!("focus: {}\n", describe(&focus));
+                    let mut parent = focus.parent();
+                    while let Some(widget) = parent {
+                        text.push_str(&format!("  in {}\n", describe(&widget)));
+                        parent = widget.parent();
+                    }
+                    text
+                }
+                None => "focus: none\n".to_owned(),
+            };
+            text.push_str(&format!("window: {}\n", describe(window.upcast_ref())));
+            app.write_artifact("focus.txt", &text);
+        });
         self.add_auto_action("auto-close-dialogs", None, |app, _| {
             app.auto_close_dialogs();
         });

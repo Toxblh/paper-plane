@@ -471,6 +471,40 @@ fn pool_other() -> bool {
 /// something new in the last `MARK_REST_US` (an animation) is unmapped as
 /// before, and so stops. The renderer's cap on the images holds as it
 /// did. `PAPER_PLANE_HISTORY_KEEP=0` unmaps every row that leaves.
+// A message that is sent or comes in lands just below the realised rows,
+// and the history is then put on its end. Asking for a place that is not
+// realised started a new window there: every row on screen was given up
+// and bound again in that frame, twice for a sent message (the message,
+// then its final id): 70-90 ms and 22-34 ms on the phone. A place a few
+// items below the window is reached by realising those items.
+// `PAPER_PLANE_HISTORY_EXTEND=0`: a new window, as before.
+fn extend_window() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_HISTORY_EXTEND").is_none_or(|value| value != "0"))
+}
+
+/// Items below the window that a scroll to one of them realises instead
+/// of starting a new window.
+const EXTEND_MAX: u32 = 8;
+
+// A chat that opens realised every row of its first screen in the frame
+// that showed it: 10 rows of 1-7 ms each. Now that frame binds rows for
+// `OPEN_FRAME_US` (always the newest one), and the rest of the screen
+// comes between the frames that follow, nearest to the view first, bound,
+// laid out, drawn and imaged there like the rows a scroll brings.
+// `PAPER_PLANE_HISTORY_OPEN_FILL=0`: the whole screen in the first frame.
+fn open_fill() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_HISTORY_OPEN_FILL").is_none_or(|value| value != "0"))
+}
+
+/// What the frame that opens a chat spends on rows of the viewport.
+const OPEN_FRAME_US: i64 = 0;
+
+/// How long the frames of a new window leave its rows to the time between
+/// them.
+const OPEN_FILL_MAX_US: i64 = 600_000;
+
 fn keep_rows() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_HISTORY_KEEP").is_none_or(|value| value != "0"))
@@ -749,6 +783,11 @@ mod imp {
         /// The origin of the content coordinates is to be put on the top of
         /// the viewport at the next layout.
         pub(super) rebase: Cell<bool>,
+        /// A window was started and its first screen is not all realised
+        /// yet: see `open_fill`.
+        pub(super) opening: Cell<bool>,
+        /// When the first frame of that window was laid out, 0 before it.
+        pub(super) opening_since: Cell<i64>,
         pub(super) rebase_timer: RefCell<Option<glib::SourceId>>,
         /// A finger or a button is down somewhere in the window, and the
         /// controller on the window that says so.
@@ -834,6 +873,8 @@ mod imp {
                 band_steps: Default::default(),
                 idle_due: Default::default(),
                 rebase: Default::default(),
+                opening: Cell::new(false),
+                opening_since: Cell::new(0),
                 rebase_timer: Default::default(),
                 pressed: Default::default(),
                 press_watch: Default::default(),
@@ -1618,6 +1659,15 @@ mod imp {
             }
             let measured = glib::monotonic_time();
 
+            if frame_log() {
+                eprintln!(
+                    "pp-row t={start} at={position} pooled={was_pooled} create_us={} bind_us={} measure_us={} height={height} content={}",
+                    created - start,
+                    bound - created,
+                    measured - bound,
+                    item.row().content_kind().map_or_else(|| "-".to_owned(), |(kind, n)| format!("{}x{n}", kind.name())),
+                );
+            }
             if let Some(log) = self.cost_log.borrow().as_ref() {
                 (log.0)(&RowCost {
                     kind: Some(kind),
@@ -1890,7 +1940,20 @@ mod imp {
 
         /// Starts a window at `position`.
         fn seed(&self, position: u32, at_bottom: bool) {
+            if frame_log() {
+                let window = self.window.borrow();
+                eprintln!(
+                    "pp-model t={} seed at={position} at_bottom={at_bottom} window={}..{} of {}",
+                    glib::monotonic_time(),
+                    window.start(),
+                    window.end(),
+                    window.n_items(),
+                );
+            }
             self.drop_all();
+            // A new window: its first screen comes in turns (`open_fill`).
+            self.opening.set(open_fill());
+            self.opening_since.set(0);
             let Some((item, height)) = self.realise(position) else {
                 return;
             };
@@ -1904,18 +1967,36 @@ mod imp {
         fn cover_viewport(&self) {
             let start = glib::monotonic_time();
             let mut count = 0;
+            let staged = self.opening.get();
+            // After the first frame of a new window its rows come between
+            // frames, as long as something runs there.
+            let since = self.opening_since.get();
+            let waits = staged && since != 0 && start - since < OPEN_FILL_MAX_US && {
+                self.ensure_tick();
+                self.tick.borrow().is_some()
+            };
             loop {
                 let need = {
                     let window = self.window.borrow();
                     window.next_need(window.wanted_value(), 0.0)
                 };
                 let Some(need) = need.filter(|need| need.urgent) else {
+                    if staged {
+                        self.opening.set(false);
+                    }
                     break;
                 };
-                if !self.realise_side(need.side, need.position) {
+                if waits || !self.realise_side(need.side, need.position) {
                     break;
                 }
                 count += 1;
+                if staged && glib::monotonic_time() - start >= OPEN_FRAME_US {
+                    self.ensure_tick();
+                    break;
+                }
+            }
+            if staged && since == 0 {
+                self.opening_since.set(start);
             }
             if count > 0 {
                 let elapsed = glib::monotonic_time() - start;
@@ -1983,6 +2064,15 @@ mod imp {
                 .window
                 .borrow_mut()
                 .splice(position, removed, added, inline_max);
+            if frame_log() {
+                eprintln!(
+                    "pp-model t={} changed at={position} removed={removed} added={added} inline_max={inline_max} dropped={} cut={} fill={:?}",
+                    glib::monotonic_time(),
+                    splice.dropped.len(),
+                    splice.cut.len(),
+                    splice.fill.map(|(_, first, count)| (first, count)),
+                );
+            }
             let mut gone: Vec<HistoryListItem> = Vec::new();
             {
                 let mut rows = self.rows.borrow_mut();
@@ -2317,15 +2407,56 @@ mod imp {
                     index
                 }
                 None => {
-                    // Not realised: a new window there. An item below what
-                    // is realised arrives at the bottom edge, one above at
-                    // the top edge, as a list view scrolls to an item.
-                    let below = self.window.borrow().is_empty()
-                        || position >= self.window.borrow().end();
-                    self.seed(position, below && align == Align::Nearest);
-                    0
+                    let gap = {
+                        let window = self.window.borrow();
+                        (!window.is_empty() && position >= window.end()).then(|| position - window.end())
+                    };
+                    let extended = extend_window()
+                        && gap.is_some_and(|gap| gap < EXTEND_MAX)
+                        && self.extend_below(position);
+                    let reached = self.window.borrow().index_of(position).filter(|_| extended);
+                    match reached {
+                        Some(index) => {
+                            if align == Align::Nearest {
+                                let mut window = self.window.borrow_mut();
+                                let value = window.value();
+                                if let Some(target) = window.reveal(index, value) {
+                                    window.remember(target);
+                                }
+                            }
+                            return self.align_pending(index, align);
+                        }
+                        None => {
+                            // Not realised: a new window there. An item below
+                            // what is realised arrives at the bottom edge,
+                            // one above at the top edge, as a list view
+                            // scrolls to an item.
+                            let below = self.window.borrow().is_empty()
+                                || position >= self.window.borrow().end();
+                            self.seed(position, below && align == Align::Nearest);
+                            0
+                        }
+                    }
                 }
             };
+            self.align_pending(index, align);
+        }
+
+        /// Realises the items from the end of the window down to
+        /// `position`. Returns whether it got there.
+        fn extend_below(&self, position: u32) -> bool {
+            loop {
+                let end = self.window.borrow().end();
+                if end > position {
+                    return true;
+                }
+                if !self.realise_side(Side::Below, end) || self.window.borrow().end() == end {
+                    return false;
+                }
+            }
+        }
+
+        fn align_pending(&self, index: usize, align: Align) {
             // The rows this position needs around the item are realised
             // before the frame is drawn (`cover_viewport`).
             let mut window = self.window.borrow_mut();
