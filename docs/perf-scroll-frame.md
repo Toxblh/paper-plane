@@ -373,3 +373,102 @@ other way live.
 Taps: `inspect-history` now starts with `taps: rows hit=… missed=…
 parked=…`, picking the middle of every row on screen. Right after a
 scroll and at rest: 14 hit, 0 missed, with 13–27 rows parked off screen.
+
+## Sixth round: how far towards the floor
+
+The question was how close to 1 ms a frame of a steady scroll can get.
+Measured this time in a second copy of the build next to a running
+instance (own binary name, data directory and session bus, headless
+phoc), so the numbers of "before" are from the same hour: the phone was
+some 10 % slower than in round 5.
+
+### The bound, corrected
+
+A profile of the text chat at finger speed (2999 Hz, 12 s, 720 frames)
+put the 3.3 ms of round 5 into buckets that differ from the stage
+counters in two places:
+
+| Bucket | ms a frame | Note |
+| --- | --- | --- |
+| Render: record, commands, submit, present | 1.5 | 0.85 of it is what an empty window pays |
+| Snapshot | 0.83 | every ancestor of the list 0.55 (GTK drops the cached nodes of all ancestors of a widget whose transform changed), the list 0.10, rows that come in 0.16 |
+| Layout | 0.59 | 0.50 in the list: it went through all realised rows, some 100, in every frame |
+| Update (the scroll itself, tick callbacks) | 0.18 | |
+| Styles | 0.05 | not 0.41: that was the first pass over new content. In a steady scroll 700 styles are computed in 540 frames |
+
+So styles are not a bucket of a steady scroll, and GTK does not send
+later siblings through validation when a row becomes child-visible
+(`gtk_css_node_set_visible` is only reached from show and hide): no patch
+there. With "one transform changed" as the whole frame the sum is
+0.85 (empty window) + 0.25 (six to ten draws) + 0.1 (snapshot) + 0.05
+(layout) + 0.1 (update) ≈ 1.4 ms, not 1.1: the floor alone is 0.75–0.9.
+Without a GTK that keeps the ancestors' nodes over a scroll, 2.2–2.4 ms
+was the prediction for this round.
+
+### Levers: predicted and measured
+
+| Lever | Predicted | Measured (text chat, finger speed, p50) |
+| --- | --- | --- |
+| The rows are children of one canvas; a frame gives the canvas another place (`PAPER_PLANE_HISTORY_CANVAS=0`). Rows are placed once in content coordinates, on device pixels | layout 0.59 → 0.15, list snapshot 0.26 → 0.1: 3.2 → 2.8 | 3.21 → 2.27, but p95 6.2 → 8.3: the rows were gone through again every quarter of a page, and three or four rows were mapped in one frame |
+| A frame looks at the two edges of the mapped rows only: at most one row mapped and one unmapped on each side | p95 back under 6 | p50 2.39, p95 5.7 |
+| Rows that come or go at the edge of the window leave the places of the others; a row that asks for a layout gets a pass over the mapped rows only | full passes from 27 % of the frames to a few | 435 → 21 in 1600 frames; the time did not move by more than the noise |
+| A row that comes near is mapped, laid out, drawn and marked between two frames, a quarter of a page before a frame would find it (`PAPER_PLANE_HISTORY_PREPARE=0`) | snapshot −0.2 ms, the canvas' picture made once a row instead of three times | snapshot 0.90 → 0.75 ms; the canvas' picture is still made in 41 % of the frames (57 % before) |
+| Read receipts: the rows in view in one pass, not a search through all rows for each row | −0.25 ms of main thread a frame, outside the frame's own time | gone from the profile (6.2 % of the thread before) |
+
+The first version of each of the first three levers failed its own
+prediction in one number (p95, then the count of full passes, then
+"prepared" rows that a frame had already found); the table has them in
+the order they were found.
+
+### Where it stands
+
+Same build, canvas on and off, headless at 2.5×, `PP_GTK_FRAME_TIMES=300`:
+
+| Scenario | p50 / p95 / max off | p50 / p95 / max on | > 16.7 ms | > 4 ms (before draw / draw) |
+| --- | --- | --- | --- | --- |
+| Picture channel, fling | 4.03 / 13.30 / 32.5 | 3.86 / 10.97 / 34.9 | 22 → 18 of 830 | 432 (45/387) → 383 (30/353) |
+| Picture channel, finger | 2.83 / 4.12 / 14.0 | 2.64 / 3.92 / 9.8 | 0 | 35 → 28 |
+| Text chat, fling | 5.90 / 10.88 / 29.8 | 3.87 / 9.03 / 27.7 | 20 → 22 of 850 | 676 (59/617) → 412 (63/349) |
+| Text chat, finger | 3.21 / 5.68 / 15.2 | 2.38 / 6.20 / 9.2 | 0 | 107 (12/95) → 84 (16/68) |
+| Chat list, 1500 px/s | 3.73 / 7.48 / 66 | 3.71 / 8.04 / 66 | 8 → 7 of 465 | 204 → 206 |
+
+Distance to the floor, p50 in ms (now / bound of this design / empty
+window):
+
+| Scenario | Now | Bound | Floor | What the difference is |
+| --- | --- | --- | --- | --- |
+| Text chat, finger | 2.4 | 1.4 | 0.85 | snapshot 0.72 (ancestors 0.25, the canvas' picture 0.3 in four frames of ten), 36 draw operations 0.82, layout and update 0.45 |
+| Picture channel, finger | 2.6 | 1.5 | 0.85 | 55 operations: photo rows are drawn by parts, 1.1 ms of record and commands |
+| Text chat, fling | 3.9 | 2.0 | 0.85 | rows are not imaged above 1000 px/s: 69 operations, 1.9 ms of record and commands |
+| Picture channel, fling | 3.9 | 2.5 | 0.85 | the same, and the first frame of a photo |
+| Chat list | 3.7 | 2.0 | 0.85 | untouched this round: three passes a frame, cells made inside frames |
+
+### Not done, and what it would take
+
+- The ancestors' nodes (0.25 ms, and 0.55 before the canvas took the
+  list's share): `gtk_widget_allocate` with nothing but a new transform
+  calls `gtk_widget_queue_draw` on the parent, which drops the render
+  node of every ancestor up to the window. Keeping them needs a transform
+  node that can be changed in place, damage computed for it, and picking
+  that still sees the new place: three patches in GTK's core.
+- Rows as strips (25 draws → about 10, −0.25 ms predicted). The canvas
+  now has the shape for it: its picture lives over many frames. Not
+  built: a strip's image is made in the frame that first shows it, from
+  the rows' content, which is several rows' first drawing in one frame.
+- Header, pinned bar and date pill as images, the scroll bar's fade.
+- The fixed part. Per stage of this run: queue submit 0.17, end/present
+  0.21, begin 0.11, get-frame 0.08, cleanup 0.06; around the frame GDK
+  spends 0.06 on the Wayland queue and nothing measurable on input or
+  opaque regions. None of it is recomputed state of the app's.
+- Flings: the frames over 16.7 ms and why a row is not imaged were not
+  looked at. A fling's p50 fell by 2 ms with the layout, its tail did not
+  move.
+
+### Checked
+
+Screenshots at 2.5× of the text chat and the picture channel, at rest
+and after a scroll, canvas on against off: 0.1–0.6 % of the values
+differ, by 3 of 255 at most. Taps (`inspect-history`, first line, which
+now also counts layouts, full placements and pictures of the canvas): 14
+rows hit, 0 missed.
+
