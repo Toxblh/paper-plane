@@ -1,0 +1,475 @@
+diff --git a/gsk/gskrendernodeprivate.h b/gsk/gskrendernodeprivate.h
+--- a/gsk/gskrendernodeprivate.h
++++ b/gsk/gskrendernodeprivate.h
+@@ -140,6 +140,11 @@
+                                                          GdkColorState               *color_state);
+ void            gsk_render_node_draw_fallback           (GskRenderNode               *node,
+                                                          cairo_t                     *cr);
++void            pp_gsk_transform_node_make_live         (GskRenderNode               *node,
++                                                         const graphene_rect_t       *bounds);
++gboolean        pp_gsk_transform_node_is_live           (const GskRenderNode         *node) G_GNUC_PURE;
++void            pp_gsk_transform_node_set_transform     (GskRenderNode               *node,
++                                                         GskTransform                *transform);
+ void            gsk_render_node_render_opacity          (GskRenderNode               *self,
+                                                          GskOpacityData              *data);
+ 
+diff --git a/gsk/gsktransformnode.c b/gsk/gsktransformnode.c
+--- a/gsk/gsktransformnode.c
++++ b/gsk/gsktransformnode.c
+@@ -62,8 +62,51 @@
+ 
+   GskRenderNode *child;
+   GskTransform *transform;
++  /* The transform may be changed in place: see
++   * pp_gsk_transform_node_make_live() */
++  guint pp_live : 1;
+ };
+ 
++/* A transform node that is "live" stands for a widget that only moves
++ * inside its parent (the content of a scrolled list, the slider of a
++ * scroll bar). Its transform can be replaced without making new nodes for
++ * everything above it, because nothing above it depends on where its child
++ * is: its bounds are given once (@bounds: everything the child can ever
++ * cover there) and it takes no part in the search for opaque areas.
++ */
++void
++pp_gsk_transform_node_make_live (GskRenderNode         *node,
++                                 const graphene_rect_t *bounds)
++{
++  GskTransformNode *self = (GskTransformNode *) node;
++
++  g_return_if_fail (GSK_RENDER_NODE_TYPE (node) == GSK_TRANSFORM_NODE);
++
++  self->pp_live = TRUE;
++  node->fully_opaque = FALSE;
++  node->bounds = *bounds;
++}
++
++gboolean
++pp_gsk_transform_node_is_live (const GskRenderNode *node)
++{
++  return GSK_RENDER_NODE_TYPE (node) == GSK_TRANSFORM_NODE &&
++         ((const GskTransformNode *) node)->pp_live;
++}
++
++void
++pp_gsk_transform_node_set_transform (GskRenderNode *node,
++                                     GskTransform  *transform)
++{
++  GskTransformNode *self = (GskTransformNode *) node;
++
++  g_return_if_fail (pp_gsk_transform_node_is_live (node));
++
++  gsk_transform_ref (transform);
++  gsk_transform_unref (self->transform);
++  self->transform = transform;
++}
++
+ static void
+ gsk_transform_node_finalize (GskRenderNode *node)
+ {
+@@ -226,6 +269,9 @@
+   GskTransformNode *self = (GskTransformNode *) node;
+   graphene_rect_t orig, orig_inverse;
+ 
++  if (self->pp_live)
++    return;
++
+   if (gsk_transform_get_fine_category (self->transform) < GSK_FINE_TRANSFORM_CATEGORY_2D_DIHEDRAL)
+     {
+       /* too complex, skip child */
+diff --git a/gtk/gtkrange.c b/gtk/gtkrange.c
+--- a/gtk/gtkrange.c
++++ b/gtk/gtkrange.c
+@@ -579,9 +579,14 @@
+                                                  NULL, NULL);
+ 
+   gtk_widget_set_parent (priv->trough_widget, GTK_WIDGET (range));
++  /* A new value lays out the trough: its children ask to be drawn when
++   * they change, see pp_quiet_allocate() */
++  g_object_set_data (G_OBJECT (priv->trough_widget), "pp-quiet-allocate", GINT_TO_POINTER (1));
+ 
+   priv->slider_widget = gtk_gizmo_new ("slider", NULL, NULL, NULL, NULL, NULL, NULL);
+   gtk_widget_set_parent (priv->slider_widget, priv->trough_widget);
++  /* The slider only moves in the trough: see pp_widget_move_live() */
++  g_object_set_data (G_OBJECT (priv->slider_widget), "pp-live-transform", GINT_TO_POINTER (1));
+ 
+   /* Note: Order is important here.
+    * The ::drag-begin handler relies on the state set up by the
+diff --git a/gtk/gtksnapshot.c b/gtk/gtksnapshot.c
+--- a/gtk/gtksnapshot.c
++++ b/gtk/gtksnapshot.c
+@@ -895,6 +895,15 @@
+   gsk_transform_to_translate (state->transform, dx, dy);
+ }
+ 
++/* Whether what is appended now is not put into a transform node */
++gboolean
++gtk_snapshot_pp_at_identity (GtkSnapshot *snapshot)
++{
++  const GtkSnapshotState *state = gtk_snapshot_get_current_state (snapshot);
++
++  return gsk_transform_get_category (state->transform) == GSK_TRANSFORM_CATEGORY_IDENTITY;
++}
++
+ static void
+ gtk_snapshot_ensure_identity (GtkSnapshot *snapshot)
+ {
+diff --git a/gtk/gtksnapshotprivate.h b/gtk/gtksnapshotprivate.h
+--- a/gtk/gtksnapshotprivate.h
++++ b/gtk/gtksnapshotprivate.h
+@@ -126,4 +126,6 @@
+                                                                  GskNoiseType            noise_type,
+                                                                  gboolean                stitch_tiles);
+ 
++gboolean                gtk_snapshot_pp_at_identity             (GtkSnapshot            *snapshot);
++
+ G_END_DECLS
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -77,6 +77,9 @@
+ #include "gdk/gdkmonitorprivate.h"
+ #include "gsk/gskdebugprivate.h"
+ #include "gsk/gskrendererprivate.h"
++#include "gsk/gskrectprivate.h"
++#include "gsk/gskrendernodeprivate.h"
++#include "gdk/gdksurfaceprivate.h"
+ 
+ #include <cairo-gobject.h>
+ #include <locale.h>
+@@ -3682,6 +3685,27 @@
+ static void
+ gtk_widget_set_alloc_needed (GtkWidget *widget);
+ 
++/* gtk_widget_queue_allocate() also asks for the widget to be drawn, and
++ * with it every ancestor. A widget with the data "pp-quiet-allocate" says
++ * that its layout asks for that itself when what it draws changes (its
++ * children do, when they get another size; see pp_widget_move_live() for
++ * the ones that only move). PP_GTK_PATCHES_OFF=0017 turns this off. */
++static gboolean
++pp_quiet_allocate (GtkWidget *widget)
++{
++  static int enabled = -1;
++  static GQuark quark;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0017"));
++      quark = g_quark_from_static_string ("pp-quiet-allocate");
++    }
++
++  return enabled && g_object_get_qdata (G_OBJECT (widget), quark) != NULL;
++}
++
+ /**
+  * gtk_widget_queue_allocate:
+  * @widget: a widget
+@@ -3704,7 +3728,8 @@
+ 
+   gtk_widget_push_verify_invariants (widget);
+ 
+-  gtk_widget_queue_draw (widget);
++  if (!pp_quiet_allocate (widget))
++    gtk_widget_queue_draw (widget);
+ 
+   gtk_widget_set_alloc_needed (widget);
+ 
+@@ -4155,6 +4180,279 @@
+     }
+ }
+ 
++/* A widget that only moves inside its parent, in every frame of a scroll
++ * (the content of a list that lays out its rows once, the slider of a
++ * scroll bar), made every widget from its parent up to the window draw
++ * again: gtk_widget_allocate() with nothing but another transform calls
++ * gtk_widget_queue_draw() on the parent, which drops the render nodes of
++ * all ancestors, and the next frame goes through the snapshot of each of
++ * them to put the same nodes together again (0.3-0.5 ms on a OnePlus 6T,
++ * and the renderer then compares two trees).
++ *
++ * A widget with the data "pp-live-transform" is drawn by its parent through
++ * a transform node that can be given another transform later (see
++ * pp_gsk_transform_node_make_live()). When such a widget is allocated with
++ * another transform and nothing else, the node gets the transform, the area
++ * the widget can cover is invalidated on the surface, and every render node
++ * stays. The node's bounds are fixed when the parent draws: a pixel more
++ * than the parent's padding box when the parent clips its content to that
++ * (whatever the widget's size), else the parent's border box together with
++ * the widget where it is then; a move that leaves those bounds is handled
++ * as before.
++ * PP_GTK_PATCHES_OFF=0017 turns this off.
++ */
++typedef struct
++{
++  GskRenderNode *node;        /* the transform node in the parent's picture */
++  GskRenderNode *parent_node; /* the parent's render node it was found in */
++  graphene_rect_t clip;       /* what the parent clips to, if @clipped */
++  guint clipped : 1;
++} PpLive;
++
++static GQuark pp_live_flag_quark;
++static GQuark pp_live_quark;
++
++static gboolean
++pp_live_enabled (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0017"));
++      pp_live_flag_quark = g_quark_from_static_string ("pp-live-transform");
++      pp_live_quark = g_quark_from_static_string ("pp-live-node");
++    }
++
++  return enabled;
++}
++
++static void
++pp_live_free (gpointer data)
++{
++  PpLive *live = data;
++
++  g_clear_pointer (&live->node, gsk_render_node_unref);
++  g_clear_pointer (&live->parent_node, gsk_render_node_unref);
++  g_free (live);
++}
++
++/* Called when @widget draws @child through @transform_node */
++static void
++pp_widget_make_live (GtkWidget     *widget,
++                     GtkWidget     *child,
++                     GtkSnapshot   *snapshot,
++                     GskRenderNode *transform_node)
++{
++  GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
++  graphene_rect_t bounds;
++  PpLive *live;
++
++  if (!pp_live_enabled () ||
++      g_object_get_qdata (G_OBJECT (child), pp_live_flag_quark) == NULL)
++    return;
++
++  /* The bounds below are in the parent's coordinates */
++  if (!gtk_snapshot_pp_at_identity (snapshot))
++    {
++      g_object_set_qdata (G_OBJECT (child), pp_live_quark, NULL);
++      return;
++    }
++
++  live = g_new0 (PpLive, 1);
++  if (priv->overflow == GTK_OVERFLOW_HIDDEN)
++    {
++      GtkCssBoxes boxes;
++
++      gtk_css_boxes_init (&boxes, widget);
++      live->clip = *gtk_css_boxes_get_padding_rect (&boxes);
++      live->clipped = TRUE;
++      /* More than the clip: a snapshot leaves out a clip that its
++       * content lies inside of, and this content does not. */
++      bounds = live->clip;
++      graphene_rect_inset (&bounds, -1, -1);
++    }
++  else
++    {
++      if (!gtk_widget_compute_bounds (widget, widget, &bounds))
++        bounds = transform_node->bounds;
++      graphene_rect_union (&bounds, &transform_node->bounds, &bounds);
++    }
++  pp_gsk_transform_node_make_live (transform_node, &bounds);
++  live->node = gsk_render_node_ref (transform_node);
++  g_object_set_qdata_full (G_OBJECT (child), pp_live_quark, live, pp_live_free);
++}
++
++/* Whether @node is in the tree under @root, looking through the nodes a
++ * widget puts around its children. */
++static gboolean
++pp_live_find (GskRenderNode *root,
++              GskRenderNode *node,
++              guint         *budget)
++{
++  if (root == node)
++    return TRUE;
++  if (*budget == 0)
++    return FALSE;
++  (*budget)--;
++
++  switch (gsk_render_node_get_node_type (root))
++    {
++    case GSK_CONTAINER_NODE:
++      {
++        guint i, n = gsk_container_node_get_n_children (root);
++
++        for (i = 0; i < n; i++)
++          {
++            if (pp_live_find (gsk_container_node_get_child (root, i), node, budget))
++              return TRUE;
++          }
++        return FALSE;
++      }
++    case GSK_CLIP_NODE:
++      return pp_live_find (gsk_clip_node_get_child (root), node, budget);
++    case GSK_ROUNDED_CLIP_NODE:
++      return pp_live_find (gsk_rounded_clip_node_get_child (root), node, budget);
++    case GSK_DEBUG_NODE:
++      return pp_live_find (gsk_debug_node_get_child (root), node, budget);
++    default:
++      return FALSE;
++    }
++}
++
++/* PP_GTK_LIVE_COUNT=N: a line on stderr after every N moves of widgets
++ * with the data, with how they ended: moved in place, or not, because the
++ * parent never drew the widget through a live node, the widget or the
++ * parent is to be drawn anyway, the node is not in the parent's picture,
++ * or the widget left the node's bounds. */
++static gboolean
++pp_live_count (GtkWidget *widget,
++               guint      how)
++{
++  static int every = -1;
++  static guint counts[6], total;
++
++  if (G_UNLIKELY (every < 0))
++    {
++      const char *n = g_getenv ("PP_GTK_LIVE_COUNT");
++      every = n ? MAX (atoi (n), 1) : 0;
++    }
++  if (every == 0 || g_object_get_qdata (G_OBJECT (widget), pp_live_flag_quark) == NULL)
++    return how == 0;
++
++  counts[how]++;
++  if (++total % every == 0)
++    {
++      g_printerr ("pp-live moved=%u no-node=%u widget-drawn=%u parent-drawn=%u not-found=%u left-bounds=%u\n",
++                  counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
++      memset (counts, 0, sizeof (counts));
++    }
++
++  return how == 0;
++}
++
++static gboolean pp_widget_move_live_real (GtkWidget *widget, guint *how);
++
++static gboolean
++pp_widget_move_live (GtkWidget *widget)
++{
++  guint how = 0;
++
++  if (!pp_live_enabled ())
++    return FALSE;
++  pp_widget_move_live_real (widget, &how);
++  return pp_live_count (widget, how);
++}
++
++/* @widget was allocated with another transform and nothing else. Returns
++ * whether its parent's picture shows it there without being made anew. */
++static gboolean
++pp_widget_move_live_real (GtkWidget *widget,
++                          guint     *how)
++{
++  GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
++  GtkWidgetPrivate *parent_priv = gtk_widget_get_instance_private (priv->parent);
++  PpLive *live;
++  GtkNative *native;
++  GdkSurface *surface;
++  graphene_rect_t area, moved;
++  graphene_matrix_t matrix;
++  double nx, ny;
++
++  live = g_object_get_qdata (G_OBJECT (widget), pp_live_quark);
++  *how = 1;
++  if (live == NULL)
++    return FALSE;
++  *how = 2;
++  if (priv->draw_needed || priv->render_node == NULL ||
++      gsk_transform_node_get_child (live->node) != priv->render_node)
++    return FALSE;
++  *how = 3;
++  if (parent_priv->draw_needed || parent_priv->render_node == NULL)
++    return FALSE;
++  *how = 4;
++
++  if (live->parent_node != parent_priv->render_node)
++    {
++      guint budget = 64;
++
++      /* The parent has drawn since: is this the node it drew us with? */
++      if (live->parent_node != NULL ||
++          !pp_live_find (parent_priv->render_node, live->node, &budget))
++        {
++          g_object_set_qdata (G_OBJECT (widget), pp_live_quark, NULL);
++          return FALSE;
++        }
++      live->parent_node = gsk_render_node_ref (parent_priv->render_node);
++    }
++
++  native = gtk_widget_get_native (priv->parent);
++  if (native == NULL || !_gtk_widget_get_realized (GTK_WIDGET (native)))
++    return FALSE;
++  surface = gtk_native_get_surface (native);
++
++  gsk_transform_transform_bounds (priv->transform, &priv->render_node->bounds, &moved);
++  if (live->clipped)
++    {
++      area = live->clip;
++    }
++  else
++    {
++      if (!gsk_rect_contains_rect (&live->node->bounds, &moved))
++        {
++          *how = 5;
++          return FALSE;
++        }
++      gsk_transform_transform_bounds (gsk_transform_node_get_transform (live->node),
++                                      &priv->render_node->bounds,
++                                      &area);
++      graphene_rect_union (&area, &moved, &area);
++    }
++
++  if (!gtk_widget_compute_transform (priv->parent, GTK_WIDGET (native), &matrix))
++    return FALSE;
++
++  pp_gsk_transform_node_set_transform (live->node, priv->transform);
++  *how = 0;
++
++  gsk_matrix_transform_bounds (&matrix, &area, &area);
++  gtk_native_get_surface_transform (native, &nx, &ny);
++  /* As the renderer rounds the area of a node that changed: not a pixel
++   * more, or what lies next to the widget is drawn again with it. */
++  area.origin.x += nx;
++  area.origin.y += ny;
++  gdk_surface_invalidate_rect (surface,
++                               &(GdkRectangle) {
++                                 (int) floorf (area.origin.x),
++                                 (int) floorf (area.origin.y),
++                                 (int) ceilf (area.origin.x + area.size.width) - (int) floorf (area.origin.x),
++                                 (int) ceilf (area.origin.y + area.size.height) - (int) floorf (area.origin.y)
++                               });
++
++  return TRUE;
++}
++
+ /**
+  * gtk_widget_allocate:
+  * @widget: a widget
+@@ -4396,7 +4694,7 @@
+         gtk_widget_queue_draw (widget);
+     }
+ 
+-  if (transform_changed && priv->parent)
++  if (transform_changed && priv->parent && !pp_widget_move_live (widget))
+     gtk_widget_queue_draw (priv->parent);
+ 
+ out:
+@@ -12651,6 +12949,7 @@
+       GskRenderNode *transform_node = gsk_transform_node_new (priv->render_node,
+                                                               priv->transform);
+ 
++      pp_widget_make_live (widget, child, snapshot, transform_node);
+       gtk_snapshot_append_node (snapshot, transform_node);
+       gsk_render_node_unref (transform_node);
+     }

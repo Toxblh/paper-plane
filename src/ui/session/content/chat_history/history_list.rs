@@ -380,13 +380,17 @@ mod item_imp {
                     // The same node as before, not one like it: that is
                     // what the renderer knows its image by.
                     snapshot.append_node(&marked.mark);
+                    super::count_item_draw(obj.upcast_ref(), 0);
                     return;
                 }
             }
-            self.marked.take();
+            let had_mark = self.marked.take().is_some();
             if !self.live.borrow().as_ref().is_some_and(same) {
                 self.live_since.set(glib::monotonic_time());
                 self.plain.set(false);
+                super::count_item_draw(obj.upcast_ref(), if had_mark { 1 } else { 2 });
+            } else {
+                super::count_item_draw(obj.upcast_ref(), 3);
             }
             snapshot.append_node(&node);
             // Holding the node keeps its address from being used again.
@@ -395,6 +399,17 @@ mod item_imp {
                 list.imp().mark_later();
             }
         }
+    }
+}
+
+/// Counts a row's drawing for `debug_state`: with its mark kept, with a
+/// mark lost to new content, new content without a mark, the same content
+/// still without one.
+fn count_item_draw(item: &gtk::Widget, kind: usize) {
+    if let Some(list) = list_of(item) {
+        let mut draws = list.imp().item_draws.get();
+        draws[kind] += 1;
+        list.imp().item_draws.set(draws);
     }
 }
 
@@ -582,6 +597,10 @@ mod imp {
         /// that did not fit in, rows moved, the lane or the grid changed,
         /// the view jumped.
         pub(super) place_reasons: Cell<[u32; 4]>,
+        /// Time the canvas took for its pictures (µs) and the rows in them.
+        pub(super) canvas_cost: Cell<(i64, u32)>,
+        /// See `count_item_draw`.
+        pub(super) item_draws: Cell<[u32; 4]>,
     }
 
     impl Default for HistoryList {
@@ -631,6 +650,8 @@ mod imp {
                 canvas_draws: Default::default(),
                 layouts: Default::default(),
                 place_reasons: Default::default(),
+                item_draws: Default::default(),
+                canvas_cost: Default::default(),
             }
         }
     }
@@ -690,6 +711,15 @@ mod imp {
             obj.add_css_class("chat-history");
             if canvas_mode() {
                 let canvas: HistoryCanvas = glib::Object::new();
+                // A GTK with build-aux/patches/gtk/0017 moves such a child
+                // without drawing the widgets around it again.
+                // SAFETY: the data is only ever looked at for being there.
+                unsafe {
+                    canvas.set_data("pp-live-transform", true);
+                    // The list's layout asks for a picture itself when
+                    // what it shows has changed.
+                    obj.set_data("pp-quiet-allocate", true);
+                }
                 canvas.set_parent(&*obj);
                 let _ = self.canvas.set(canvas);
             }
@@ -1040,11 +1070,18 @@ mod imp {
         /// view moves over them.
         pub(super) fn snapshot_rows(&self, canvas: &gtk::Widget, snapshot: &gtk::Snapshot) {
             self.canvas_draws.set(self.canvas_draws.get() + 1);
+            let start = glib::monotonic_time();
+            let mut rows = 0;
             for item in self.rows.borrow().iter() {
                 if item.is_child_visible() {
                     canvas.snapshot_child(item, snapshot);
+                    rows += 1;
                 }
             }
+            let mut cost = self.canvas_cost.get();
+            cost.0 += glib::monotonic_time() - start;
+            cost.1 += rows;
+            self.canvas_cost.set(cost);
         }
 
         pub(super) fn outer(&self) -> Option<gtk::Adjustment> {
@@ -2423,11 +2460,13 @@ impl HistoryList {
             }
             let _ = writeln!(
                 out,
-                "taps: rows hit={hit} missed={missed} parked={parked} layouts={} placements={} {:?} canvas_draws={}",
+                "taps: rows hit={hit} missed={missed} parked={parked} layouts={} placements={} {:?} canvas_draws={} {:?} row_draws={:?}",
                 imp.layouts.get(),
                 imp.placements.get(),
                 imp.place_reasons.get(),
-                imp.canvas_draws.get()
+                imp.canvas_draws.get(),
+                imp.canvas_cost.get(),
+                imp.item_draws.get()
             );
         }
         let _ = writeln!(

@@ -4,7 +4,7 @@ Origin of `gtk/0001`–`0004` and `pango/0001`: contributed performance
 patches, written and measured outside this repository against GTK 4.22.3 /
 4.22.5 and Pango 1.57.1. They are copied here unchanged, except for the one
 file named `*.gtk-4.24.patch`, which is our rebase (see below).
-`gtk/0005`–`0016` are ours, written against GTK 4.24.2 from what a scroll
+`gtk/0005`–`0017` are ours, written against GTK 4.24.2 from what a scroll
 frame costs on the phone ([docs/perf-scroll-frame.md](../../docs/perf-scroll-frame.md)).
 None of them is upstream.
 
@@ -13,7 +13,7 @@ Nothing here touches system libraries. Where they are used:
 | Build | GTK | Patches applied |
 | --- | --- | --- |
 | Devel Flatpak (`build-aux/io.github.toxblh.Strizh.Devel.json`) | 4.22.4, built as a module | `gtk/0001`–`0004` (after `../gtk-reversed-list.patch`); GTK is built without Vulkan there, so `0001` and `0003` change no compiled code |
-| Phone (`build-aux/dev/build-phone.sh gtk`, opt-in `PP_PATCHED_GTK=1`) | the distro's version, rebuilt from its source package into the app prefix | `gtk/0001`, `0002`, `0004`–`0016` by default (`PP_GTK_PATCHES`); `pango/0001` with `PP_PATCHED_PANGO=1` |
+| Phone (`build-aux/dev/build-phone.sh gtk`, opt-in `PP_PATCHED_GTK=1`) | the distro's version, rebuilt from its source package into the app prefix | `gtk/0001`, `0002`, `0004`–`0017` by default (`PP_GTK_PATCHES`); `pango/0001` with `PP_PATCHED_PANGO=1` |
 
 ## gtk/
 
@@ -192,8 +192,31 @@ Nothing here touches system libraries. Where they are used:
   tracker's position and range gave nothing (3.77 → 3.69 ms at 600 px/s,
   inside the spread of the runs): a grid
   view's range changes with the scroll position in nearly every frame.
+- `0017-widget-live-transform.patch`: a widget that is allocated with
+  another transform and nothing else makes its parent draw again, and so
+  every ancestor up to the window: a frame of a scroll went through the
+  snapshot of some fifteen widgets to put the same nodes together, and
+  `gtk_widget_queue_allocate` alone asks for the same. A child with the
+  data `pp-live-transform` (the history's canvas sets it; the patch sets
+  it on the slider of every `GtkRange`) is drawn by its parent through a
+  transform node whose transform can be replaced: its bounds are fixed
+  when the parent draws (a pixel more than the parent's padding box when
+  the parent clips, else the parent's border box with the child where it
+  is), and it takes no part in the search for opaque areas, so nothing
+  above it depends on where the child is. A move then replaces the
+  transform, invalidates the child's area on the surface and leaves every
+  render node. A widget with the data `pp-quiet-allocate` (the history's
+  list; the trough of a range) is not drawn again just because its layout
+  was asked for. Predicted: snapshot −0.4 ms in a frame that only scrolls.
+  Measured, same build with and without: text chat at finger speed
+  snapshot 0.72 → 0.46 ms, p50 2.40 → 2.09 ms; picture channel snapshot
+  0.51 → 0.11 ms, p50 2.63 → 2.14 ms. `PP_GTK_LIVE_COUNT=N` prints after
+  every N moves how they ended. Two versions failed first: bounds equal to
+  the parent's clip made the snapshot drop the clip (rows were drawn over
+  the header), and an invalidated area one pixel larger than the list
+  drew the bars next to it again in every frame (three passes for one).
 
-`0005`–`0010`, `0012`, `0013`, `0015` and `0016` each read the environment once: `PP_GTK_PATCHES_OFF` with the
+`0005`–`0010`, `0012`, `0013`, `0015`, `0016` and `0017` each read the environment once: `PP_GTK_PATCHES_OFF` with the
 patch's number in it (`PP_GTK_PATCHES_OFF="0006 0007"`) gives the old code
 path, for A/B on one build. One exception: the leaked font reference that
 `0006` drops stays dropped, and without the leak GTK reloads fonts more
@@ -281,7 +304,7 @@ next to them on download.gnome.org):
 | Pango 1.57.1 | | | | | applies |
 | Pango 1.58.3 | | | | | applies |
 
-`0005`–`0016` apply to GTK 4.24.2, in this order after the others. They were
+`0005`–`0017` apply to GTK 4.24.2, in this order after the others. They were
 not tried on 4.22 and are not in the Flatpak manifest.
 
 A patch that does not apply must not be edited to fit without checking what

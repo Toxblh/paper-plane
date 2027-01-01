@@ -173,6 +173,8 @@ release.
 | `PAPER_PLANE_AVATAR_PLAIN` | on | `0`: the pictures of the chat list's avatars are drawn by libadwaita (a scaled texture in a clipped widget: render passes of their own) |
 | `PAPER_PLANE_HISTORY_CANVAS` | on | `0`: the history's rows are children of the list and each is moved in every frame; on, they are children of one canvas that a scroll frame moves as a whole |
 | `PAPER_PLANE_HISTORY_PREPARE` | on | `0`: a row that comes near the view is mapped and first drawn in a frame, and marked after it has rested; on, between two frames and at once (with the canvas only) |
+| `PP_GTK_PATCHES_OFF=0017` | on | with it: the canvas and scroll bar sliders are moved as any widget, and every ancestor is drawn again in every frame of a scroll |
+| `PP_GTK_LIVE_COUNT` | off | `N`: after every N moves of such widgets, a line `pp-live moved=… no-node=… widget-drawn=… parent-drawn=… not-found=… left-bounds=…` on stderr |
 | `PAPER_PLANE_HISTORY_AHEAD` | 4 | screens of rows kept realised on each side of the viewport |
 | `PAPER_PLANE_HISTORY_SPARES` | on | `0`: no hidden resting rows and no rows made ahead while the view rests (to measure what they give) |
 | `PAPER_PLANE_HISTORY_COST_LOG` | | a file with one line per realised row: `kind pooled|new create_us bind_us measure_us` |

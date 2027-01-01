@@ -472,3 +472,99 @@ differ, by 3 of 255 at most. Taps (`inspect-history`, first line, which
 now also counts layouts, full placements and pictures of the canvas): 14
 rows hit, 0 missed.
 
+## Seventh round: the ancestors stay
+
+The largest part of the snapshot that round 6 left was GTK going through
+every widget from the window down to the list in every frame. This round
+took that out in GTK (`build-aux/patches/gtk/0017`, see the README
+there), and found on the way why the canvas' picture is made so often.
+Everything else on the list of this round is under "Not done".
+
+### What made every ancestor draw again
+
+Two things, not one. A widget allocated with another transform calls
+`gtk_widget_queue_draw` on its parent; and `gtk_widget_queue_allocate`
+calls it on the widget itself, before any layout has said that something
+changed. The history's list asks for a layout at every change of the
+scroll value, and so does the trough of the scroll bar for its slider.
+With only the first one handled, no frame took the short way (counted:
+0 of 600 moves; "the parent is to be drawn anyway" 340–511 times).
+
+### Levers: predicted and measured
+
+| Lever | Predicted | Measured |
+| --- | --- | --- |
+| The canvas and the scroll bar's slider are drawn through a transform node that takes another transform in place; the list and the trough ask for a layout without asking for a picture (`PP_GTK_PATCHES_OFF=0017`) | snapshot −0.4 ms in a frame that only scrolls: text chat at finger speed 2.4 → 2.0 | snapshot 0.72 → 0.46 ms, p50 2.40 → 2.09. Picture channel: snapshot 0.51 → 0.11 ms, p50 2.63 → 2.14. 75–85 % of the moves are done in place |
+| First version: the node's bounds were the list's clip | | the snapshot drops a clip that its content lies inside of: rows were drawn over the header. Found by the screenshots, not by the numbers |
+| Second version: the invalidated area a pixel larger than the list | | the bars next to the list were drawn again in every frame: 3.1 passes and 48 operations for 1.1 and 32 |
+
+The text chat keeps 0.46 ms of snapshot because the canvas makes its
+picture in 41 % of the frames of that bench, and each time costs 0.35 ms
+(47 mapped rows, and the rows that changed). Counted by reason: of 717
+rows drawn inside frames, 316 had new content and no mark, 141 lost their
+mark to new content, 257 kept it. The bench goes back and forth over
+2400 px, so every row leaves the mapped band and comes back some seven
+times, and a row that is unmapped loses its render nodes: it is drawn and
+made into an image anew at every return. A scroll in one direction maps a
+row once. Not fixed: see below.
+
+### Where it stands
+
+Same build and GTK, `0017` off and on, headless at 2.5×:
+
+| Scenario | p50 / p95 / max off | p50 / p95 / max on | > 16.7 ms | > 4 ms (before draw / draw) |
+| --- | --- | --- | --- | --- |
+| Picture channel, fling | 3.70 / 10.00 / 36.1 | 3.13 / 10.33 / 32.2 | 12 → 13 of 840 | 342 (30/312) → 230 (37/193) |
+| Picture channel, finger | 2.63 / 3.81 / 10.9 | 2.14 / 3.22 / 20.1 | 0 → 1 of 594 | 25 → 17 |
+| Text chat, fling | 3.88 / 8.82 / 27.0 | 3.70 / 9.11 / 27.1 | 21 → 26 of 850 | 399 (60/339) → 393 (64/329) |
+| Text chat, finger | 2.40 / 5.90 / 9.0 | 2.09 / 6.26 / 12.1 | 0 | 87 (18/69) → 83 (15/68) |
+| Chat list, 1500 px/s | 3.74 / 7.69 / 62 | 3.73 / 7.71 / 64 | 7 of 460 | 204 → 200 |
+
+The tails did not get better, and two got worse by what one run differs
+from the next (p95 of the text chat at finger speed 6.26 against 5.90,
+one frame of 20 ms in the picture channel). They are not explained.
+
+Distance to the floor, p50 in ms:
+
+| Scenario | Round 5 | Now | Bound | Floor |
+| --- | --- | --- | --- | --- |
+| Text chat, finger | 3.2 | 2.1 | 1.4 | 0.85 |
+| Picture channel, finger | 2.8 | 2.1 | 1.5 | 0.85 |
+| Text chat, fling | 5.9 | 3.7 | 2.0 | 0.85 |
+| Picture channel, fling | 4.0 | 3.1 | 2.5 | 0.85 |
+| Chat list | 3.7 | 3.7 | 2.0 | 0.85 |
+
+### Checked
+
+- GTK's test suite, 9296 tests, on the tree with `0001`–`0017`: the same
+  result for every test with `PP_GTK_PATCHES_OFF=0017` and without, and
+  the same as the tree of round 5 (8729 pass, 108 fail, 459 skipped in
+  all three). Scroll bars and scales in the suite go through the patch.
+- Screenshots (a full render of the widget tree) of the text chat and
+  the picture channel, at rest and after a scroll, `0017` on against
+  off: 0.1–0.4 % of the values differ, by 2 of 255 at most.
+- What the compositor shows after six seconds of scrolling with the
+  moves done in place (a screenshot of the headless output): header,
+  rows, bar and scroll bar as they should be, by eye. It could not be
+  compared by numbers with the render of the tree: the two differ in
+  15 % of the values with the patch and without.
+- Taps: 14 rows hit, 0 missed.
+- Not checked: the real screen and a finger; a chat shorter than the
+  view; the scroll bar dragged with a pointer; other lists of the app
+  (their sliders now move in place too).
+
+### Not done
+
+- The bake of a row's image between frames inside GSK, the lead scaled
+  with the speed, rows imaged in a fling, the chat list on the canvas
+  shape: not started. The flings and the chat list are where they were,
+  apart from what the ancestors cost them.
+- The frames over 16.7 ms: not profiled.
+- Rows keeping their nodes and images while unmapped (the 41 % above):
+  the plain way is to leave realised rows mapped, which makes every
+  animated row four screens away draw the canvas in every frame; not
+  tried.
+- Strips, photo rows as one image, header, pinned bar and date pill as
+  images, the scroll bar's fade.
+- Opening a chat and an incoming message.
+
