@@ -125,7 +125,16 @@ mod imp {
             // are still attaching there is nothing bound to show yet.
             self.update_placeholder();
             self.setup_row_swipe();
-            self.setup_factory();
+            // For measuring with a pointer that happens to lie over the
+            // window: the list takes none, as on a phone.
+            if crate::ui::session::sidebar::perf::off("pointer") {
+                self.scroller.set_can_target(false);
+            }
+            if crate::ui::session::sidebar::perf::off("canvas") {
+                self.setup_factory();
+            } else {
+                self.setup_canvas();
+            }
             // A page that is kept but not shown still gets every update of
             // its list, and its rows were styled again in the frames of the
             // page on screen. Invisible, they wait until the page is shown.
@@ -182,6 +191,21 @@ mod imp {
                 }
             });
             self.grid.set_factory(Some(&factory));
+            row_pool::fill_later();
+        }
+
+        /// The list on its own canvas in place of the grid view
+        /// (`canvas_list.rs`): the same model, the same rows.
+        fn setup_canvas(&self) {
+            let list = super::super::canvas_list::CanvasList::new();
+            self.grid.set_model(gtk::SelectionModel::NONE);
+            list.set_model(Some(&*self.selection));
+            list.connect_activate(clone!(
+                #[weak(rename_to = imp)]
+                self,
+                move |position| imp.list_activate(position)
+            ));
+            self.scroller.set_child(Some(&list));
             row_pool::fill_later();
         }
 
@@ -592,6 +616,19 @@ impl Default for ChatList {
 impl ChatList {
     pub(crate) fn new() -> Self {
         glib::Object::new()
+    }
+
+    /// Has the cells drawn again between frames: for a page that is mapped
+    /// where nothing is drawn, whose rows changed since (`folder_pager.rs`).
+    pub(super) fn draw_ahead(&self) {
+        if let Some(list) = self
+            .imp()
+            .scroller
+            .child()
+            .and_downcast::<super::canvas_list::CanvasList>()
+        {
+            list.draw_ahead();
+        }
     }
 
     /// Whether a row has its swipe actions uncovered.

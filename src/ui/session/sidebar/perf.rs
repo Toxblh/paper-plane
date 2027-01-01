@@ -47,6 +47,18 @@ use crate::utils;
 /// - `premeasure`: rows brought up to date off screen are measured there
 /// - `prepare-all`: pages are made ahead for the two neighbours only
 /// - `hide-pages`: rows of pages that are not shown stay visible to GTK
+/// - `canvas`: the chat list is a `GtkGridView`, as before (`canvas_list.rs`)
+/// - `prepare`: cells are made ready in the frame that first shows them
+/// - `draw-ahead`: a cell made ready between frames is first drawn by the
+///   frame that shows it
+/// - `lead`: the cells made ready ahead do not follow the speed of the scroll
+/// - `defer-mapped`: a row on screen shows a change of its chat at once,
+///   also while the list moves
+/// - `keep-bound`: a cell that leaves the list gives its chat up at once
+/// - `rest-pages`: the pages of the neighbouring folders stay unmapped
+///   until they are shown (`folder_pager.rs`)
+/// - `hover-freeze`: the cells take the pointer while the list moves
+/// - `pointer`: the chat list takes no pointer at all (for measuring)
 pub(crate) fn off(what: &str) -> bool {
     thread_local! {
         static OFF: Vec<String> = std::env::var("PAPER_PLANE_SIDEBAR_OFF")
@@ -82,9 +94,44 @@ pub(crate) enum Stat {
     PoolBad,
     /// A row measured ahead of the frame that shows it.
     Premeasure,
+    /// The canvas list (`canvas_list.rs`). Its allocation in a frame.
+    ListAllocate,
+    /// A cell made ready between frames, and one made ready inside a frame
+    /// because the view had reached it (a miss of the former).
+    CellPrepare,
+    CellUrgent,
+    /// A cell on screen whose chat changed, laid out and drawn again
+    /// between frames.
+    CellRefresh,
+    /// Where a cell that was needed came from: the one that last showed
+    /// the same chat, one without a chat, a new one, one that showed
+    /// another chat, a new one above the ceiling.
+    CellSame,
+    CellBlank,
+    CellBuilt,
+    CellRebound,
+    CellOver,
+    /// A cell made while nothing else was to do.
+    CellWarm,
+    /// A cell given another place (its chat moved in the list).
+    CellMove,
+    /// A cell taken off the list.
+    CellRelease,
+    /// The mapped cells gone through in a frame because one asked for a
+    /// layout, and the canvas' picture put together from its cells.
+    CanvasRelayout,
+    CanvasSnapshot,
+    /// A change of the model taken over.
+    ModelChange,
+    /// The self-check found the list out of step with its model.
+    CheckBad,
+    /// A change of a chat on screen left for the time between frames.
+    RowDeferred,
+    /// A folder page shown that rested mapped beside the one on screen.
+    PageRested,
 }
 
-const STATS: usize = Stat::Premeasure as usize + 1;
+const STATS: usize = Stat::PageRested as usize + 1;
 
 const NAMES: [&str; STATS] = [
     "row.setup",
@@ -100,6 +147,24 @@ const NAMES: [&str; STATS] = [
     "pool.build",
     "pool.bad",
     "premeasure",
+    "list.allocate",
+    "cell.prepare",
+    "cell.urgent",
+    "cell.refresh",
+    "cell.same",
+    "cell.blank",
+    "cell.built",
+    "cell.rebound",
+    "cell.over",
+    "cell.warm",
+    "cell.move",
+    "cell.release",
+    "canvas.relayout",
+    "canvas.snapshot",
+    "model.change",
+    "check.bad",
+    "row.deferred",
+    "page.rested",
 ];
 
 thread_local! {
@@ -132,6 +197,29 @@ pub(crate) fn since_activity() -> std::time::Duration {
     ACTIVITY
         .get()
         .map_or(std::time::Duration::MAX, |at| at.elapsed())
+}
+
+thread_local! {
+    /// When the next frame of a chat list that moves is due (monotonic, µs).
+    static FRAME_DUE: Cell<i64> = const { Cell::new(0) };
+}
+
+/// Notes when the frame after the one being laid out is due.
+pub(crate) fn set_frame_due(due: i64) {
+    FRAME_DUE.set(due);
+}
+
+/// When the next frame is due, if a chat list is being scrolled: work
+/// between frames ends before it.
+pub(crate) fn frame_due() -> Option<i64> {
+    let due = FRAME_DUE.get();
+    (due > glib::monotonic_time()).then_some(due)
+}
+
+/// Whether a chat list was laid out or drawn a moment ago: frames are
+/// being made, and what can wait is left for the time between them.
+pub(crate) fn frames_running() -> bool {
+    since_activity() < std::time::Duration::from_millis(60)
 }
 
 /// Adds the time until it is dropped, and one event.
@@ -281,7 +369,7 @@ fn report(frames: &[Frame], pixels: f64, since: &Snapshot, turns: u32) -> String
     // The frames that took longest, with what the list did before them.
     let mut order: Vec<usize> = (0..frames.len()).collect();
     order.sort_by(|a, b| total(&frames[*b], true).total_cmp(&total(&frames[*a], true)));
-    for index in order.into_iter().take(6) {
+    for index in order.into_iter().take(30) {
         let frame = &frames[index];
         out.push_str(&format!(
             "worst frame {index:>5} cpu_ms {:.3} update {:.3} layout {:.3} paint {:.3} wall_ms {:.3} rows_made {} rows_bound {}\n",
@@ -343,10 +431,16 @@ pub(crate) fn run(root: &gtk::Widget, pixels: f64, count: usize) {
             found = Some(adjustment);
         }
     });
-    let (Some(adjustment), Some(clock)) = (found, root.frame_clock()) else {
-        let _ = std::fs::write(&path, "error: no chat list on screen\n");
+    // Standing still needs no list: that is how the frames of start-up and
+    // of a folder switch are recorded (`PAPER_PLANE_SIDEBAR_BENCH`).
+    let (adjustment, Some(clock)) = (found, root.frame_clock()) else {
+        let _ = std::fs::write(&path, "error: no frame clock\n");
         return;
     };
+    if adjustment.is_none() && pixels != 0.0 {
+        let _ = std::fs::write(&path, "error: no chat list on screen\n");
+        return;
+    }
 
     struct Run {
         frames: Vec<Frame>,
@@ -443,6 +537,9 @@ pub(crate) fn run(root: &gtk::Widget, pixels: f64, count: usize) {
             }
             return glib::ControlFlow::Break;
         }
+        let Some(adjustment) = adjustment.as_ref().filter(|_| pixels != 0.0) else {
+            return glib::ControlFlow::Continue;
+        };
         let (lower, upper) = (
             adjustment.lower(),
             adjustment.upper() - adjustment.page_size(),
@@ -492,6 +589,10 @@ mod tests {
         assert_eq!(NAMES[Stat::PoolBad as usize], "pool.bad");
         assert_eq!(NAMES[Stat::Premeasure as usize], "premeasure");
         assert_eq!(NAMES[Stat::PagerAllocate as usize], "pager.allocate");
+        assert_eq!(NAMES[Stat::ListAllocate as usize], "list.allocate");
+        assert_eq!(NAMES[Stat::CellOver as usize], "cell.over");
+        assert_eq!(NAMES[Stat::RowDeferred as usize], "row.deferred");
+        assert_eq!(NAMES[Stat::PageRested as usize], "page.rested");
     }
 
     #[test]

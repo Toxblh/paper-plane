@@ -211,7 +211,7 @@ mod imp {
                 .clone()
         }
 
-        fn show_menu(&self, x: i32, y: i32) {
+        pub(super) fn show_menu(&self, x: i32, y: i32) {
             let obj = &*self.obj();
             let menu = self.menu();
             obj.prepare_menu();
@@ -828,8 +828,13 @@ impl Row {
                     if let Some(row) = row.upgrade().filter(|row| row.imp().stale.get()) {
                         row.show_item();
                         row.premeasure();
+                        // On screen: laid out and drawn here, not in the
+                        // frame that comes.
+                        row.note_changed();
                     }
-                    if started.elapsed() >= STALE_SLICE {
+                    // Not into the next frame of a list that moves.
+                    let due = perf::frame_due().is_some_and(|due| glib::monotonic_time() >= due - 1_500);
+                    if due || started.elapsed() >= STALE_SLICE {
                         return glib::ControlFlow::Continue;
                     }
                 }
@@ -866,11 +871,51 @@ impl Row {
         if self.imp().stale.get() {
             return true;
         }
-        if self.is_mapped() || self.item().is_none() {
+        if self.item().is_none() {
+            return false;
+        }
+        if self.is_mapped() {
+            // On screen. While the list moves the change waits for the
+            // time between two frames, like the rows off screen: the frame
+            // shows the row as it was. At rest it is shown at once, and
+            // the cell is laid out and drawn before the frame asks.
+            if self.cell().is_some() && perf::frames_running() && !perf::off("defer-mapped") {
+                perf::count(perf::Stat::RowDeferred);
+                self.defer_refresh();
+                return true;
+            }
+            self.note_changed();
             return false;
         }
         self.defer_refresh();
         true
+    }
+
+    /// The cell of the canvas list this row is in, if it is in one.
+    fn cell(&self) -> Option<super::canvas_list::ChatCell> {
+        self.parent().and_downcast()
+    }
+
+    /// Tells the list that the row shows something else than it drew.
+    fn note_changed(&self) {
+        if let Some(cell) = self.cell()
+            && let Some(list) = cell.list()
+        {
+            list.cell_changed(&cell);
+        }
+    }
+
+    /// Opens the context menu as a right click in the row's middle would
+    /// (the Devel action `sidebar.dev-list`).
+    pub(super) fn dev_show_menu(&self) {
+        self.imp().show_menu(self.width() / 2, self.height() / 2);
+    }
+
+    /// Shows the item now if the row is behind it.
+    pub(super) fn bring_up_to_date(&self) {
+        if self.imp().stale.get() {
+            self.show_item();
+        }
     }
 
     /// Makes the row show its item (or nothing, for none).

@@ -3,9 +3,10 @@
 //! of Telegram for Android do (`DialogsActivity`'s two `viewPages`).
 //!
 //! The pager keeps a `ChatList` widget per folder visited, up to
-//! [`MAX_PAGES`]; only the one on screen (and, during a slide, the incoming
-//! one) is mapped. A swipe or a tap on a tab maps the incoming folder's page
-//! beside the current one, slides both, and then unmaps the one that left.
+//! [`MAX_PAGES`]; the one on screen is mapped and drawn, the pages of the two
+//! folders next to it are mapped out of sight and not drawn (`rest_neighbours`),
+//! the others are unmapped. A swipe or a tap on a tab puts the incoming
+//! folder's page beside the current one and slides both.
 //!
 //! Pages are kept, and the neighbours of the folder on screen are built ahead
 //! while nothing moves, because building a page is the expensive part: its
@@ -69,6 +70,9 @@ mod imp {
         pub(super) pages: RefCell<Vec<ui::SidebarChatList>>,
         /// The page being dragged or slid in, while `side` is not 0.
         pub(super) other: RefCell<Option<ui::SidebarChatList>>,
+        /// The pages of the folders next to the one on screen, mapped beside
+        /// it where nothing is drawn: see `rest_neighbours`.
+        pub(super) resting: RefCell<Vec<ui::SidebarChatList>>,
         pub(super) prepare_source: RefCell<Option<glib::SourceId>>,
         /// Travel in page widths: 0 at rest, 1 when the next folder is fully
         /// in, -1 for the previous one.
@@ -217,7 +221,14 @@ mod imp {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             perf::note_activity();
             let _timer = perf::timer(perf::Stat::PagerSnapshot);
-            self.parent_snapshot(snapshot);
+            // The resting pages are not drawn.
+            let obj = self.obj();
+            obj.snapshot_child(&self.current_page(), snapshot);
+            if self.side.get() != 0
+                && let Some(other) = self.other.borrow().as_ref()
+            {
+                obj.snapshot_child(other, snapshot);
+            }
         }
 
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
@@ -243,6 +254,11 @@ mod imp {
                 // it measured before it is placed.
                 let _ = other.measure(gtk::Orientation::Horizontal, -1);
                 place(other, f64::from(side) - offset);
+            }
+            // Out of sight, at the size they will be shown at.
+            for (index, page) in self.resting.borrow().iter().enumerate() {
+                let _ = page.measure(gtk::Orientation::Horizontal, -1);
+                place(page, 3.0 + index as f64);
             }
         }
 
@@ -339,17 +355,99 @@ mod imp {
             page
         }
 
+        /// Shows a page: where it is placed and drawn is the pager's matter.
+        fn show_page(&self, page: &ui::SidebarChatList) {
+            let mut resting = self.resting.borrow_mut();
+            if let Some(index) = resting.iter().position(|other| other == page) {
+                resting.remove(index);
+                perf::count(perf::Stat::PageRested);
+                page.set_can_target(true);
+                page.set_can_focus(true);
+            }
+            drop(resting);
+            page.set_child_visible(true);
+        }
+
+        fn hide_page(&self, page: &ui::SidebarChatList) {
+            let mut resting = self.resting.borrow_mut();
+            if let Some(index) = resting.iter().position(|other| other == page) {
+                resting.remove(index);
+                page.set_can_target(true);
+                page.set_can_focus(true);
+            }
+            drop(resting);
+            page.set_child_visible(false);
+        }
+
+        /// Maps the pages of the two folders next to the one on screen where
+        /// nothing is drawn and nothing is clicked, in a quiet moment. A page
+        /// that is mapped has its styles, its sizes and its rows' drawing
+        /// done (the list draws its cells ahead once it has a place), so the
+        /// frame that shows it only moves it into view; a page that is not
+        /// has all of that done in that frame. Two pages at most: the others
+        /// stay unmapped. `PAPER_PLANE_SIDEBAR_OFF=rest-pages` leaves them
+        /// all unmapped.
+        fn rest_neighbours(&self) -> bool {
+            let current = self.current_page();
+            let wanted: Vec<ui::SidebarChatList> = if perf::off("rest-pages") {
+                Vec::new()
+            } else {
+                [-1, 1]
+                    .into_iter()
+                    .filter_map(|step| self.neighbour(step))
+                    .filter_map(|list| {
+                        self.pages
+                            .borrow()
+                            .iter()
+                            .find(|page| **page != current && page.chat_list().as_ref() == Some(&list))
+                            .cloned()
+                    })
+                    .collect()
+            };
+            let resting = self.resting.borrow().clone();
+            for page in resting.iter().filter(|page| !wanted.contains(page)) {
+                self.hide_page(page);
+            }
+            let mut changed = false;
+            for page in wanted {
+                if !resting.contains(&page) {
+                    page.set_can_target(false);
+                    page.set_can_focus(false);
+                    page.set_child_visible(true);
+                    self.resting.borrow_mut().push(page);
+                    changed = true;
+                }
+            }
+            if changed {
+                self.obj().queue_allocate();
+            }
+            // Nothing draws a resting page, so nothing redraws a row of it
+            // that changed: the list does, between frames.
+            for page in self.resting.borrow().iter() {
+                page.draw_ahead();
+            }
+            changed
+        }
+
         /// Makes `page` the one on screen, at once.
         fn make_current(&self, page: &ui::SidebarChatList) {
             let previous = self.current_page();
             if previous != *page {
                 previous.close_open_row();
-                previous.set_child_visible(false);
+                if perf::off("rest-pages") {
+                    self.hide_page(&previous);
+                } else {
+                    // Most often the folder next to the new one: it stays
+                    // mapped, and `rest_neighbours` unmaps it if it is not.
+                    previous.set_can_target(false);
+                    previous.set_can_focus(false);
+                    self.resting.borrow_mut().push(previous.clone());
+                }
                 let mut pages = self.pages.borrow_mut();
                 pages.retain(|other| other != page);
                 pages.push(page.clone());
             }
-            page.set_child_visible(true);
+            self.show_page(page);
             self.obj().queue_allocate();
         }
 
@@ -399,9 +497,14 @@ mod imp {
                                     .any(|page| page.chat_list().as_ref() == Some(&list));
                                 (!cached).then_some(list)
                             });
+                        let rested = imp.rest_neighbours();
                         if let Some(list) = missing {
                             let _timer = crate::utils::stall_stats::scope("sidebar.page.prepare");
                             imp.page_for(&list);
+                            imp.schedule_prepare();
+                        } else if rested {
+                            // Once more, for what the rows of a page that
+                            // was just mapped load and then draw.
                             imp.schedule_prepare();
                         }
                     }
@@ -515,10 +618,10 @@ mod imp {
                 self.page_for(list)
             });
             if let Some(previous) = previous.filter(|previous| Some(previous) != page.as_ref()) {
-                previous.set_child_visible(false);
+                self.hide_page(&previous);
             }
             if let Some(page) = &page {
-                page.set_child_visible(true);
+                self.show_page(page);
             }
             self.side.set(if page.is_some() { side } else { 0 });
             self.other.replace(page);

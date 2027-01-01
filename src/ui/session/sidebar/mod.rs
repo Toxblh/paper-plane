@@ -1,5 +1,6 @@
 mod avatar;
 mod banners;
+mod canvas_list;
 mod chat_folder;
 mod chat_list;
 mod folder_pager;
@@ -206,6 +207,32 @@ mod imp {
                     |widget, _, target| match target.and_then(|t| t.str()).and_then(perf::parse) {
                         Some((pixels, frames)) => perf::run(widget.upcast_ref(), pixels, frames),
                         None => log::warn!("sidebar.bench: expected PIXELS_PER_FRAME:FRAMES"),
+                    },
+                );
+                // The chat list on screen, looked at and driven by name
+                // (`canvas_list.rs`): writes `sidebar-list.txt`.
+                klass.install_action(
+                    "sidebar.dev-list",
+                    Some(glib::VariantTy::STRING),
+                    |widget, _, target| {
+                        let command = target.and_then(|t| t.str()).unwrap_or("state");
+                        let mut found: Option<canvas_list::CanvasList> = None;
+                        utils::for_each_descendant::<_, canvas_list::CanvasList>(widget, &mut |list| {
+                            if list.is_mapped() {
+                                found = Some(list.clone());
+                            }
+                        });
+                        let text = match found {
+                            Some(list) => {
+                                let done = command == "state" || list.dev_command(command);
+                                format!("{}: {command}\n{}", if done { "ok" } else { "error" }, list.debug_state())
+                            }
+                            None => "error: no canvas list on screen\n".to_owned(),
+                        };
+                        let path = crate::automation::output_dir().join("sidebar-list.txt");
+                        if let Err(e) = std::fs::write(&path, text) {
+                            log::warn!("sidebar.dev-list: failed to write {}: {e:?}", path.display());
+                        }
                     },
                 );
             }
@@ -584,7 +611,21 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for Sidebar {}
+    impl WidgetImpl for Sidebar {
+        fn realize(&self) {
+            self.parent_realize();
+            // The frames of start-up: `PAPER_PLANE_SIDEBAR_BENCH=0:FRAMES`
+            // records them from the first one (`perf.rs`).
+            if crate::config::PROFILE == "Devel"
+                && let Some((pixels, frames)) = std::env::var("PAPER_PLANE_SIDEBAR_BENCH")
+                    .ok()
+                    .as_deref()
+                    .and_then(perf::parse)
+            {
+                perf::run(self.obj().upcast_ref(), pixels, frames);
+            }
+        }
+    }
 
     fn set_header_loading(title_stack: &gtk::Stack, loading: bool) {
         if loading {
