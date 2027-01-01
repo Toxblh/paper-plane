@@ -286,6 +286,80 @@ pub(crate) fn node_key(node: &gsk::RenderNode) -> u64 {
     mix(0xcbf2_9ce4_8422_2325, node)
 }
 
+/// The name of a node around marked nodes that frames draw: by it a
+/// renderer with GTK patch 0019 knows where between the device pixels
+/// such nodes lie, for the images it makes between frames.
+pub(crate) const ROW_MARK: &str = "pp-row";
+
+/// The name of the node a renderer is asked to make those images for, and
+/// of the data it has when it knows how.
+const BAKE: &str = "pp-bake";
+
+/// `PAPER_PLANE_HISTORY_BAKE=0`: images are made in the frames that first
+/// show them.
+fn bake_between_frames() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_HISTORY_BAKE").is_none_or(|value| value != "0"))
+}
+
+/// The renderer of `widget`, when it makes images between frames.
+pub(crate) fn baker(widget: &impl IsA<gtk::Widget>) -> Option<gsk::Renderer> {
+    if !bake_between_frames() {
+        return None;
+    }
+    let renderer = widget.as_ref().native()?.renderer()?;
+    // SAFETY: only whether the data is there is looked at.
+    let knows = unsafe { renderer.data::<u8>(BAKE).is_some() };
+    knows.then_some(renderer)
+}
+
+/// Has the images of the marked nodes below `row` (a node named
+/// [`ROW_MARK`]) made now, and its textures sent to the GPU: out of any
+/// frame, so that the frame that first shows them finds them. `renderer`
+/// comes from [`baker`].
+pub(crate) fn bake(renderer: &gsk::Renderer, row: &gsk::RenderNode) {
+    use glib::translate::ToGlibPtr;
+
+    let root = gsk::DebugNode::new(row, BAKE.into());
+    // SAFETY: the renderer and the node live through the call. A renderer
+    // with the data `BAKE` makes no texture of such a node, it returns
+    // none.
+    unsafe {
+        let texture = gsk::ffi::gsk_renderer_render_texture(
+            renderer.to_glib_none().0,
+            root.upcast_ref().to_glib_none().0,
+            std::ptr::null(),
+        );
+        if !texture.is_null() {
+            glib::gobject_ffi::g_object_unref(texture.cast());
+        }
+    }
+}
+
+thread_local! {
+    /// The marks [`RestingImage`] made since they were last taken.
+    static PENDING_BAKES: RefCell<Vec<gsk::RenderNode>> = const { RefCell::new(Vec::new()) };
+}
+
+const PENDING_BAKES_MOST: usize = 16;
+
+/// Forgets the marks made so far: before something is drawn between
+/// frames whose marks [`bake_pending`] is then called for.
+pub(crate) fn forget_pending_bakes() {
+    PENDING_BAKES.with_borrow_mut(Vec::clear);
+}
+
+/// Has the images made of what [`RestingImage`] marked since
+/// [`forget_pending_bakes`]. Only between frames.
+pub(crate) fn bake_pending(widget: &impl IsA<gtk::Widget>) {
+    let pending = PENDING_BAKES.take();
+    if let Some(renderer) = baker(widget) {
+        for mark in &pending {
+            bake(&renderer, mark);
+        }
+    }
+}
+
 /// Draws a widget from an image once what it draws has stopped changing:
 /// for a bar that lies over something that scrolls and is drawn again in
 /// every frame of the scroll, node by node, though it is the same.
@@ -345,6 +419,13 @@ impl RestingImage {
         if first || self.live.borrow().as_ref().is_some_and(same) {
             if first || now - self.live_since.get() >= i64::from(rest_ms) * 1000 {
                 let mark: gsk::RenderNode = gsk::DebugNode::new(&node, CACHE_MARK.into()).upcast();
+                let mark: gsk::RenderNode = gsk::DebugNode::new(&mark, ROW_MARK.into()).upcast();
+                PENDING_BAKES.with_borrow_mut(|pending| {
+                    if pending.len() >= PENDING_BAKES_MOST {
+                        pending.remove(0);
+                    }
+                    pending.push(mark.clone());
+                });
                 snapshot.append_node(&mark);
                 self.marked.replace(Some((node, mark)));
                 self.live.take();

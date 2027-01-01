@@ -1,0 +1,348 @@
+A focus move restyles the widgets that name the focus, not the whole window
+
+gtk_window_update_focus takes :focus-within (and :focus-visible) off every
+widget from the old focus up to the window and puts it on every widget from
+the window down to the new focus. Each flip is a state change of the CSS
+node, a state change of the window reaches every node below it as a change
+of a parent's state, and nearly every style in Adwaita depends on a
+parent's state (button:checked label ...), so each focus move visited and
+looked up the style of every CSS node of the window: 2800-5000 nodes,
+15-20 ms of a 28-38 ms frame on the OnePlus 6T when a chat is opened or
+left, a search is opened or closed.
+
+Two parts:
+
+- widgets that hold both the old and the new focus keep their flags (they
+  were taken off and put back, with no change in the end);
+- the flags of the focus chain get a change bit of their own
+  (GTK_CSS_CHANGE_FOCUS_WITHIN and its sibling and parent forms), which the
+  :focus-within and :focus-visible selectors report, so that where the
+  chain really changes (focus lost, then set) only the styles that a
+  selector with one of them can reach are looked up again.
+
+gtk_css_change_print prints the new bits as the state change they are a
+part of, so the text of the change tests stays as it is.
+
+PP_GTK_PATCHES_OFF=0022 gives both back as they were.
+
+diff --git a/gtk/gtkcssnode.c b/gtk/gtkcssnode.c
+--- a/gtk/gtkcssnode.c
++++ b/gtk/gtkcssnode.c
+@@ -1243,22 +1243,7 @@
+ 
+   if (gtk_css_node_declaration_set_state (&cssnode->decl, state_flags))
+     {
+-      GtkStateFlags states = old_state ^ state_flags;
+-      GtkCssChange change = 0;
+-
+-      if (states & GTK_STATE_FLAG_PRELIGHT)
+-        change |= GTK_CSS_CHANGE_HOVER;
+-      if (states & GTK_STATE_FLAG_INSENSITIVE)
+-        change |= GTK_CSS_CHANGE_DISABLED;
+-      if (states & GTK_STATE_FLAG_BACKDROP)
+-        change |= GTK_CSS_CHANGE_BACKDROP;
+-      if (states & GTK_STATE_FLAG_SELECTED)
+-        change |= GTK_CSS_CHANGE_SELECTED;
+-      if (states & ~(GTK_STATE_FLAG_PRELIGHT |
+-                     GTK_STATE_FLAG_INSENSITIVE |
+-                     GTK_STATE_FLAG_BACKDROP |
+-                     GTK_STATE_FLAG_SELECTED))
+-        change |= GTK_CSS_CHANGE_STATE;
++      GtkCssChange change = gtk_css_change_for_state (old_state ^ state_flags);
+ 
+       gtk_css_node_invalidate (cssnode, change);
+       g_object_notify_by_pspec (G_OBJECT (cssnode), cssnode_properties[PROP_STATE]);
+diff --git a/gtk/gtkcssselector.c b/gtk/gtkcssselector.c
+--- a/gtk/gtkcssselector.c
++++ b/gtk/gtkcssselector.c
+@@ -679,24 +679,7 @@
+ static GtkCssChange
+ change_pseudoclass_state (const GtkCssSelector *selector)
+ {
+-  GtkStateFlags states = selector->state.state;
+-  GtkCssChange change = 0;
+-
+-  if (states & GTK_STATE_FLAG_PRELIGHT)
+-    change |= GTK_CSS_CHANGE_HOVER;
+-  if (states & GTK_STATE_FLAG_INSENSITIVE)
+-    change |= GTK_CSS_CHANGE_DISABLED;
+-  if (states & GTK_STATE_FLAG_BACKDROP)
+-    change |= GTK_CSS_CHANGE_BACKDROP;
+-  if (states & GTK_STATE_FLAG_SELECTED)
+-    change |= GTK_CSS_CHANGE_SELECTED;
+-  if (states & ~(GTK_STATE_FLAG_PRELIGHT |
+-                 GTK_STATE_FLAG_INSENSITIVE |
+-                 GTK_STATE_FLAG_BACKDROP |
+-                 GTK_STATE_FLAG_SELECTED))
+-  change |= GTK_CSS_CHANGE_STATE;
+-
+-  return change;
++  return gtk_css_change_for_state (selector->state.state);
+ }
+ 
+ #define GTK_CSS_CHANGE_PSEUDOCLASS_STATE change_pseudoclass_state (selector)
+diff --git a/gtk/gtkcsstypes.c b/gtk/gtkcsstypes.c
+--- a/gtk/gtkcsstypes.c
++++ b/gtk/gtkcsstypes.c
+@@ -21,6 +21,50 @@
+ 
+ #include "gtkcssnumbervalueprivate.h"
+ 
++#include <string.h>
++
++static gboolean
++pp_focus_change_enabled (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0022"));
++    }
++
++  return enabled;
++}
++
++GtkCssChange
++gtk_css_change_for_state (GtkStateFlags states)
++{
++  GtkCssChange change = 0;
++
++  if (states & GTK_STATE_FLAG_PRELIGHT)
++    change |= GTK_CSS_CHANGE_HOVER;
++  if (states & GTK_STATE_FLAG_INSENSITIVE)
++    change |= GTK_CSS_CHANGE_DISABLED;
++  if (states & GTK_STATE_FLAG_BACKDROP)
++    change |= GTK_CSS_CHANGE_BACKDROP;
++  if (states & GTK_STATE_FLAG_SELECTED)
++    change |= GTK_CSS_CHANGE_SELECTED;
++  if (pp_focus_change_enabled ())
++    {
++      if (states & (GTK_STATE_FLAG_FOCUS_WITHIN | GTK_STATE_FLAG_FOCUS_VISIBLE))
++        change |= GTK_CSS_CHANGE_FOCUS_WITHIN;
++      states &= ~(GTK_STATE_FLAG_FOCUS_WITHIN | GTK_STATE_FLAG_FOCUS_VISIBLE);
++    }
++  if (states & ~(GTK_STATE_FLAG_PRELIGHT |
++                 GTK_STATE_FLAG_INSENSITIVE |
++                 GTK_STATE_FLAG_BACKDROP |
++                 GTK_STATE_FLAG_SELECTED))
++    change |= GTK_CSS_CHANGE_STATE;
++
++  return change;
++}
++
+ void
+ gtk_css_change_print (GtkCssChange  change,
+                       GString      *string)
+@@ -91,6 +135,16 @@
+ 
+   first = TRUE;
+ 
++  /* Printed as the state change that it is a part of. */
++  if (change & GTK_CSS_CHANGE_FOCUS_WITHIN)
++    change = (change & ~GTK_CSS_CHANGE_FOCUS_WITHIN) | GTK_CSS_CHANGE_STATE;
++  if (change & GTK_CSS_CHANGE_SIBLING_FOCUS_WITHIN)
++    change = (change & ~GTK_CSS_CHANGE_SIBLING_FOCUS_WITHIN) | GTK_CSS_CHANGE_SIBLING_STATE;
++  if (change & GTK_CSS_CHANGE_PARENT_FOCUS_WITHIN)
++    change = (change & ~GTK_CSS_CHANGE_PARENT_FOCUS_WITHIN) | GTK_CSS_CHANGE_PARENT_STATE;
++  if (change & GTK_CSS_CHANGE_PARENT_SIBLING_FOCUS_WITHIN)
++    change = (change & ~GTK_CSS_CHANGE_PARENT_SIBLING_FOCUS_WITHIN) | GTK_CSS_CHANGE_PARENT_SIBLING_STATE;
++
+   for (i = 0; i < G_N_ELEMENTS (names); i++)
+     {
+       if (change & names[i].flags)
+diff --git a/gtk/gtkcsstypesprivate.h b/gtk/gtkcsstypesprivate.h
+--- a/gtk/gtkcsstypesprivate.h
++++ b/gtk/gtkcsstypesprivate.h
+@@ -41,57 +41,65 @@
+ #define GTK_CSS_CHANGE_DISABLED                       (1ULL <<  9)
+ #define GTK_CSS_CHANGE_BACKDROP                       (1ULL << 10)
+ #define GTK_CSS_CHANGE_SELECTED                       (1ULL << 11)
++/* :focus-within and :focus-visible, which a focus move flips on a whole chain of widgets */
++#define GTK_CSS_CHANGE_FOCUS_WITHIN                   (1ULL << 12)
+ 
+-#define GTK_CSS_CHANGE_SIBLING_SHIFT 12
++#define GTK_CSS_CHANGE_SIBLING_SHIFT 13
+ 
+-#define GTK_CSS_CHANGE_SIBLING_CLASS                  (1ULL << 12)
+-#define GTK_CSS_CHANGE_SIBLING_NAME                   (1ULL << 13)
+-#define GTK_CSS_CHANGE_SIBLING_ID                     (1ULL << 14)
+-#define GTK_CSS_CHANGE_SIBLING_FIRST_CHILD            (1ULL << 15)
+-#define GTK_CSS_CHANGE_SIBLING_LAST_CHILD             (1ULL << 16)
+-#define GTK_CSS_CHANGE_SIBLING_NTH_CHILD              (1ULL << 17)
+-#define GTK_CSS_CHANGE_SIBLING_NTH_LAST_CHILD         (1ULL << 18)
+-#define GTK_CSS_CHANGE_SIBLING_STATE                  (1ULL << 19)
+-#define GTK_CSS_CHANGE_SIBLING_HOVER                  (1ULL << 20)
+-#define GTK_CSS_CHANGE_SIBLING_DISABLED               (1ULL << 21)
+-#define GTK_CSS_CHANGE_SIBLING_BACKDROP               (1ULL << 22)
+-#define GTK_CSS_CHANGE_SIBLING_SELECTED               (1ULL << 23)
++#define GTK_CSS_CHANGE_SIBLING_CLASS                  (1ULL << 13)
++#define GTK_CSS_CHANGE_SIBLING_NAME                   (1ULL << 14)
++#define GTK_CSS_CHANGE_SIBLING_ID                     (1ULL << 15)
++#define GTK_CSS_CHANGE_SIBLING_FIRST_CHILD            (1ULL << 16)
++#define GTK_CSS_CHANGE_SIBLING_LAST_CHILD             (1ULL << 17)
++#define GTK_CSS_CHANGE_SIBLING_NTH_CHILD              (1ULL << 18)
++#define GTK_CSS_CHANGE_SIBLING_NTH_LAST_CHILD         (1ULL << 19)
++#define GTK_CSS_CHANGE_SIBLING_STATE                  (1ULL << 20)
++#define GTK_CSS_CHANGE_SIBLING_HOVER                  (1ULL << 21)
++#define GTK_CSS_CHANGE_SIBLING_DISABLED               (1ULL << 22)
++#define GTK_CSS_CHANGE_SIBLING_BACKDROP               (1ULL << 23)
++#define GTK_CSS_CHANGE_SIBLING_SELECTED               (1ULL << 24)
++/* :focus-within and :focus-visible, which a focus move flips on a whole chain of widgets */
++#define GTK_CSS_CHANGE_SIBLING_FOCUS_WITHIN           (1ULL << 25)
+ 
+ #define GTK_CSS_CHANGE_PARENT_SHIFT (GTK_CSS_CHANGE_SIBLING_SHIFT + GTK_CSS_CHANGE_SIBLING_SHIFT)
+ 
+-#define GTK_CSS_CHANGE_PARENT_CLASS                   (1ULL << 24)
+-#define GTK_CSS_CHANGE_PARENT_NAME                    (1ULL << 25)
+-#define GTK_CSS_CHANGE_PARENT_ID                      (1ULL << 26)
+-#define GTK_CSS_CHANGE_PARENT_FIRST_CHILD             (1ULL << 27)
+-#define GTK_CSS_CHANGE_PARENT_LAST_CHILD              (1ULL << 28)
+-#define GTK_CSS_CHANGE_PARENT_NTH_CHILD               (1ULL << 29)
+-#define GTK_CSS_CHANGE_PARENT_NTH_LAST_CHILD          (1ULL << 30)
+-#define GTK_CSS_CHANGE_PARENT_STATE                   (1ULL << 31)
+-#define GTK_CSS_CHANGE_PARENT_HOVER                   (1ULL << 32)
+-#define GTK_CSS_CHANGE_PARENT_DISABLED                (1ULL << 33)
+-#define GTK_CSS_CHANGE_PARENT_BACKDROP                (1ULL << 34)
+-#define GTK_CSS_CHANGE_PARENT_SELECTED                (1ULL << 35)
++#define GTK_CSS_CHANGE_PARENT_CLASS                   (1ULL << 26)
++#define GTK_CSS_CHANGE_PARENT_NAME                    (1ULL << 27)
++#define GTK_CSS_CHANGE_PARENT_ID                      (1ULL << 28)
++#define GTK_CSS_CHANGE_PARENT_FIRST_CHILD             (1ULL << 29)
++#define GTK_CSS_CHANGE_PARENT_LAST_CHILD              (1ULL << 30)
++#define GTK_CSS_CHANGE_PARENT_NTH_CHILD               (1ULL << 31)
++#define GTK_CSS_CHANGE_PARENT_NTH_LAST_CHILD          (1ULL << 32)
++#define GTK_CSS_CHANGE_PARENT_STATE                   (1ULL << 33)
++#define GTK_CSS_CHANGE_PARENT_HOVER                   (1ULL << 34)
++#define GTK_CSS_CHANGE_PARENT_DISABLED                (1ULL << 35)
++#define GTK_CSS_CHANGE_PARENT_BACKDROP                (1ULL << 36)
++#define GTK_CSS_CHANGE_PARENT_SELECTED                (1ULL << 37)
++/* :focus-within and :focus-visible, which a focus move flips on a whole chain of widgets */
++#define GTK_CSS_CHANGE_PARENT_FOCUS_WITHIN            (1ULL << 38)
+ 
+ #define GTK_CSS_CHANGE_PARENT_SIBLING_SHIFT (GTK_CSS_CHANGE_PARENT_SHIFT + GTK_CSS_CHANGE_SIBLING_SHIFT)
+ 
+-#define GTK_CSS_CHANGE_PARENT_SIBLING_CLASS           (1ULL << 36)
+-#define GTK_CSS_CHANGE_PARENT_SIBLING_NAME            (1ULL << 37)
+-#define GTK_CSS_CHANGE_PARENT_SIBLING_ID              (1ULL << 38)
+-#define GTK_CSS_CHANGE_PARENT_SIBLING_FIRST_CHILD     (1ULL << 39)
+-#define GTK_CSS_CHANGE_PARENT_SIBLING_LAST_CHILD      (1ULL << 40)
+-#define GTK_CSS_CHANGE_PARENT_SIBLING_NTH_CHILD       (1ULL << 41)
+-#define GTK_CSS_CHANGE_PARENT_SIBLING_NTH_LAST_CHILD  (1ULL << 42)
+-#define GTK_CSS_CHANGE_PARENT_SIBLING_STATE           (1ULL << 43)
+-#define GTK_CSS_CHANGE_PARENT_SIBLING_HOVER           (1ULL << 44)
+-#define GTK_CSS_CHANGE_PARENT_SIBLING_DISABLED        (1ULL << 45)
+-#define GTK_CSS_CHANGE_PARENT_SIBLING_BACKDROP        (1ULL << 46)
+-#define GTK_CSS_CHANGE_PARENT_SIBLING_SELECTED        (1ULL << 47)
++#define GTK_CSS_CHANGE_PARENT_SIBLING_CLASS           (1ULL << 39)
++#define GTK_CSS_CHANGE_PARENT_SIBLING_NAME            (1ULL << 40)
++#define GTK_CSS_CHANGE_PARENT_SIBLING_ID              (1ULL << 41)
++#define GTK_CSS_CHANGE_PARENT_SIBLING_FIRST_CHILD     (1ULL << 42)
++#define GTK_CSS_CHANGE_PARENT_SIBLING_LAST_CHILD      (1ULL << 43)
++#define GTK_CSS_CHANGE_PARENT_SIBLING_NTH_CHILD       (1ULL << 44)
++#define GTK_CSS_CHANGE_PARENT_SIBLING_NTH_LAST_CHILD  (1ULL << 45)
++#define GTK_CSS_CHANGE_PARENT_SIBLING_STATE           (1ULL << 46)
++#define GTK_CSS_CHANGE_PARENT_SIBLING_HOVER           (1ULL << 47)
++#define GTK_CSS_CHANGE_PARENT_SIBLING_DISABLED        (1ULL << 48)
++#define GTK_CSS_CHANGE_PARENT_SIBLING_BACKDROP        (1ULL << 49)
++#define GTK_CSS_CHANGE_PARENT_SIBLING_SELECTED        (1ULL << 50)
++/* :focus-within and :focus-visible, which a focus move flips on a whole chain of widgets */
++#define GTK_CSS_CHANGE_PARENT_SIBLING_FOCUS_WITHIN    (1ULL << 51)
+ 
+ /* add more */
+-#define GTK_CSS_CHANGE_SOURCE                         (1ULL << 48)
+-#define GTK_CSS_CHANGE_PARENT_STYLE                   (1ULL << 49)
+-#define GTK_CSS_CHANGE_TIMESTAMP                      (1ULL << 50)
+-#define GTK_CSS_CHANGE_ANIMATIONS                     (1ULL << 51)
++#define GTK_CSS_CHANGE_SOURCE                         (1ULL << 52)
++#define GTK_CSS_CHANGE_PARENT_STYLE                   (1ULL << 53)
++#define GTK_CSS_CHANGE_TIMESTAMP                      (1ULL << 54)
++#define GTK_CSS_CHANGE_ANIMATIONS                     (1ULL << 55)
+ 
+ #define GTK_CSS_CHANGE_RESERVED_BIT                   (1ULL << 62)
+ 
+@@ -108,6 +116,7 @@
+                                  GTK_CSS_CHANGE_ID       | \
+                                  GTK_CSS_CHANGE_POSITION | \
+                                  GTK_CSS_CHANGE_STATE    | \
++                                 GTK_CSS_CHANGE_FOCUS_WITHIN | \
+                                  GTK_CSS_CHANGE_DISABLED | \
+                                  GTK_CSS_CHANGE_BACKDROP | \
+                                  GTK_CSS_CHANGE_SELECTED | \
+@@ -480,6 +489,11 @@
+   GTK_CSS_FONT_VARIANT_EAST_ASIAN_RUBY         = 1 << 9
+ } GtkCssFontVariantEastAsian;
+ 
++/* The change that a flip of these state flags is: the flags of the focus
++ * chain have one of their own, so that a focus move, which flips them from
++ * the window down, asks for new styles only where a selector names them. */
++GtkCssChange            gtk_css_change_for_state                 (GtkStateFlags states);
++
+ static inline GtkCssChange
+ _gtk_css_change_for_sibling (GtkCssChange match)
+ {
+@@ -491,6 +505,7 @@
+                     | GTK_CSS_CHANGE_NTH_CHILD \
+                     | GTK_CSS_CHANGE_NTH_LAST_CHILD \
+                     | GTK_CSS_CHANGE_STATE \
++                    | GTK_CSS_CHANGE_FOCUS_WITHIN \
+                     | GTK_CSS_CHANGE_HOVER \
+                     | GTK_CSS_CHANGE_DISABLED \
+                     | GTK_CSS_CHANGE_SELECTED \
+@@ -517,6 +532,7 @@
+                     | GTK_CSS_CHANGE_NTH_CHILD \
+                     | GTK_CSS_CHANGE_NTH_LAST_CHILD \
+                     | GTK_CSS_CHANGE_STATE \
++                    | GTK_CSS_CHANGE_FOCUS_WITHIN \
+                     | GTK_CSS_CHANGE_HOVER \
+                     | GTK_CSS_CHANGE_DISABLED \
+                     | GTK_CSS_CHANGE_BACKDROP \
+@@ -529,6 +545,7 @@
+                     | GTK_CSS_CHANGE_SIBLING_NTH_CHILD \
+                     | GTK_CSS_CHANGE_SIBLING_NTH_LAST_CHILD \
+                     | GTK_CSS_CHANGE_SIBLING_STATE \
++                    | GTK_CSS_CHANGE_SIBLING_FOCUS_WITHIN \
+                     | GTK_CSS_CHANGE_SIBLING_HOVER \
+                     | GTK_CSS_CHANGE_SIBLING_DISABLED \
+                     | GTK_CSS_CHANGE_SIBLING_BACKDROP \
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -5205,6 +5205,20 @@
+ #endif
+ }
+ 
++static gboolean
++pp_focus_chain_kept (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0022"));
++    }
++
++  return enabled;
++}
++
+ static void
+ synthesize_focus_change_events (GtkWindow       *window,
+                                 GtkWidget       *old_focus,
+@@ -5268,7 +5282,14 @@
+ 
+       check_crossing_invariants (widget, &crossing);
+       gtk_widget_handle_crossing (widget, &crossing, 0, 0);
+-      gtk_widget_unset_state_flags (widget, flags);
++      /* What holds both the old and the new focus keeps the flags of the
++       * focus chain: taking them off here and putting them back below
++       * leaves them as they were, but asks every widget under it, which is
++       * the whole window, for a new style. */
++      if (seen_ancestor && pp_focus_chain_kept ())
++        gtk_widget_unset_state_flags (widget, flags & GTK_STATE_FLAG_FOCUSED);
++      else
++        gtk_widget_unset_state_flags (widget, flags);
+       gtk_widget_set_focus_child (widget, NULL);
+       prev = widget;
+       widget = gtk_widget_get_parent (widget);

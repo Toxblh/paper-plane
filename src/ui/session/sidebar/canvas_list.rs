@@ -1075,8 +1075,16 @@ mod imp {
             if !canvas.is_mapped() || !cell.is_mapped() || perf::off("draw-ahead") {
                 return;
             }
+            crate::utils::render_node::forget_pending_bakes();
             let scratch = gtk::Snapshot::new();
             canvas.snapshot_child(cell, &scratch);
+            // The image of the cell, and the glyphs in it, are made now
+            // and not in the frame that first shows the cell (GTK patch
+            // 0019; glyphs new to the atlas cost that frame 12 to 60 ms
+            // on the phone).
+            if !perf::off("bake-ahead") {
+                crate::utils::render_node::bake_pending(canvas);
+            }
         }
 
         /// A cell asked for a layout inside a frame: the cells of the band

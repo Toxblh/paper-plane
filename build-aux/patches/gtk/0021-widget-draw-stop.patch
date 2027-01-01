@@ -1,0 +1,117 @@
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -3653,6 +3653,81 @@
+  * This means @widget's [vfunc@Gtk.Widget.snapshot]
+  * implementation will be called.
+  */
++/* A widget with the data "pp-draw-stop" is one its parent does not draw
++ * for now (a list row kept mapped out of view): that it, or something in
++ * it, has to be drawn again is noted on it and goes no further, so the
++ * parent keeps its render node. Whoever takes the data off asks the
++ * parent to draw. PP_GTK_PATCHES_OFF=0021 turns this off.
++ *
++ * PP_GTK_DRAW_TRACE=N: for a widget with the data "pp-draw-trace", a line
++ * after every N requests to draw that reached it, with the types of the
++ * widgets they came from. */
++static gboolean
++pp_draw_enabled (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0021"));
++    }
++
++  return enabled;
++}
++
++static int
++pp_draw_flags (GtkWidget *widget)
++{
++  static GQuark stop, trace;
++
++  if (G_UNLIKELY (stop == 0))
++    {
++      stop = g_quark_from_static_string ("pp-draw-stop");
++      trace = g_quark_from_static_string ("pp-draw-trace");
++    }
++
++  if (!pp_draw_enabled ())
++    return 0;
++
++  return (g_object_get_qdata (G_OBJECT (widget), stop) != NULL ? 1 : 0) |
++         (g_object_get_qdata (G_OBJECT (widget), trace) != NULL ? 2 : 0);
++}
++
++static void
++pp_draw_trace (GtkWidget *origin)
++{
++  static int every = -1;
++  static GHashTable *counts;
++  static int n;
++
++  if (G_UNLIKELY (every < 0))
++    {
++      const char *value = g_getenv ("PP_GTK_DRAW_TRACE");
++      every = value ? MAX (atoi (value), 0) : 0;
++      counts = g_hash_table_new (g_str_hash, g_str_equal);
++    }
++  if (every == 0)
++    return;
++
++  g_hash_table_insert (counts, (gpointer) G_OBJECT_TYPE_NAME (origin),
++                       GINT_TO_POINTER (GPOINTER_TO_INT (g_hash_table_lookup (counts, G_OBJECT_TYPE_NAME (origin))) + 1));
++  if (++n >= every)
++    {
++      GString *line = g_string_new ("pp-draw-trace");
++      GHashTableIter iter;
++      gpointer key, value;
++
++      g_hash_table_iter_init (&iter, counts);
++      while (g_hash_table_iter_next (&iter, &key, &value))
++        g_string_append_printf (line, " %s=%d", (const char *) key, GPOINTER_TO_INT (value));
++      g_printerr ("%s\n", line->str);
++      g_string_free (line, TRUE);
++      g_hash_table_remove_all (counts);
++      n = 0;
++    }
++}
++
+ void
+ gtk_widget_queue_draw (GtkWidget *widget)
+ {
+@@ -3669,12 +3744,19 @@
+   for (w = widget; w; w = _gtk_widget_get_parent (w))
+     {
+       GtkWidgetPrivate *priv = gtk_widget_get_instance_private (w);
++      int flags;
+ 
+       if (priv->draw_needed)
+         break;
+ 
++      flags = pp_draw_flags (w);
++      if (flags & 2)
++        pp_draw_trace (widget);
++
+       priv->draw_needed = TRUE;
+       g_clear_pointer (&priv->render_node, gsk_render_node_unref);
++      if (flags & 1)
++        break;
+       if (GTK_IS_NATIVE (w) && _gtk_widget_get_realized (w))
+         gdk_surface_queue_render (gtk_native_get_surface (GTK_NATIVE (w)));
+     }
+@@ -4728,7 +4810,10 @@
+         gtk_widget_queue_draw (widget);
+     }
+ 
+-  if (transform_changed && priv->parent && !pp_widget_move_live (widget))
++  /* A child that is not mapped is not in its parent's picture: moving it
++   * changes nothing there (0021; mapping it asks the parent to draw). */
++  if (transform_changed && priv->parent && !pp_widget_move_live (widget) &&
++      (_gtk_widget_get_mapped (widget) || !pp_draw_enabled ()))
+     gtk_widget_queue_draw (priv->parent);
+ 
+ out:

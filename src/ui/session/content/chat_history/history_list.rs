@@ -427,6 +427,7 @@ mod item_imp {
             if !self.live.borrow().as_ref().is_some_and(same) {
                 self.live_since.set(glib::monotonic_time());
                 self.plain.set(false);
+                self.baked.set(false);
                 super::count_item_draw(obj.upcast_ref(), if had_mark { 1 } else { 2 }, started);
             } else {
                 super::count_item_draw(obj.upcast_ref(), 3, started);
@@ -475,26 +476,16 @@ fn keep_rows() -> bool {
     *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_HISTORY_KEEP").is_none_or(|value| value != "0"))
 }
 
-/// The image of a marked row is made between two frames, not in the frame
-/// that first shows the row: that frame drew the row into the image and
-/// then the image, 1 to 3 ms more than a frame that only moves, which is
-/// why rows were not marked in a fling at all and a fling drew every row
-/// as it is in every frame. The renderer makes the image when it is asked
-/// for a texture of a node named `BAKE` (GTK patch 0019, which says so
-/// with the data of the same name on the renderer; any other renderer is
-/// not asked). With it rows are marked at any speed.
-/// `PAPER_PLANE_HISTORY_BAKE=0`: images are made in frames, as before.
-fn bake_between_frames() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_HISTORY_BAKE").is_none_or(|value| value != "0"))
-}
+// The image of a marked row is made between two frames, not in the frame
+// that first shows the row: that frame drew the row into the image and
+// then the image, 1 to 3 ms more than a frame that only moves, which is
+// why rows were not marked in a fling at all and a fling drew every row
+// as it is in every frame. See `utils::render_node::bake` (GTK patch
+// 0019; `PAPER_PLANE_HISTORY_BAKE=0`: images are made in frames, as
+// before). With it rows are marked at any speed.
 
-const BAKE: &str = "pp-bake";
-
-/// The name of the node around what a marked row draws: by it the
-/// renderer knows where between the device pixels the rows lie, which the
-/// images made between frames have to match.
-const ROW: &str = "pp-row";
+/// The name of the node around what a marked row draws.
+const ROW: &str = crate::utils::render_node::ROW_MARK;
 
 /// Rows whose images are made in one go between frames by `mark_rested`.
 const BAKES_PER_TURN: usize = 2;
@@ -515,6 +506,14 @@ fn settle_rows() -> bool {
 }
 
 const RESIZE_STOP: &str = "pp-resize-stop";
+const DRAW_STOP: &str = "pp-draw-stop";
+
+/// `PAPER_PLANE_HISTORY_DRAW_STOP=0`: a kept row passes its requests to be
+/// drawn on to the canvas, as any widget does.
+fn draw_stop() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_HISTORY_DRAW_STOP").is_none_or(|value| value != "0"))
+}
 const SETTLE: &str = "pp.settle";
 
 /// For `frame_log`: something that changes the list of the canvas'
@@ -648,20 +647,44 @@ impl HistoryListItem {
     }
 
     /// Takes the row into the band the canvas draws, or out of it. A row
-    /// at rest that goes out stays mapped: see `keep_rows`.
-    fn set_in_band(&self, near: bool) {
+    /// at rest that goes out stays mapped: see `keep_rows`. Returns
+    /// whether the canvas' picture is another now.
+    fn set_in_band(&self, near: bool) -> bool {
         let imp = self.imp();
         if near {
-            imp.kept.set(false);
+            let was = self.in_band();
+            self.set_kept(false);
             if !self.is_child_visible() {
                 self.set_child_visible(true);
             }
+            !was
         } else if self.is_child_visible() && !imp.kept.get() {
             let drawn = imp.marked.borrow().is_some() || imp.plain.get();
             if keep_rows() && drawn && glib::monotonic_time() - imp.live_since.get() >= MARK_REST_US {
-                imp.kept.set(true);
+                self.set_kept(true);
             } else {
                 self.set_child_visible(false);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A kept row is mapped and not drawn: what it asks to have drawn
+    /// stays with it (GTK patch 0021, `DRAW_STOP`), or every such row
+    /// that is taken off the window, and every change in one, would make
+    /// the canvas put its picture together again.
+    fn set_kept(&self, kept: bool) {
+        if self.imp().kept.replace(kept) == kept || !draw_stop() {
+            return;
+        }
+        // SAFETY: only looked at for being there; set as a `bool`.
+        unsafe {
+            if kept {
+                self.set_data(DRAW_STOP, true);
+            } else {
+                self.steal_data::<bool>(DRAW_STOP);
             }
         }
     }
@@ -903,6 +926,9 @@ mod imp {
                 // SAFETY: the data is only ever looked at for being there.
                 unsafe {
                     canvas.set_data("pp-live-transform", true);
+                    if frame_log() {
+                        canvas.set_data("pp-draw-trace", true);
+                    }
                     // The list's layout asks for a picture itself when
                     // what it shows has changed.
                     obj.set_data("pp-quiet-allocate", true);
@@ -1082,6 +1108,7 @@ mod imp {
             let x = if scale > 0.0 { ((left + x) * scale).round() / scale - left } else { x };
             self.place_x.set(x);
             let mut allocated = 0;
+            let mut changed = false;
             let mut range: Option<(usize, usize)> = None;
             for (index, (item, row_height)) in rows.iter().zip(heights).enumerate() {
                 let row_top = top;
@@ -1098,10 +1125,11 @@ mod imp {
                 // A kept row is not allocated again: it may stay only
                 // where it is, or a press could find it in another's place.
                 if !near && item.is_child_visible() && imp.placed.get() != (y, row_height as f32) {
-                    imp.kept.set(false);
+                    changed |= item.in_band();
                     item.set_child_visible(false);
+                    item.set_kept(false);
                 }
-                item.set_in_band(near);
+                changed |= item.set_in_band(near);
                 imp.placed.set((y, row_height as f32));
                 if !near {
                     continue;
@@ -1114,6 +1142,9 @@ mod imp {
                 item.allocate(lane, row_height, -1, Some(transform));
             }
             self.near.set(range.unwrap_or((0, 0)));
+            if changed && let Some(canvas) = self.canvas.get() {
+                canvas.queue_draw();
+            }
             self.add_stats(|stats| stats.allocated += allocated);
         }
 
@@ -1216,41 +1247,27 @@ mod imp {
 
         /// The renderer, when it makes images between frames.
         fn baker(&self) -> Option<gsk::Renderer> {
-            if !bake_between_frames() {
-                return None;
-            }
-            let renderer = self.obj().native()?.renderer()?;
-            // SAFETY: only whether the data is there is looked at.
-            let knows = unsafe { renderer.data::<u8>(BAKE).is_some() };
-            knows.then_some(renderer)
+            crate::utils::render_node::baker(&*self.obj())
         }
 
         /// Has the image of a marked row made now, out of any frame.
         fn bake(&self, renderer: &gsk::Renderer, item: &HistoryListItem) {
             let imp = item.imp();
-            let Some(mark) = imp.marked.borrow().as_ref().map(|marked| marked.mark.clone()) else {
+            // A row too large for an image has its photos sent to the
+            // GPU all the same: the renderer uploads every texture below
+            // the node it is given.
+            let mark = imp.marked.borrow().as_ref().map(|marked| marked.mark.clone()).or_else(|| {
+                let live = imp.live.borrow().clone().filter(|_| imp.plain.get())?;
+                Some(gsk::DebugNode::new(&live, ROW.into()).upcast())
+            });
+            let Some(mark) = mark else {
                 return;
             };
             if imp.baked.replace(true) {
                 return;
             }
             let started = glib::monotonic_time();
-            use glib::translate::ToGlibPtr;
-
-            let root = gsk::DebugNode::new(&mark, BAKE.into());
-            // SAFETY: the renderer and the node live through the call. A
-            // renderer with the data `BAKE` makes no texture of such a
-            // node and returns none.
-            unsafe {
-                let texture = gsk::ffi::gsk_renderer_render_texture(
-                    renderer.to_glib_none().0,
-                    root.upcast_ref().to_glib_none().0,
-                    std::ptr::null(),
-                );
-                if !texture.is_null() {
-                    glib::gobject_ffi::g_object_unref(texture.cast());
-                }
-            }
+            crate::utils::render_node::bake(renderer, &mark);
             let mut bakes = self.bakes.get();
             bakes.0 += 1;
             bakes.1 += glib::monotonic_time() - started;
@@ -1626,7 +1643,7 @@ mod imp {
             if item.is_child_visible() {
                 item.set_child_visible(false);
             }
-            item.imp().kept.set(false);
+            item.set_kept(false);
             item.forget_picture();
             item.row().unbind();
             // The classes the history puts on the list's rows.
@@ -2380,10 +2397,10 @@ mod imp {
             let mut bakes = 0;
             for item in rows.iter() {
                 let imp = item.imp();
-                if !item.in_band() || imp.plain.get() {
+                if !item.in_band() {
                     continue;
                 }
-                if imp.marked.borrow().is_some() {
+                if imp.marked.borrow().is_some() || imp.plain.get() {
                     // A few at a time: a frame may be due.
                     if let Some(renderer) = renderer.as_ref()
                         && !imp.baked.get()

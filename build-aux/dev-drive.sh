@@ -24,6 +24,8 @@
 #   build-aux/dev-drive.sh scroll-page PIXELS  # scroll the topmost dialog's content
 #   build-aux/dev-drive.sh close-dialogs       # close every popover, dialog and secondary window
 #   build-aux/dev-drive.sh profile CHAT        # open a chat's profile window
+#   build-aux/dev-drive.sh click where:LABEL   # press nothing, print the match's place in the window: "ok: X Y W H"
+#   build-aux/dev-drive.sh watch-frames        # from now on: a line `pp-act …` on stderr per frame over 4 ms
 #   build-aux/dev-drive.sh menu MSG            # open the context menu of an on-screen message
 #   build-aux/dev-drive.sh popover-shot [OUT]  # capture the open popover -> OUT (default: /tmp/pp-popover.png)
 #   build-aux/dev-drive.sh resize W H          # give every window WxH logical px, also the ones opened
@@ -167,6 +169,7 @@ case "$cmd" in
         cat "$f"
         ;;
     back)          activate auto-back ;;
+    watch-frames)  activate auto-watch-frames ;;
     close-dialogs) activate auto-close-dialogs ;;
     scroll-page)   activate auto-scroll-top "[<double $1>]" ;;
     shot-scale)    activate auto-shot-scale "[<double $1>]" ;;

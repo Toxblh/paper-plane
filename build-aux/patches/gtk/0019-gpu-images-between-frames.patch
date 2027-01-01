@@ -79,7 +79,7 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
  static gboolean
  pp_add_cached_node (GskGpuRenderPass *self,
                      GskRenderNode    *node)
-@@ -3855,6 +3880,141 @@
+@@ -3855,6 +3880,188 @@
    return TRUE;
  }
  
@@ -96,23 +96,68 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 + * between the pixels that the translations on the way down give. Only
 + * containers, clips, debug nodes and translations are looked into, a
 + * frame may draw what is below anything else at another scale or place.
++ * The textures below @node, wherever they are, are uploaded on the way.
 + *
 + * Without a @frame nothing is made. Returns the number of images that
 + * were made, or without a @frame that of those that are missing.
 + */
++/* The pixels of @texture go to the GPU now, unless they are there: the
++ * frame that first draws a photo otherwise copies and converts them
++ * itself, 10 to 35 ms on a phone for a large one. */
++static gsize
++pp_upload_texture (GskGpuDevice *device,
++                   GskGpuFrame  *frame,
++                   GdkTexture   *texture,
++                   gboolean      mipmap)
++{
++  GskGpuCache *cache = gsk_gpu_device_get_cache (device);
++  GdkColorState *image_cs;
++  GskGpuImage *image;
++
++  image = gsk_gpu_cache_lookup_texture_image (cache, texture, NULL);
++  if (image)
++    {
++      g_object_unref (image);
++      return 0;
++    }
++  if (frame == NULL)
++    return 1;
++
++  image = gsk_gpu_lookup_texture (frame, pp_seen.ccs, texture, mipmap, &image_cs);
++  if (image == NULL)
++    return 0;
++  if (mipmap &&
++      (gsk_gpu_image_get_flags (image) & GSK_GPU_IMAGE_CAN_MIPMAP) &&
++      !(gsk_gpu_image_get_flags (image) & GSK_GPU_IMAGE_MIPMAP))
++    gsk_gpu_mipmap_op (frame, image);
++  gdk_color_state_unref (image_cs);
++  g_object_unref (image);
++
++  return 1;
++}
++
 +static gsize
 +pp_bake_below (GskGpuDevice           *device,
 +               GskGpuFrame            *frame,
 +               GskRenderNode          *node,
-+               const graphene_point_t *offset)
++               const graphene_point_t *offset,
++               gboolean                marks)
 +{
 +  GskRenderNode **children;
 +  gsize i, n_children, result = 0;
 +
 +  switch ((int) gsk_render_node_get_node_type (node))
 +    {
++    case GSK_TEXTURE_NODE:
++      return pp_upload_texture (device, frame, gsk_texture_node_get_texture (node),
++                                frame && texture_node_should_mipmap (node, frame, &pp_seen.scale));
++
++    case GSK_TEXTURE_SCALE_NODE:
++      return pp_upload_texture (device, frame, gsk_texture_scale_node_get_texture (node),
++                                gsk_texture_scale_node_get_filter (node) == GSK_SCALING_FILTER_TRILINEAR);
++
 +    case GSK_DEBUG_NODE:
-+      if (g_strcmp0 (gsk_debug_node_get_message (node), "pp-cache") == 0)
++      if (marks && g_strcmp0 (gsk_debug_node_get_message (node), "pp-cache") == 0)
 +        {
 +          GskRenderNode *child = gsk_debug_node_get_child (node);
 +          GskGpuCache *cache = gsk_gpu_device_get_cache (device);
@@ -183,19 +228,21 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +        float dx, dy;
 +
 +        if (gsk_transform_get_category (transform) < GSK_TRANSFORM_CATEGORY_2D_TRANSLATE)
-+          return 0;
++          return pp_bake_below (device, frame, gsk_transform_node_get_child (node), offset, FALSE);
 +        gsk_transform_to_translate (transform, &dx, &dy);
 +        moved = GRAPHENE_POINT_INIT (offset->x + dx, offset->y + dy);
-+        return pp_bake_below (device, frame, gsk_transform_node_get_child (node), &moved);
++        return pp_bake_below (device, frame, gsk_transform_node_get_child (node), &moved, marks);
 +      }
 +
 +    default:
-+      return 0;
++      /* Below anything else only textures are looked for */
++      marks = FALSE;
++      break;
 +    }
 +
 +  children = gsk_render_node_get_children (node, &n_children);
 +  for (i = 0; i < n_children; i++)
-+    result += pp_bake_below (device, frame, children[i], offset);
++    result += pp_bake_below (device, frame, children[i], offset, marks);
 +
 +  return result;
 +}
@@ -215,13 +262,13 @@ diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
 +  offset = GRAPHENE_POINT_INIT (pp_seen.origin.x / pp_seen.scale.width,
 +                                pp_seen.origin.y / pp_seen.scale.height);
 +
-+  return pp_bake_below (device, frame, node, &offset);
++  return pp_bake_below (device, frame, node, &offset, TRUE);
 +}
 +
  static void
  gsk_gpu_node_processor_add_debug_node (GskGpuRenderPass *self,
                                         GskRenderNode       *node)
-@@ -3862,6 +4022,9 @@
+@@ -3862,6 +4069,9 @@
    if (pp_add_cached_node (self, node))
      return;
  

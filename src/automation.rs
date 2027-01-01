@@ -145,6 +145,37 @@ impl Application {
         self.add_auto_action("auto-scroll-latest", None, |app, _| {
             app.auto_scroll_latest();
         });
+        // From now on a line `pp-act t=… us=… before_draw_us=…` on stderr
+        // for every frame of the main window that takes over 4 ms: what
+        // an action (opening a chat, a search, a panel) costs its frames.
+        self.add_auto_action("auto-watch-frames", None, |app, _| {
+            let Some(clock) = app.main_window().frame_clock() else {
+                log::warn!("auto-watch-frames: the window has no frame clock");
+                return;
+            };
+            let began = std::rc::Rc::new(std::cell::Cell::new(None::<(std::time::Instant, i64)>));
+            let before_draw = std::rc::Rc::new(std::cell::Cell::new(0.0f64));
+            clock.connect_before_paint({
+                let began = began.clone();
+                move |_| began.set(Some((std::time::Instant::now(), glib::monotonic_time())))
+            });
+            clock.connect_layout({
+                let (began, before_draw) = (began.clone(), before_draw.clone());
+                move |_| {
+                    if let Some((began, _)) = began.get() {
+                        before_draw.set(began.elapsed().as_secs_f64() * 1e6);
+                    }
+                }
+            });
+            clock.connect_after_paint(move |_| {
+                if let Some((start, at)) = began.take() {
+                    let us = start.elapsed().as_secs_f64() * 1e6;
+                    if us > utils::frame_stats::BUDGET_MS * 1000.0 {
+                        eprintln!("pp-act t={at} us={us:.0} before_draw_us={:.0}", before_draw.get());
+                    }
+                }
+            });
+        });
         self.add_auto_action("auto-load-older", None, |app, _| {
             app.auto_load_older();
         });
@@ -1304,6 +1335,13 @@ impl Application {
     /// nearest button, list row or switch is activated. The outcome goes to
     /// `click.txt`.
     fn auto_click(&self, target: &str) {
+        // "where:LABEL" presses nothing: it answers with the place of the
+        // match in its window ("ok: X Y W H", logical pixels), for input
+        // that comes from outside, through the compositor.
+        let (target, only_place) = match target.strip_prefix("where:") {
+            Some(rest) => (rest, true),
+            None => (target, false),
+        };
         let (needle, index) = match target.rsplit_once('#') {
             Some((needle, n)) if n.parse::<usize>().is_ok_and(|n| n > 0) => {
                 (needle, n.parse::<usize>().unwrap() - 1)
@@ -1354,6 +1392,14 @@ impl Application {
             );
             return;
         };
+        if only_place {
+            let place = found.compute_bounds(&root).map_or_else(
+                || "error: no bounds\n".to_owned(),
+                |b| format!("ok: {:.0} {:.0} {:.0} {:.0}\n", b.x(), b.y(), b.width(), b.height()),
+            );
+            self.write_artifact("click.txt", &place);
+            return;
+        }
         let target = clickable_ancestor(found, &root);
         let activated = press(&target);
         self.write_artifact(
