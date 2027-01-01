@@ -669,3 +669,120 @@ this round moved work out of frames and did not make it less.
 - Strips, photo rows as one image, header, pinned bar and date pill as
   images, the scroll bar's fade: no frame over 4 ms pointed at them.
 - Opening a chat and an incoming message from rows made ahead.
+
+## Ninth round: what was left over 4 ms, and the actions
+
+Same measure as the eighth round: frames over 4 ms and over 16.7 ms, on
+the phone, headless, beside the user's instance.
+
+### Causes, before and after
+
+| scenario | cause | before | after |
+|---|---|---|---|
+| text fling | the canvas draws again in frames that only move. Counted by origin (`PP_GTK_DRAW_TRACE`): nearly all of it `queue_draw` on the canvas itself, from (a) a kept row that is unmapped when it is recycled and (b) `gtk_widget_allocate` of a row that is not mapped yet (the settle at bind, then its real place), which draws the parent | 475 draws in 845 frames (57 %), 230–265 frames of 4.2–5.5 ms | 121–125 draws (14 %), 39–66 frames over 4 ms |
+| picture fling | a photo's pixels go to the GPU in the frame that first draws it | 2–3 frames of 26–36 ms | 0–1 (longest 12–24 ms) |
+| chat list, first pass | in the first 0.6 s: glyphs new to the atlas rasterised (77 % of the samples under `FT_Load_Glyph`) and a cell's image made, both in the frame | 5 frames over 16.7 ms, longest 64–66 ms | 0, longest 6–8 ms |
+| text fling | all rows placed anew | 6–12 frames of 4.6–5.0 ms | 6–8 of 4.5–6 ms (not touched) |
+| picture fling, finger | record 7–11 ms with 46–49 operations and two passes, no history work: most likely glyphs new to the atlas | 2–4 frames up to 12.6 ms | same (not touched) |
+| any | waiting for a free frame of the renderer or for the GPU after work between frames | 1 frame of 39 ms, once a 95 ms frame in a picture finger run | not reproduced in the later runs (longest 12.7 ms); cause not found |
+
+### Levers: predicted and measured
+
+| lever | predicted | measured |
+|---|---|---|
+| A kept row keeps its draw requests to itself (`0021`, `PAPER_PLANE_HISTORY_DRAW_STOP`) | canvas draws in a 15 s text fling 475 → about 350 | 475 → 386 |
+| A row allocated while unmapped does not draw its parent (`0021`) | canvas draws → about 130 (15 % of the frames), text fling over 4 ms 230 → 60 | 121–125 draws; over 4 ms 39–66 |
+| The bake between frames uploads the textures below the row, and rows too large for an image are baked for their photos (`0019`) | picture fling: frames over 16.7 ms 3 → 0 | 0 in three runs, 1 (24 ms) in the last |
+| Chat list cells drawn ahead are baked between frames (`bake-ahead`) | first pass: frames over 16.7 ms 5 → 0–1 | 0 and 0 (control with the lever off in the same build: 5, longest 65.5 ms); over 4 ms 61 → 12–21 |
+| The focus chain has a change bit of its own and common ancestors keep their flags (`0022`) | leaving a chat 28–38 → 12–15 ms | **33–39 → 30–36 ms.** Wrong cause: the style pass over 2790 nodes when a chat is left comes from the page's place among its siblings, not the focus. Search open: styles computed 892 → 376; search close: nodes visited 9050 → 4722, slowest frame 25–37 → 23 ms |
+
+### Where it stands
+
+Work per frame in ms, eighth round → now.
+
+| scenario | p50 | p95 | over 16.7 ms | over 4 ms | now / bound / floor (p50) |
+|---|---|---|---|---|---|
+| text fling | 2.57 → 2.29 | 5.29 → 4.29 | 0 → 0 (longest 9.8) | 230 → 59 of 840 | 2.3 / 2.0 / 0.85 |
+| picture fling | 2.03 → 1.99 | 4.87 → 4.34 | 3 → 0–1 | 75 → 66 of 857 | 2.0 / 2.0 / 0.85 |
+| text finger | 2.02 → 2.01 | 3.01 → 3.47 | 0 → 0 (longest 7.2) | 7 → 7–13 of 589 | 2.0 / 1.4 / 0.85 |
+| picture finger | 2.38 → 2.07 | 3.06 → 2.64 | 1 → 0 (longest 12.7) | 4 → 3–5 of 592 | 2.1 / 1.5 / 0.85 |
+| chat list, first pass | 2.09 → 1.93 | 5.26 → 3.21 | 5 → 0 (longest 8.1) | 57 → 12 of 470 | 1.9 / 2.0 / 0.85 |
+| chat list, second pass | 1.90 → 1.98 | 3.10 → 3.03 | 0 → 0 | 9 → 3 of 477 | 2.0 / 2.0 / 0.85 |
+
+### Actions
+
+`dev-drive.sh watch-frames` prints a line `pp-act` for every frame of
+the window over 4 ms from then on; each action below was done twice in
+one run, twice over (`0022` off and on), demo account. "Before draw" is
+the part of the worst frame before the drawing (styles and layout).
+
+| action | frames over 4 ms | over 16.7 ms | worst frame, ms (before draw) | what it is |
+|---|---|---|---|---|
+| start to first frame | | | 778–802 ms to the first frame; its drawing 54 ms (snapshot 38) | not taken apart |
+| open a chat, first time | 7–9 | 2 | 188–263 (151–225) | rows made in the frame: 2250 styles computed in the frame and 3000 outside it, 80 validations |
+| open a chat, later | 9–11 | 1–3 | 23–54 (15–44) | the same, 1200–1400 and 1900–2000 styles; 40 % of the samples in `realise_with`, 14 % drawing |
+| open another chat | 14–27 | 1–3 | 42–93 (31–79) | the same |
+| back | 7–16 | 2–4 | 30–39 (24–33) | two frames, at the start and the end of the slide. 64 % style: the navigation view shows or hides a page, its siblings change place, 2790 nodes are visited and about 100 computed (the list's cells and the two resting folder pages among them); 15 % drawing; 8 % unmapping the history |
+| send a message | 7–10 | 2 | 45–115 (38–61) | not taken apart |
+| profile open | 8–11 | 2 | 29–47 (25–47) | not taken apart |
+| profile close | 2–6 | 1–2 | 54–55 (14–51) | not taken apart |
+| search open, first time | 5 | 2 | 62–66 (49–52) | the page built: 890 styles computed in the frame (376 with `0022`) |
+| search open, later | 4 | 1–2 | 19–20 (15–17) | 258 styles |
+| search, first letter | 4 | 1 | 57 first time, 29–30 later | the results' `GtkListView` binds its rows in one frame: 500 styles computed in it and 610 outside |
+| search close | 14–17 | 1–2 | 25–37 → 23 (17–30) | as back |
+| typing in an open chat | 40 | 0 | 4.4 each | 40 frames in a row: the history canvas and the entry drawn again each frame (`snapshot_rich` 16 %) |
+| picker panel, archive, folder switch | | | | not measured: the drive has no way to the panel's button and the demo account has no archive; a pointer drag does not move the folder pager |
+
+None of these is fixed in this round except through `0022`. By size: the
+rows of a chat made ahead (the open frame then shows them), the style
+pass of a page change, the search results' rows, the 4.4 ms frames of
+typing.
+
+### Pointer input on the headless compositor
+
+phoc has `zwlr_virtual_pointer_manager_v1`; a 100-line client sends
+presses through it, so GTK's own event path is used (`dev-drive.sh click
+where:LABEL` gives the place of a widget). There is no virtual touch in
+phoc, and the list's long press, the row swipe and libadwaita's swipe
+tracker take touch only.
+
+| check | result |
+|---|---|
+| tap on a chat cell | the chat opens |
+| long press on a cell | touch only: not reachable. The secondary button at the same place opens the cell's menu (same handler) |
+| tap during a scroll of the list (the bench's scroll, not a kinetic one) | the chat under the pointer opens |
+| swipe between folders | touch only: a pointer drag does nothing, as on a desktop |
+| tap on a kept history row after scrolling 4000 px away and back | the poll option under the pointer is voted for |
+
+### Checked
+
+- `check.sh test` (982 pass) and `check.sh clippy`.
+- GTK's suite: `0019` with textures, `0020`, `0021` on and off, then
+  `0022` on and off: 8729 pass, 108 fail, 0 changed, both times.
+- Screenshots at scale 2.5 with this round's levers on and off
+  (`PAPER_PLANE_HISTORY_DRAW_STOP=0 PP_GTK_PATCHES_OFF=0021,0022
+  PAPER_PLANE_SIDEBAR_OFF=bake-ahead`): the chat list three times (at
+  start, after a search, after two chats), the search page empty and with
+  a letter, a text chat and a group at three places each: 0.05–0.42 % of
+  the values differ, by at most 2.
+- Taps after the benches: 14 hit, 0 missed in the text chat, 1 and 0 in
+  the picture channel.
+- Not checked: the real screen and a finger; per cell, that every cell
+  drawn ahead has its image (only through the first pass's frames); live
+  reordering of the chat list; the resting folder pages in a swipe; the
+  shift of a line with an emoji in the chat list.
+
+### Not done
+
+- Rows of a chat made ahead, so that opening shows prepared rows.
+- The style pass of a page change (2790 nodes visited for about 100
+  changed). A way: ask, where a node's place among its siblings changes,
+  whether any selector names that node with a place or a sibling in a
+  part that is not its last; if none does, its descendants need not be
+  told. Or take the resting folder pages out of the style tree while
+  nothing swipes.
+- Glyphs new to the atlas in a frame (7–11 ms), the start-up frame, the
+  search results' rows, the frames of typing.
+- Live reordering, resting pages and the emoji line shift in the chat
+  list.
+

@@ -260,8 +260,37 @@ Nothing here touches system libraries. Where they are used:
   start of a frame and its end) 313 → 283, p95 7.9 → 5.5 ms, mean 4.0 →
   3.4 ms: the time before the drawing fell from 3.5 to 1.7 ms, and the
   frames were still over 4 ms by their drawing.
+  Since the ninth round the bake also uploads the textures of the texture
+  nodes below the row, marked or not, so a photo of any size is on the GPU
+  before the frame that shows it (frames of 26–36 ms in a picture fling:
+  2–3 → 0–1), and the chat list bakes the cells it draws ahead the same
+  way (first pass over the list: frames over 16.7 ms 5 → 0, longest 65 →
+  6–8 ms).
+- `0021-widget-draw-stop.patch`: two things asked the history's canvas to
+  draw again in 57 % of the frames of a fling. A kept row that is unmapped
+  when it is recycled queues a draw, which went up to the canvas: a widget
+  with the data `pp-draw-stop` keeps `gtk_widget_queue_draw` to itself.
+  And `gtk_widget_allocate` of a row that is not mapped, with a new
+  transform, queued a draw of its parent: now only for a mapped child.
+  Predicted: canvas draws in a 15 s text fling 475 → about 130 (15 % of
+  the frames); measured 475 → 121–125, frames over 4 ms 230–265 → 39–66.
+  A widget with the data `pp-draw-trace` and `PP_GTK_DRAW_TRACE=N` print
+  who asked for its draws (`pp-draw-trace Type=count …` every N).
+- `0022-css-focus-chain-change.patch`: a focus move takes `:focus-within`
+  off every widget from the old focus up to the window and puts it on
+  every widget down to the new one; a state change of the window reaches
+  every CSS node below it. Widgets that hold both the old and the new
+  focus now keep the flags, and the flags of the focus chain have a change
+  bit of their own, so only styles that a `:focus-within` or
+  `:focus-visible` selector can reach are looked up again. Predicted: the
+  frame of leaving a chat 28–38 → 12–15 ms. Measured: 33–39 → 30–36 ms.
+  The prediction was wrong: the tree-wide style pass of leaving a chat
+  comes from the page's place among its siblings (the navigation view
+  shows and hides a page), not from the focus. What it does give: styles
+  computed when the search opens 892 → 376, nodes visited when it closes
+  9050 → 4722, its slowest frame 25–37 → 23 ms.
 
-`0005`–`0010`, `0012`, `0013`, `0015`, `0016`, `0017`, `0019` and `0020` each read the environment once: `PP_GTK_PATCHES_OFF` with the
+`0005`–`0010`, `0012`, `0013`, `0015`, `0016`, `0017` and `0019`–`0022` each read the environment once: `PP_GTK_PATCHES_OFF` with the
 patch's number in it (`PP_GTK_PATCHES_OFF="0006 0007"`) gives the old code
 path, for A/B on one build. One exception: the leaked font reference that
 `0006` drops stays dropped, and without the leak GTK reloads fonts more
@@ -297,6 +326,12 @@ suite runs at scale 1, where `0015` does nothing, and has no on-screen
 keyboard for `0013`: for those two it only says that the rest is left
 alone. What `0015` and `0016` do to the chat list was looked at on the
 phone (screenshots after a scroll, see `docs/perf-scroll-frame.md`).
+With `0019` (textures), `0021`: the same result for every test with
+`PP_GTK_PATCHES_OFF=0019,0020,0021` and without (8729 pass, 108 fail, 0
+changed). With `0022`: the same for every test with
+`PP_GTK_PATCHES_OFF=0022` and without (8729 pass, 108 fail, 0 changed);
+the change tests print the new bits as the state change they are a part
+of.
 With `0018`–`0020`: the same result for every one of the 9296 tests with
 `PP_GTK_PATCHES_OFF=0019,0020` and without (8729 pass). A first run had
 four tests crash that pass without the patches (`empty-debug`, GL and

@@ -181,6 +181,10 @@ release.
 | `PAPER_PLANE_HISTORY_SETTLE` | on | `0`: the frame after a row was bound validates its styles and lays out from the window down (needs GTK patch 0020) |
 | `PAPER_PLANE_HISTORY_BAND` | on | `0`: one row a turn is made ready between frames, and a frame maps rows a screen ahead itself |
 | `PP_GTK_PATCHES_OFF=0019,0020` | on | with it: no images between frames, no settling of a row |
+| `PAPER_PLANE_HISTORY_DRAW_STOP` | on | `0`: a kept row that is unmapped asks the canvas to draw again (needs GTK patch 0021) |
+| `PP_GTK_PATCHES_OFF=0021,0022` | on | with it: a row allocated while unmapped redraws its parent; a focus move restyles the window |
+| `PAPER_PLANE_SIDEBAR_OFF=bake-ahead` | on | with it: a chat list cell drawn ahead gets its image in the frame that first shows it |
+| `PP_GTK_DRAW_TRACE` | off | `N` (with `PAPER_PLANE_HISTORY_FRAME_LOG`): every N draws of the history canvas a line `pp-draw-trace Type=count …`, who asked (GTK patch 0021) |
 | `PAPER_PLANE_HISTORY_FRAME_LOG` | off | `1`: lines `pp-hist t=… layout_us=… placed=… shown=… hidden=… canvas_draws=… canvas_us=… row_draws=kept/lost/new/same row_us=…` for frames in which the history did more than move, `pp-children t=… new\|unparent-other\|unparent-full\|rest\|wake`, and from a bench `pp-work t=… us=… update_us=… layout_us=…` for frames over 4 ms |
 | `PP_GTK_FRAME_SLOW` | off | `US` (with `PP_GTK_FRAME_TIMES`): a line `pp-frame-slow …` with the stages of every frame drawn for longer (GTK patch 0018) |
 | `PAPER_PLANE_HISTORY_AHEAD` | 4 | screens of rows kept realised on each side of the viewport |
