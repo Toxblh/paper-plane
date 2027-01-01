@@ -188,6 +188,9 @@ release.
 | `PP_GTK_PATCHES_OFF=0023` | on | with it: a style change marks and visits everything below and after the node. `PP_GTK_STYLE_CHECK=1` (`2`: every node) prints `pp-style-check nodes= differ= pending=` per validation, comparing with the old walk |
 | `PP_GTK_PATCHES_OFF=0024` | on | with it: a list destroys the rows it lets go. `PP_GTK_ROW_POOL=N`: size of the pool (48) |
 | `PP_GTK_PATCHES_OFF=0025` | on | with it: the image cache sums all entries at every eviction |
+| `PAPER_PLANE_SLIDE_IMAGE` | on | `0`: the two pages of the session are drawn whole in every frame of a transition (needs GTK patch 0026; `PP_GTK_PATCHES_OFF=0026` does the same) |
+| `PAPER_PLANE_SEARCH_FILL_STEP` | 3 | places the search results get in one turn between frames; `0`: 24 at once and the rest two frames later |
+| `PP_GTK_OFFSCREEN_TRACE` | off | `N`: every N nodes drawn into an image of their own, a line `pp-offscreen Type=count/size … marked: image= made= drawn=` (GTK patch 0027); `PP_GTK_OFFSCREEN_DUMP=N`: who asked and the node, for N small ones |
 | `PAPER_PLANE_SIDEBAR_OFF=bake-ahead` | on | with it: a chat list cell drawn ahead gets its image in the frame that first shows it |
 | `PP_GTK_DRAW_TRACE` | off | `N` (with `PAPER_PLANE_HISTORY_FRAME_LOG`): every N draws of the history canvas a line `pp-draw-trace Type=count …`, who asked (GTK patch 0021) |
 | `PAPER_PLANE_HISTORY_FRAME_LOG` | off | `1`: lines `pp-hist t=… layout_us=… placed=… shown=… hidden=… canvas_draws=… canvas_us=… row_draws=kept/lost/new/same row_us=…` for frames in which the history did more than move, `pp-children t=… new\|unparent-other\|unparent-full\|rest\|wake`, and from a bench `pp-work t=… us=… update_us=… layout_us=…` for frames over 4 ms; `pp-model … changed\|seed` for what the model did and `pp-row … pooled= create_us= bind_us= measure_us= content=` for every row made ready |

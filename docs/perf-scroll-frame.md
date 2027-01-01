@@ -905,3 +905,112 @@ missed refreshes at 60 Hz.
   is read from it.
 - Not checked: the real screen and a finger; `0023`–`0025` in the scroll
   scenarios; an incoming message.
+
+## Eleventh round: the frames over 4 ms of the actions, by cause
+
+Phone, headless, beside the user's instance. The phone was rebooted by
+other work once more during the round (about 12:04); no run used below
+was cut by it.
+
+### What each frame over 4 ms does
+
+`PP_GTK_FRAME_SLOW=4000` gives the stages of every frame drawn for over
+4 ms, `watch-frames` the time before drawing; second round of each action
+in a run (the first has the pipelines compiled: a fresh cache directory
+gave frames of 1.1 and 1.3 s, GSK keeps its pipeline cache between runs
+and the second run has none of them). Counts are frames of one action.
+
+| action | frames | what they are |
+|---|---|---|
+| back | 7–13 | **slide frames**, 6–12 of them: nothing before drawing, snapshot 0.3 ms, record 1.5–2.0 ms, commands 2.2–2.7 ms, 176–260 operations in 20–25 render passes (a frame of a scrolling list: 35–50 operations, one or two passes, 1.5 ms). Both pages are drawn whole in every frame. Plus the first and the last frame: 11–16 ms before drawing (unmapping the chat page 18 % of the samples, styles 24 %) and a snapshot of 4–8 ms (the list page drawn again) |
+| open the chat that was open | 10–14 | first frame: snapshot 13–15 ms (the chat page's rows drawn anew, the list's cells unmapped: 10 % of the samples); 6–9 slide frames as above; last frame 16 ms before drawing |
+| open a chat, another chat | 9–19 | 3–5 frames with rows drawn for the first time (snapshot 1.9–3.9 ms, 2–3 rows each, they come between frames), 2–6 frames of 4–9 ms before drawing (a row bound in the frame, page styles), the rest slide frames of a page that changes |
+| profile open | 18–20 | one frame of 35–45 ms before drawing (the dialog built: its layout 55 % of the samples, styles 27 %), one of 17–20, then 12–13 slide frames (the sheet moves over the page, the page is drawn whole under it) |
+| profile close | 13–14 | 13 slide frames, then one of 54–58 ms (the dialog and its closures dropped, the bottom panel) |
+| search open | 4–6 | page styles and layout 15–22 ms, snapshot 3–10 ms |
+| search, a letter | 3–5 | rows made in the call that adds the items: first 24 places (one frame of 57–78 ms at the first letter), and two frames later the rest of the results, for which the list makes rows up to what it reckons fills the view by its lowest row: the 94 ms frame |
+| search close | 11–15 | slide frames of the sidebar's own navigation view |
+| send, incoming, typing | 2–7 | the new row bound and measured in the frame (9–16 ms before drawing), its first drawing; typing: the entry and composer, 6–11 ms |
+
+Which nodes the passes are was counted with `PP_GTK_OFFSCREEN_TRACE`
+(`0027`): of 20 nodes drawn into images of their own, 13–16 are symbolic
+icons (GtkSvg draws the paths and uses them as a mask: a pass an icon,
+every time it is drawn), the rest the shadow and dimming of the
+transition.
+
+### Levers: predicted and measured
+
+| lever | predicted | measured |
+|---|---|---|
+| A marked node between the device pixels is shown by its nearest image (first `0026`, dropped) | slide frames 20–25 passes → 2–5, 5–6 ms → 2.5–3 | **nothing.** Not counted first: the counter added afterwards shows no marked node is ever between the pixels in a slide |
+| The node GtkIconPaintable names is kept as an image (second `0026`, dropped) | passes 20–25 → 4–8, frames over 4 ms in back 7–13 → 1–3 | **nothing.** GTK makes those debug nodes only with its snapshot debug flag |
+| The two pages of a transition are each one node named `pp-cache-near`, drawn from one image at any place (`0026`, `PaplSlidePage`, `PAPER_PLANE_SLIDE_IMAGE`). Counted first: time of a frame against its operations, 2.0 ms at 50 and 5.5 ms at 220, gives 1.3 ms at 15 | slide frames of back 4.9–6.4 → 1.3–2 ms; frames over 4 ms in back 7–13 → 2–3 | back: frames over 4 ms **7–15 → 2–6** (2 in 8 of 12), slide frames over 4 ms 6–12 → 0–1. The worst frame is not better, 14–38 → 21–33 ms: the first frame now also makes the image (2.4 Mpx), and the first and the last are over 16.7 ms nearly every time (1–2 → 2). Open of the chat that was open: 10–14 → 7–8. Open of a chat that is being filled: not changed (the page changes in every frame and is then drawn as it is) |
+| Search results get their places three a frame, between frames (`PAPER_PLANE_SEARCH_FILL_STEP`) | first letter 78–94 → under 20 ms, in more frames | first letter worst 94 / 32 / 34 → 19 / 28 / 14 ms, over 16.7 ms 3 / 3 / 2 → 3 / 1 / 0; second letter 24–30 → 9–12 ms, over 16.7 ms 2–4 → 0. Frames over 4 ms: more (4 → 6–9, 5–6 → 11–12), each a few rows |
+| A row or cell that asked for a resize is measured when it is placed | no warnings, no criticals | "Allocating size … without calling gtk_widget_measure()" 11 → 0 a session, the giveaway's "Allocation height too small" 3 → 0 |
+
+### Actions, tenth round → now
+
+Worst frame in ms and frames over 4 ms, three rounds, the same build with
+this round's levers off and on.
+
+| action | over 4 ms | over 16.7 ms | worst frame |
+|---|---|---|---|
+| open a chat, first time | 12 → 12 | 3 → 3 | 161 → 174 |
+| open a chat, later | 11–13 → 9–11 | 0–1 → 1 | 15–17 → 19–20 |
+| open the chat that was open | 10–14 → 7–8 | 2 → 2–3 | 22–24 → 22–26 |
+| open another chat | 15–19 → 14–19 | 0 → 0–2 | 13–14 → 16–19 |
+| back | 7–15 → 2–6 | 0–2 → 1–2 | 14–38 → 21–33 |
+| send (group) | 3–4 → 3–4 | 0–1 → 1 | 17–23 → 17–20 |
+| send (private chat) | 2–3 → 1–3 | 0 → 0 | 8–17 → 9–10 |
+| incoming message at the bottom | 7 → 3–5 | 0–1 → 0–1 | 15–24 → 15–22 |
+| typing a letter | 2–3 → 2–4 | 0 → 0 | 7–11 → 6–10 |
+| profile open | 18–19 → 18–20 | 2–3 → 2 | 34–45 → 35–42 |
+| profile close | 13–14 → 13–14 | 1 → 1 | 53–58 → 54–58 |
+| search open | 5–6 → 6–10 | 1–2 → 2–3 | 23–69 → 22–29 |
+| search, first letter | 4 → 6–9 | 2–3 → 0–3 | 32–94 → 14–28 |
+| search, second letter | 5–6 → 11–12 | 2–4 → 0 | 24–30 → 9–12 |
+| search close | 14–15 → 13–15 | 0 → 0 | 11–13 → 12–13 |
+
+The incoming message (`PAPER_PLANE_DEMO_ECHO`) is the first measurement
+of it; nothing was done for it. Scroll scenarios with `0023`–`0027` in
+the build: picture fling p50 2.01, p95 4.69, 77 frames over 4 ms, none
+over 16.7; picture finger 7; text fling 70, finger 14; chat list 17 and
+5; taps 14 hit, 0 missed and 1, 0.
+
+### Not done, by size
+
+- The first and last frame of a transition (11–22 ms before drawing:
+  unmapping and mapping a page's tree, styles; and with the page image,
+  making it in the first frame). The image could be made before the
+  transition, between frames (a press gives the lead).
+- Slide frames where the page image is not used: the sidebar's own
+  navigation view (search close, 11–15 frames), a sheet over a page
+  (profile, 12–13 each way), a chat page that is filled while it slides.
+  The first two are the same lever on other pages; not done.
+- Profile built at every open (35–45 ms) and dropped at every close
+  (54–58 ms): keep and rebind.
+- Icons: a render pass each, every time one is drawn, in any frame that
+  draws them; GSK could keep the mask image of a small node.
+- Open: the row pool made in idle after start, first screens prepared,
+  the wallpaper kept, `set_chat` split; the new row of a send prepared
+  ahead. Not started.
+- Pipelines: nothing to do for the cache (GSK writes it), the 92 ms
+  frames of the tenth round did not appear in the second round of any
+  run here.
+
+### Checked
+
+- `check.sh test` (982 pass) and `check.sh clippy`.
+- GTK's suite, 9296 tests, `0026` on and off: 0 changed.
+- Screenshots with `0023`–`0026` and this round's two levers on and off:
+  three chats at three places, after sends, the chat list four times
+  (start, after a chat, after search, after the profile), search empty
+  and with a letter, the profile: values differ by at most 2, except the
+  muted-bell icon of one cell in the first two list pictures (at most 8,
+  340 values). Nine more starts, one lever off in each: that icon differs
+  in one of eight from the first, and not in the one with everything
+  off, so it is a difference between runs. Taps 9 hit, 0 missed both
+  ways. What a frame in the middle of a slide shows was not compared (a
+  page is up to half a device pixel from its place there).
+- Not checked: the real screen and a finger; a transition interrupted by
+  a swipe back.
