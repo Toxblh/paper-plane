@@ -191,6 +191,9 @@ release.
 | `PAPER_PLANE_SLIDE_IMAGE` | on | `0`: the two pages of the session are drawn whole in every frame of a transition (needs GTK patch 0026; `PP_GTK_PATCHES_OFF=0026` does the same) |
 | `PAPER_PLANE_SEARCH_FILL_STEP` | 3 | places the search results get in one turn between frames; `0`: 24 at once and the rest two frames later |
 | `PP_GTK_OFFSCREEN_TRACE` | off | `N`: every N nodes drawn into an image of their own, a line `pp-offscreen Type=count/size … marked: image= made= drawn=` (GTK patch 0027); `PP_GTK_OFFSCREEN_DUMP=N`: who asked and the node, for N small ones |
+| `PAPER_PLANE_HISTORY_POOL_TTL` | 10 | seconds the rows of a left chat are kept for the next one; `0`: for good (not the default: a reopened chat then gave a GTK critical and a 100 ms frame) |
+| `PAPER_PLANE_HISTORY_WARM` | on | 72 message rows are made between frames after start, before any chat is open; `0`: none |
+| `PP_GTK_PATCHES_OFF=0028` | on | small mask nodes (symbolic icons) are drawn into an image at every draw, as before GTK patch 0028 |
 | `PAPER_PLANE_SIDEBAR_OFF=bake-ahead` | on | with it: a chat list cell drawn ahead gets its image in the frame that first shows it |
 | `PP_GTK_DRAW_TRACE` | off | `N` (with `PAPER_PLANE_HISTORY_FRAME_LOG`): every N draws of the history canvas a line `pp-draw-trace Type=count …`, who asked (GTK patch 0021) |
 | `PAPER_PLANE_HISTORY_FRAME_LOG` | off | `1`: lines `pp-hist t=… layout_us=… placed=… shown=… hidden=… canvas_draws=… canvas_us=… row_draws=kept/lost/new/same row_us=…` for frames in which the history did more than move, `pp-children t=… new\|unparent-other\|unparent-full\|rest\|wake`, and from a bench `pp-work t=… us=… update_us=… layout_us=…` for frames over 4 ms; `pp-model … changed\|seed` for what the model did and `pp-row … pooled= create_us= bind_us= measure_us= content=` for every row made ready |

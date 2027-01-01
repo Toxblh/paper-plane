@@ -320,8 +320,20 @@ Nothing here touches system libraries. Where they are used:
 - `0027-gpu-offscreen-count.patch`: `PP_GTK_OFFSCREEN_TRACE=N` prints
   which node types were drawn into images of their own,
   `PP_GTK_OFFSCREEN_DUMP=N` who asked for N small ones and the node.
+- `0028-gpu-keep-small-mask-images.patch`: a symbolic icon is its paths
+  used as the mask of its colour, and the paths were drawn into an image
+  of their own every time the icon was drawn: a render pass an icon in
+  every frame that draws it. A mask node of at most 64×64 logical pixels
+  is kept as an image like a node of `0008`, found by the node and its
+  place between the device pixels; the node lives as long as its widget
+  is not drawn again, so a new colour, state or size is a new node and a
+  new image. The key is the node, not the icon: two widgets with the same
+  icon have an image each. The frame that first draws an icon pays two
+  passes for it, the ones after none. On the phone, render passes a frame
+  (page image of `0026` off, so that the pages are drawn): back 20–21 →
+  12–13, search close 21–23 → 13–15, a cell's menu opening 8–10 → 5.
 
-`0005`–`0010`, `0012`, `0013`, `0015`, `0016`, `0017` and `0019`–`0026` each read the environment once: `PP_GTK_PATCHES_OFF` with the
+`0005`–`0010`, `0012`, `0013`, `0015`, `0016`, `0017` `0019`–`0026` and `0028` each read the environment once: `PP_GTK_PATCHES_OFF` with the
 patch's number in it (`PP_GTK_PATCHES_OFF="0006 0007"`) gives the old code
 path, for A/B on one build. One exception: the leaked font reference that
 `0006` drops stays dropped, and without the leak GTK reloads fonts more

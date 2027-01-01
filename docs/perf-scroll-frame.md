@@ -1014,3 +1014,142 @@ over 16.7; picture finger 7; text fling 70, finger 14; chat list 17 and
   page is up to half a device pixel from its place there).
 - Not checked: the real screen and a finger; a transition interrupted by
   a swipe back.
+
+## Twelfth round, the last: icons, rows before the first chat
+
+Phone, headless, beside the user's instance; the phone was not rebooted
+during the round. The round was cut short: what was started for chat open
+was finished or taken out, nothing new was begun.
+
+### Counted before coding
+
+- Icons. A symbolic icon is a mask node (GtkSvg's paths as the mask of a
+  colour); `gsk_gpu_node_processor_add_mask_node` draws the mask into an
+  image of its own at every draw. With the page image of `0026` off, so
+  that pages are drawn: 20–21 render passes a frame when a chat is left,
+  8–10 when a cell's menu opens, 21–23 when the search is closed.
+- Open. A chat opened more than 10 s after the last one was left makes
+  every row anew: 71 rows, 71 new, 500 ms of binding (row creation 71 ×
+  4.5 ms, the text widget 181 ms); another chat 59 new of 77, 380 ms. The
+  first open of a run: 94 new rows, 580 ms of binding, 150 ms of
+  measuring, spread over the frames of the fill.
+- Wallpaper: composed for the chat area (18–23 ms, outside frames) after
+  the first opens, although a picture of the window's size exists.
+
+### Levers: predicted and measured
+
+| lever | predicted | measured |
+|---|---|---|
+| The image of a small mask node is kept (`0028`): at most 64×64 logical pixels, found by the node and its place between the device pixels, like a node of `0008`; made in the frame that first draws it | passes of a frame that draws a page 20 → 5–7 (13–16 of 20 were counted as icons) | back **20–21 → 12–13**, search close 21–23 → 13–15, a cell's menu 8–10 → 5, header of a chat that opens 4.8 and 13.4 → 3.5 and 10.7 (two rounds). Less than predicted: a mask node is now drawn into an image once (the trace shows each once), what is left are gradients of 64×64 (avatars without a picture), opacity nodes and containers, not broken down further. The frame that first draws an icon pays two passes for it: most passes in one frame of back 25–28 → 30–36. Frames over 4 ms: profile open 17–22 → 12–16, profile close 12–13 → 6–8 (the page is drawn under the sheet in every frame); back, search close, open: not changed, with the page image those frames do not draw the icons |
+| 72 message rows made between frames after start, before a chat is opened (`PAPER_PLANE_HISTORY_WARM`): made, bound to the last message of the first chat, settled, measured, unbound, put with the spare rows | first open: new rows 94 → about 20, binding 580 → 150 ms; its worst frame 150 → under 100 | new rows **94 → 22**, binding 587 → 129 ms, measuring 156 → 97 ms; 72 rows take 211–225 ms of idle turns of about 3 ms. The worst frame of the first open 163 → 136 and 160 → 154 ms (one run each): that frame is the page's own first layout, not rows |
+| The spare rows are kept for good, not 10 s (`PAPER_PLANE_HISTORY_POOL_TTL=0`) | open after a pause: new rows 71 → 0, binding 500 → 0 ms | new rows 71 → 0 and 59 → 0, binding 498 → 0 and 379 → 58 ms. **Not made the default**: in the run without the demo's echo, the private chat opened again in the second and third round gave "Allocation height too small. Tried to allocate 0x56, but GtkBox needs at least 0x108" and a frame of 100 ms (40–58 with the rows dropped), both times; not with the echo, not with the 10 s. A row is placed at the height of what it showed before; not found where. The switch stays |
+| The wallpaper of the window's size is used for a chat area it covers | no composition after an open, 20 ms outside frames | no composition; but the pattern lies elsewhere than in the picture made for the area (values differ by up to 10 over the whole wallpaper in the first opens of a chat) for 20 ms outside frames. **Taken out** |
+
+Of what the round was to do for chat open: (a) rows made in idle after
+start: built; kept for good: switch only. (b) wallpaper kept: taken out.
+(c) `set_chat` split, (d) first screens prepared, (e) first and last
+frame of a transition: not started. Send, incoming, typing: not started.
+
+### Actions and scroll, final build
+
+Frames over 4 ms, over 16.7 ms and the worst frame in ms, three rounds,
+one run each: this round's levers off (`PP_GTK_PATCHES_OFF=0028
+PAPER_PLANE_HISTORY_WARM=0`) → the final build, with
+`PAPER_PLANE_DEMO_ECHO=4000`.
+
+| action | over 4 ms | over 16.7 ms | worst frame |
+|---|---|---|---|
+| open a chat, first time | 12 → 11 | 3 → 2 | 163 → 136 |
+| open a chat, later | 8–10 → 10 | 1–2 → 1 | 20 → 20–21 |
+| open the chat that was open | 8–9 → 8–9 | 1–2 → 2–3 | 22–27 → 22–24 |
+| open another chat | 12–28 → 16–20 | 1–2 → 1 | 18–21 → 17–20 |
+| open a private chat | 9–12 → 9–11 | 1–2 → 1–2 | 18–20 → 18–20 |
+| back | 2–5 → 2–6 | 1–2 → 1–2 | 17–27 → 20–36 |
+| send (group) | 3–5 → 4 | 0–1 → 1 | 16–25 → 19–24 |
+| send (private chat) | 1–3 → 3–6 | 0 → 0–1 | 8–12 → 7–17 |
+| incoming message at the bottom | 3–6 → 5–7 | 0–1 → 0–1 | 17–26 → 15–23 |
+| typing a letter | 2–3 → 2–4 | 0 → 0 | 6–11 → 7–12 |
+| profile open | 17–22 → 12–16 | 2 → 2 | 32–42 → 29–38 |
+| profile close | 12–13 → 6–8 | 1 → 1 | 50–54 → 46–58 |
+| search open | 4–10 → 5–11 | 1–3 → 1–2 | 24–29 → 24–25 |
+| search, first letter | 8–9 → 8–9 | 1–3 → 1–2 | 20–28 → 17–20 |
+| search, second letter | 10–12 → 11–13 | 0 → 0 | 9–13 → 8–12 |
+| search close | 14 → 13–14 | 0 → 0 | 12–13 → 11 |
+
+Only the profile rows moved beyond the spread between runs. No action is
+free of frames over 4 ms, and every transition still has one or two over
+16.7 ms (its first and last frame).
+
+Scroll, final build, one run: picture fling p50 1.98, p95 4.67 ms, 79
+frames over 4 ms of 865, none over 16.7; picture finger 6 of 590 (one of
+21 ms); text fling p50 2.23, p95 4.48, 75 of 847, none over 16.7; text
+finger 9 of 588; chat list 17 and 4 of 473. Taps 14 hit, 0 missed and 1,
+0.
+
+Without the demo's echo (a run made by mistake): sending to the private
+chat and opening it again have a frame of 40–63 ms in the second and third
+round, with this round's levers off as well. Not looked into; it may be
+the demo's message that never gets an answer.
+
+### Open levers
+
+What was not built, with what it would bring, for whoever picks this up.
+
+- **Rows kept for good** (`PAPER_PLANE_HISTORY_POOL_TTL=0`, built, off):
+  an open after a pause loses 380–500 ms of row making before and during
+  the transition. Needs the stale height found first (a row reused after
+  the pool outlived several chats; reproduce with the per-action script
+  without the echo).
+- **First screens prepared**: the rows of the chats at the top of the list
+  bound and drawn into images in idle, the page shown from them. The first
+  frame of an open (103–132 ms before drawing the first time, 5–17 ms
+  later) and the 8–20 frames over 4 ms of the fill would go; an open
+  would be the slide only, 2–3 frames over 4 ms. Large: it needs a second
+  list or rows that can be bound while not in one.
+- **The first and last frame of a transition** (one or two over 16.7 ms
+  in every transition: 11–25 ms before drawing for unmapping and mapping
+  a page and its styles, and the 2.4 Mpx page image made in the first).
+  Making the image between frames when the press comes: 20–36 → about 15
+  ms. Mapping the page ahead: not estimated.
+- **The page image for the other slides**: the sidebar's own navigation
+  view (search close, 13–14 frames over 4 ms → 2–3) and a sheet over a
+  page (profile, 12–16 and 6–8 → 2–4). The same lever as `PaplSlidePage`.
+- **Profile kept** and rebound: 29–38 ms at open and 46–58 ms at close,
+  both → under 10.
+- **The row of a send prepared while typing**: the frame of 19–24 ms
+  (11–15 before drawing: the row bound and measured) → under 8; the same
+  row would serve an incoming message (15–23 ms).
+- **Search results on a canvas** like the chat list, not a list view:
+  8–13 frames over 4 ms a letter → 1–2, and the first letter's 17–20 ms.
+- **Glyphs replayed**: record and commands are 0.26 + 0.55 ms of a 1.6 ms
+  scroll frame; keeping the recorded operations of a row that only moved
+  would take 0.4–0.5 ms off every frame, and with it most of the 75–79
+  fling frames over 4 ms that are not row work (56–73 of them).
+- **Rows as display lists**: a row drawn without its widget tree; the
+  rows made and bound in a fling (19 of 75 frames over 4 ms in text, 6 of
+  79 in pictures) and all of the pool work above would go. The largest
+  change of the list.
+- **Submit off the main thread**: queue-submit and end of frame are 0.15
+  + 0.19 ms of every frame, and the waits in them are what make single
+  frames of 10–12 ms in a fling; 0.3 ms a frame, the tail shorter.
+- **The passes left in a frame that draws a page** (12–13): gradients of
+  avatars without a picture, opacity nodes. The same keeping as `0028`
+  would fit the gradients; about 1 ms of a 4–5 ms frame.
+- **Typing**: the composer bar's picture and the entry are drawn again at
+  every letter, 2–4 frames over 4 ms of 7–12 ms. Not counted further.
+
+### Checked
+
+- `check.sh test` (982 pass) and `check.sh clippy`.
+- GTK's suite, 9296 tests, `0028` on and off: 0 changed.
+- Screenshots at scale 2.5 with this round's levers on and off, in the
+  light scheme and in the dark one with a red accent: the chat list five
+  times, two chats at three places and with a letter typed (the send
+  button takes the accent), after a send, search empty and with a letter,
+  the profile, a chat opened again; 40 pairs, values differ by at most 3.
+  Not reached: a pointer over an icon, a pressed or disabled one; a cell's
+  menu is a surface of its own and is not in the window's picture, it was
+  counted only.
+- A session of the per-action script with the echo: no criticals, with
+  the levers on and off.
+- Not checked: the real screen and a finger.
