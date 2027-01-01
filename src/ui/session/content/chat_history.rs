@@ -4988,10 +4988,7 @@ impl ChatHistory {
         };
         // The strip under the floating composer is not really on screen.
         let viewport = adj.page_size() - f64::from(imp.bottom_inset.get());
-        self.for_each_row(|row| {
-            let Some((y, height)) = self.row_bounds(row) else {
-                return;
-            };
+        let mut seen = |row: &ui::ChatHistoryRow, y: f64, height: f64| {
             if !row_counts_as_seen(y, height, viewport) {
                 return;
             }
@@ -5007,7 +5004,17 @@ impl ChatHistory {
                     }
                 }
             }
-        });
+        };
+        match imp.history_list.get() {
+            // All rows in one pass: asking for each row's place is a walk
+            // over the rows for every row.
+            Some(list) => list.for_each_row_in_view(seen),
+            None => self.for_each_row(|row| {
+                if let Some((y, height)) = self.row_bounds(row) {
+                    seen(row, y, height);
+                }
+            }),
+        }
         ids
     }
 }

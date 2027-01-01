@@ -76,6 +76,8 @@ pub(super) struct Window {
     top: f64,
     page: f64,
     anchor: Option<Anchor>,
+    /// Counts the changes to where rows are: see [`Window::serial`].
+    serial: u64,
 }
 
 impl Window {
@@ -107,6 +109,13 @@ impl Window {
 
     pub(super) fn height(&self, index: usize) -> i32 {
         self.heights[index]
+    }
+
+    /// Changes whenever a row's top or height in content coordinates may
+    /// have changed: rows came or went, one got another height, or the
+    /// coordinates were shifted.
+    pub(super) fn serial(&self) -> u64 {
+        self.serial
     }
 
     pub(super) fn lower(&self) -> f64 {
@@ -241,6 +250,7 @@ impl Window {
     /// (and keeps the view on the bottom of what gets realised below it
     /// until something scrolls), otherwise its top is at the top.
     pub(super) fn seed(&mut self, position: u32, height: i32, at_bottom: bool) {
+        self.serial += 1;
         self.start = position;
         self.heights.clear();
         self.heights.push(height);
@@ -257,11 +267,13 @@ impl Window {
     /// value, the lower and the upper bound, is `delta` farther down. Nothing
     /// moves on screen.
     pub(super) fn shift(&mut self, delta: f64) {
+        self.serial += 1;
         self.top += delta;
     }
 
     /// Forgets every row.
     pub(super) fn clear(&mut self) {
+        self.serial += 1;
         self.heights.clear();
         self.total = 0;
         self.top = 0.0;
@@ -270,6 +282,7 @@ impl Window {
 
     /// The row above the first one was realised.
     pub(super) fn push_front(&mut self, height: i32) {
+        self.serial += 1;
         debug_assert!(self.start > 0);
         self.start -= 1;
         self.heights.insert(0, height);
@@ -283,6 +296,7 @@ impl Window {
 
     /// The row below the last one was realised.
     pub(super) fn push_back(&mut self, height: i32) {
+        self.serial += 1;
         debug_assert!(self.end() < self.n_items);
         // The view keeps showing what it shows; whether it follows the new
         // bottom is for the history to decide.
@@ -320,18 +334,21 @@ impl Window {
 
     /// Drops the first row.
     pub(super) fn pop_front(&mut self) {
+        self.serial += 1;
         self.remove(0..1);
         self.start += 1;
     }
 
     /// Drops the last row.
     pub(super) fn pop_back(&mut self) {
+        self.serial += 1;
         let len = self.heights.len();
         self.remove(len - 1..len);
     }
 
     /// Row `index` was measured again.
     pub(super) fn set_height(&mut self, index: usize, height: i32) {
+        self.serial += 1;
         let old = std::mem::replace(&mut self.heights[index], height);
         let delta = i64::from(height) - i64::from(old);
         if delta == 0 {
@@ -374,6 +391,7 @@ impl Window {
     /// `heights.len()` rows were realised between the rows `index - 1` and
     /// `index` (see [`Splice::fill`]).
     pub(super) fn insert(&mut self, index: usize, heights: &[i32]) {
+        self.serial += 1;
         let sum: i64 = heights.iter().map(|h| i64::from(*h)).sum();
         self.heights.splice(index..index, heights.iter().copied());
         self.total += sum;
@@ -392,6 +410,7 @@ impl Window {
     /// row that stays (below first, else above) takes over with the offset
     /// that shows the same content.
     fn remove(&mut self, range: Range<usize>) {
+        self.serial += 1;
         if range.is_empty() {
             return;
         }
@@ -444,6 +463,7 @@ impl Window {
         added: u32,
         inline_max: u32,
     ) -> Splice {
+        self.serial += 1;
         self.n_items = self.n_items - removed + added;
         let mut result = Splice::default();
         if self.is_empty() {

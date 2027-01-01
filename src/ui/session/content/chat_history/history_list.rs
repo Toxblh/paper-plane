@@ -35,6 +35,7 @@
 //! is not realised. Paging decisions use it; the geometry never does.
 
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -139,6 +140,37 @@ fn cull_rows() -> bool {
 
 /// Whether a row that is too large for one image has its smaller parts
 /// marked (`PAPER_PLANE_ROW_CACHE_PARTS=0`: such a row is drawn as it is).
+/// Whether the rows are children of one widget that the list moves as a
+/// whole (`PAPER_PLANE_HISTORY_CANVAS=0`: each row is moved by itself, in
+/// every frame).
+///
+/// A frame that only scrolls then gives one widget another place. The rows
+/// are placed once, in content coordinates, and again when one comes, goes
+/// or changes its height. Between that, a frame looks at the rows on the two
+/// edges of the mapped ones only: it maps at most one on each side that has
+/// come near the view, and unmaps at most one that has left.
+fn canvas_mode() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PAPER_PLANE_HISTORY_CANVAS").map_or(true, |value| value != "0"))
+}
+
+/// Whether a row that comes near the view is mapped, laid out and drawn
+/// for the first time between two frames, and marked there and then
+/// (`PAPER_PLANE_HISTORY_PREPARE=0`: in the frame that finds it near, and
+/// marked once it has rested). Only with the canvas.
+fn prepare_rows() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PAPER_PLANE_HISTORY_PREPARE").map_or(true, |value| value != "0"))
+}
+
+/// How much farther from the view than a frame maps a row, in heights of
+/// the view, the time between two frames does: see `prepare_rows`.
+const PREPARE_AHEAD_SCREENS: f64 = 0.25;
+
+/// How much farther than it is mapped at a row on the canvas is unmapped,
+/// so that a view that turns round does not map and unmap the same row.
+const UNMAP_SLACK: f64 = 96.0;
+
 fn mark_parts() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| env_number("PAPER_PLANE_ROW_CACHE_PARTS").is_none_or(|value| value != 0.0))
@@ -201,6 +233,11 @@ fn mark_max_pixels() -> f32 {
     *PIXELS.get_or_init(|| env_number("PAPER_PLANE_ROW_CACHE_PIXELS").map_or(400_000.0, |value| value.max(0.0) as f32))
 }
 
+
+/// What the places of the rows on the canvas depend on: the geometry's
+/// serial, the lane and its left edge, the height of the view, and the
+/// device pixel grid (scale and the list's left edge on it, as bits).
+type PlaceKey = (u64, i32, i32, i32, u32, u32);
 
 /// A row's content as it was marked: the nodes, and the mark around them.
 #[derive(Debug)]
@@ -354,11 +391,80 @@ mod item_imp {
             snapshot.append_node(&node);
             // Holding the node keeps its address from being used again.
             self.live.replace(Some(node));
-            if let Some(list) = obj.parent().and_downcast::<super::HistoryList>() {
+            if let Some(list) = super::list_of(obj.upcast_ref()) {
                 list.imp().mark_later();
             }
         }
     }
+}
+
+/// The list a row or the canvas belongs to.
+fn list_of(widget: &gtk::Widget) -> Option<HistoryList> {
+    let parent = widget.parent()?;
+    parent
+        .clone()
+        .downcast::<HistoryList>()
+        .ok()
+        .or_else(|| parent.parent().and_downcast::<HistoryList>())
+}
+
+mod canvas_imp {
+    use super::*;
+
+    /// The parent of the rows when the list moves them as a whole: see
+    /// `canvas_mode`. It has the list's style node name and class, so that
+    /// the stylesheet's `listview.chat-history > row` still holds.
+    #[derive(Debug, Default)]
+    pub(crate) struct HistoryCanvas;
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for HistoryCanvas {
+        const NAME: &'static str = "PaplHistoryCanvas";
+        type Type = super::HistoryCanvas;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_css_name("listview");
+            klass.set_accessible_role(gtk::AccessibleRole::Presentation);
+        }
+    }
+
+    impl ObjectImpl for HistoryCanvas {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().add_css_class("chat-history");
+        }
+    }
+
+    impl WidgetImpl for HistoryCanvas {
+        fn measure(&self, _orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            (0, 0, -1, -1)
+        }
+
+        fn size_allocate(&self, _width: i32, _height: i32, _baseline: i32) {
+            // A row asked for it.
+            if let Some(list) = self.obj().parent().and_downcast::<super::HistoryList>() {
+                list.imp().allocate_near();
+            }
+        }
+
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            if let Some(list) = self.obj().parent().and_downcast::<super::HistoryList>() {
+                list.imp().snapshot_rows(self.obj().upcast_ref(), snapshot);
+            }
+        }
+
+        fn contains(&self, _x: f64, _y: f64) -> bool {
+            // Between the rows is the list.
+            false
+        }
+    }
+}
+
+glib::wrapper! {
+    pub(crate) struct HistoryCanvas(ObjectSubclass<canvas_imp::HistoryCanvas>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 glib::wrapper! {
@@ -452,6 +558,30 @@ mod imp {
         pub(super) marks: Cell<u32>,
         /// Rows marked by their parts, since the start.
         pub(super) part_marks: Cell<u32>,
+        /// The rows' parent, see `canvas_mode`.
+        pub(super) canvas: OnceCell<HistoryCanvas>,
+        /// What the rows on the canvas were last placed for, and the scroll
+        /// value of the last layout.
+        pub(super) place_key: Cell<Option<PlaceKey>>,
+        pub(super) placed_at: Cell<f64>,
+        pub(super) place_pending: Cell<bool>,
+        /// The rows that are mapped, as indices into `rows`, and the x all
+        /// rows have on the canvas.
+        pub(super) near: Cell<(usize, usize)>,
+        pub(super) place_x: Cell<f32>,
+        /// Where the canvas is in the list: what is added to a row's place
+        /// on the canvas.
+        pub(super) canvas_shift: Cell<f32>,
+        /// Times the rows on the canvas were gone through, since the start.
+        pub(super) placements: Cell<u32>,
+        /// Times the canvas made its picture, and layouts of the list,
+        /// since the start.
+        pub(super) canvas_draws: Cell<u32>,
+        pub(super) layouts: Cell<u32>,
+        /// Why the rows were placed anew: no places yet or an edge row
+        /// that did not fit in, rows moved, the lane or the grid changed,
+        /// the view jumped.
+        pub(super) place_reasons: Cell<[u32; 4]>,
     }
 
     impl Default for HistoryList {
@@ -490,6 +620,17 @@ mod imp {
                 speed: Default::default(),
                 marks: Default::default(),
                 part_marks: Default::default(),
+                canvas: Default::default(),
+                place_key: Default::default(),
+                placed_at: Default::default(),
+                place_pending: Default::default(),
+                near: Default::default(),
+                place_x: Default::default(),
+                canvas_shift: Default::default(),
+                placements: Default::default(),
+                canvas_draws: Default::default(),
+                layouts: Default::default(),
+                place_reasons: Default::default(),
             }
         }
     }
@@ -547,6 +688,11 @@ mod imp {
             let obj = self.obj();
             obj.set_overflow(gtk::Overflow::Hidden);
             obj.add_css_class("chat-history");
+            if canvas_mode() {
+                let canvas: HistoryCanvas = glib::Object::new();
+                canvas.set_parent(&*obj);
+                let _ = self.canvas.set(canvas);
+            }
             // Code that sets the list-view-like value means to move the view.
             self.facade.connect_value_changed(clone!(
                 #[weak]
@@ -591,6 +737,9 @@ mod imp {
             for item in self.take_pools() {
                 item.unparent();
             }
+            if let Some(canvas) = self.canvas.get() {
+                canvas.unparent();
+            }
         }
     }
 
@@ -602,6 +751,9 @@ mod imp {
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             // GTK asks again only after something below queued a resize.
             self.remeasure.set(true);
+            if let Some(canvas) = self.canvas.get() {
+                let _ = canvas.measure(orientation, -1);
+            }
             if orientation == gtk::Orientation::Horizontal {
                 // As narrow as the rows on screen can be, like the list view.
                 let rows = self.rows.borrow().clone();
@@ -622,7 +774,7 @@ mod imp {
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
-            if !row_cache() || !cull_rows() {
+            if self.canvas.get().is_some() || !row_cache() || !cull_rows() {
                 self.parent_snapshot(snapshot);
                 return;
             }
@@ -677,6 +829,224 @@ mod imp {
     impl ScrollableImpl for HistoryList {}
 
     impl HistoryList {
+        /// The parent of the rows.
+        fn host(&self) -> gtk::Widget {
+            match self.canvas.get() {
+                Some(canvas) => canvas.clone().upcast(),
+                None => self.obj().clone().upcast(),
+            }
+        }
+
+        /// Places the rows on the canvas, in content coordinates, and maps
+        /// those near the view: see `canvas_mode`.
+        pub(super) fn place_rows(&self) {
+            let Some((_, lane, x, height, scale, left)) = self.place_key.get() else {
+                return;
+            };
+            self.place_pending.set(false);
+            self.placements.set(self.placements.get() + 1);
+            let (scale, left) = (f32::from_bits(scale), f32::from_bits(left));
+            let page = f64::from(height);
+            let origin = self.placed_at.get().floor();
+            let map_ahead = page * MAP_AHEAD_SCREENS;
+            let rows = self.rows.borrow().clone();
+            // The rows' own code runs in here: nothing is borrowed meanwhile.
+            let (heights, mut top): (Vec<i32>, f64) = {
+                let window = self.window.borrow();
+                ((0..rows.len()).map(|index| window.height(index)).collect(), window.lower())
+            };
+            let x = x as f32;
+            // On a device pixel when the canvas is on one.
+            let x = if scale > 0.0 { ((left + x) * scale).round() / scale - left } else { x };
+            self.place_x.set(x);
+            let mut allocated = 0;
+            let mut range: Option<(usize, usize)> = None;
+            for (index, (item, row_height)) in rows.iter().zip(heights).enumerate() {
+                let row_top = top;
+                top += f64::from(row_height);
+                let y = row_top - origin;
+                let near = y + f64::from(row_height) > -map_ahead && y < page + map_ahead;
+                if item.is_child_visible() != near {
+                    item.set_child_visible(near);
+                }
+                let imp = item.imp();
+                imp.parked.set(false);
+                let y = if scale > 0.0 {
+                    ((row_top * f64::from(scale)).round() / f64::from(scale)) as f32
+                } else {
+                    row_top as f32
+                };
+                imp.placed.set((y, row_height as f32));
+                if !near {
+                    continue;
+                }
+                range = Some((range.map_or(index, |(first, _)| first), index + 1));
+                if imp.laid_out.replace(Some((lane, row_height))) != Some((lane, row_height)) {
+                    allocated += 1;
+                }
+                let transform = gsk::Transform::new().translate(&graphene::Point::new(x, y));
+                item.allocate(lane, row_height, -1, Some(transform));
+            }
+            self.near.set(range.unwrap_or((0, 0)));
+            self.add_stats(|stats| stats.allocated += allocated);
+        }
+
+        /// Gives the mapped rows the places they have: one of them asked
+        /// for a layout of its own content.
+        pub(super) fn allocate_near(&self) {
+            if self.place_pending.get() {
+                self.place_rows();
+                return;
+            }
+            let Some((_, lane, ..)) = self.place_key.get() else {
+                return;
+            };
+            let (first, last) = self.near.get();
+            let near: Vec<HistoryListItem> = {
+                let rows = self.rows.borrow();
+                rows.get(first..last.min(rows.len())).map(<[_]>::to_vec).unwrap_or_default()
+            };
+            let x = self.place_x.get();
+            for item in near {
+                let (y, height) = item.imp().placed.get();
+                let transform = gsk::Transform::new().translate(&graphene::Point::new(x, y));
+                item.allocate(lane, height as i32, -1, Some(transform));
+            }
+        }
+
+        /// Between two frames: the rows that have come near the view are
+        /// made ready, so that the frame that shows them finds their
+        /// picture. See `prepare_rows`.
+        fn prepare_near(&self) {
+            let (Some(canvas), Some(key), Some(outer)) = (self.canvas.get(), self.place_key.get(), self.outer()) else {
+                return;
+            };
+            if !prepare_rows() || self.place_pending.get() || !self.obj().is_mapped() {
+                return;
+            }
+            if key.0 != self.window.borrow().serial() {
+                return;
+            }
+            // What this leaves over is for the next layout.
+            self.step_near(canvas, outer.value(), f64::from(key.3), key.1, true);
+        }
+
+        /// Draws a row that was just mapped, out of any frame: its nodes
+        /// are there when the canvas next asks, and marked unless the view
+        /// flies past (see `mark_rested`).
+        fn draw_ahead(&self, canvas: &HistoryCanvas, item: &HistoryListItem) {
+            let draw = || {
+                let scratch = gtk::Snapshot::new();
+                canvas.snapshot_child(item, &scratch);
+            };
+            draw();
+            if !row_cache() || self.speed.get() > MARK_MAX_SPEED {
+                return;
+            }
+            let scale = self
+                .obj()
+                .native()
+                .and_then(|native| native.surface())
+                .map_or(1.0, |surface| surface.scale()) as f32;
+            let content = item.imp().live.borrow().clone();
+            if let Some(content) = content
+                && item.imp().marked.borrow().is_none()
+            {
+                self.mark_item(item, content, scale);
+                if item.imp().marked.borrow().is_some() {
+                    draw();
+                }
+            }
+        }
+
+        /// Follows the view with the mapped rows, by one row on each edge
+        /// at most. Returns `false` when that is not enough.
+        fn step_near(&self, canvas: &HistoryCanvas, value: f64, page: f64, lane: i32, prepare: bool) -> bool {
+            let (mut first, mut last) = self.near.get();
+            // Nothing in here changes the rows: a row that is mapped or
+            // placed does not reach the model.
+            let rows = self.rows.borrow();
+            if first >= last || last > rows.len() {
+                return rows.is_empty();
+            }
+            let origin = value.floor();
+            // Between frames a row is found before a frame would find it.
+            let unmap_ahead = page * (MAP_AHEAD_SCREENS + PREPARE_AHEAD_SCREENS);
+            let map_ahead = if prepare { unmap_ahead } else { page * MAP_AHEAD_SCREENS };
+            let within = |item: &HistoryListItem, ahead: f64| {
+                let (top, height) = item.imp().placed.get();
+                let y = f64::from(top) - origin;
+                y + f64::from(height) > -ahead && y < page + ahead
+            };
+            let x = self.place_x.get();
+            // The rows' own code runs when one is mapped: decided first,
+            // with nothing borrowed after.
+            let mut enough = true;
+            let mut shown: [Option<HistoryListItem>; 2] = [None, None];
+            let mut hidden: [Option<HistoryListItem>; 2] = [None, None];
+            if first > 0 && within(&rows[first - 1], map_ahead) {
+                first -= 1;
+                shown[0] = Some(rows[first].clone());
+                enough &= !(first > 0 && within(&rows[first - 1], map_ahead));
+            }
+            if last < rows.len() && within(&rows[last], map_ahead) {
+                shown[1] = Some(rows[last].clone());
+                last += 1;
+                enough &= !(last < rows.len() && within(&rows[last], map_ahead));
+            }
+            // A row that goes changes the canvas' picture as one that comes
+            // does: together with one, unless it is far out by now.
+            let slack = if shown.iter().any(Option::is_some) { UNMAP_SLACK } else { 4.0 * UNMAP_SLACK };
+            if last - first > 1 && !within(&rows[first], unmap_ahead + slack) {
+                hidden[0] = Some(rows[first].clone());
+                first += 1;
+            }
+            if last - first > 1 && !within(&rows[last - 1], unmap_ahead + slack) {
+                last -= 1;
+                hidden[1] = Some(rows[last].clone());
+            }
+            self.near.set((first, last));
+            // A view that jumped has none of its rows among the mapped.
+            let covered = within(&rows[first], 0.0) || within(&rows[last - 1], 0.0) || {
+                let (top, _) = rows[first].imp().placed.get();
+                let (bottom, height) = rows[last - 1].imp().placed.get();
+                f64::from(top) <= origin && f64::from(bottom + height) >= origin + page
+            };
+            drop(rows);
+            for item in shown.into_iter().flatten() {
+                let imp = item.imp();
+                let (y, height) = imp.placed.get();
+                let height = height as i32;
+                item.set_child_visible(true);
+                if imp.laid_out.replace(Some((lane, height))) != Some((lane, height)) {
+                    self.add_stats(|stats| stats.allocated += 1);
+                }
+                let transform = gsk::Transform::new().translate(&graphene::Point::new(x, y));
+                item.allocate(lane, height, -1, Some(transform));
+                canvas.queue_draw();
+                if prepare {
+                    self.draw_ahead(canvas, &item);
+                }
+            }
+            for item in hidden.into_iter().flatten() {
+                item.set_child_visible(false);
+                canvas.queue_draw();
+            }
+            enough && covered
+        }
+
+        /// The canvas' picture: every mapped row. The renderer leaves out
+        /// the ones outside the view; the picture stays the same while the
+        /// view moves over them.
+        pub(super) fn snapshot_rows(&self, canvas: &gtk::Widget, snapshot: &gtk::Snapshot) {
+            self.canvas_draws.set(self.canvas_draws.get() + 1);
+            for item in self.rows.borrow().iter() {
+                if item.is_child_visible() {
+                    canvas.snapshot_child(item, snapshot);
+                }
+            }
+        }
+
         pub(super) fn outer(&self) -> Option<gtk::Adjustment> {
             self.vadjustment
                 .borrow()
@@ -860,7 +1230,6 @@ mod imp {
             let model = self.model.borrow().as_ref().map(|(model, _)| model.clone())?;
             let object = model.item(position)?;
             let kind = RowKind::of(&object);
-            let obj = self.obj();
 
             let start = glib::monotonic_time();
             let pooled = from_pool.then(|| self.take_pooled(kind)).flatten();
@@ -869,7 +1238,7 @@ mod imp {
                 let item = HistoryListItem::new();
                 item.set_child_visible(false);
                 // Always the last child: see the module documentation.
-                item.insert_before(&*obj, gtk::Widget::NONE);
+                item.insert_before(&self.host(), gtk::Widget::NONE);
                 item
             });
             item.imp().laid_out.set(None);
@@ -944,7 +1313,7 @@ mod imp {
             // Behind every other child, so that the order of the hidden
             // rows is the order they are taken in.
             if item.next_sibling().is_some() {
-                item.insert_before(&*self.obj(), gtk::Widget::NONE);
+                item.insert_before(&self.host(), gtk::Widget::NONE);
             }
             item.set_visible(false);
             hidden.push_back(item);
@@ -1053,21 +1422,26 @@ mod imp {
                     let Some((item, height)) = self.realise(position) else {
                         return false;
                     };
-                    self.rows.borrow_mut().insert(0, item);
+                    let before = self.edge_before(Side::Above);
+                    self.rows.borrow_mut().insert(0, item.clone());
                     self.window.borrow_mut().push_front(height);
+                    self.edge_after(before, Side::Above, Some(&item));
                 }
                 Side::Below => {
                     let Some((item, height)) = self.realise(position) else {
                         return false;
                     };
-                    self.rows.borrow_mut().push(item);
+                    let before = self.edge_before(Side::Below);
+                    self.rows.borrow_mut().push(item.clone());
                     self.window.borrow_mut().push_back(height);
+                    self.edge_after(before, Side::Below, Some(&item));
                 }
             }
             true
         }
 
         fn drop_side(&self, side: Side) {
+            let before = self.edge_before(side);
             let item = match side {
                 Side::Above => {
                     self.window.borrow_mut().pop_front();
@@ -1078,7 +1452,61 @@ mod imp {
                     self.rows.borrow_mut().pop().unwrap()
                 }
             };
+            self.edge_after(before, side, None);
             self.recycle(item);
+        }
+
+        /// What `edge_after` needs from before a row comes or goes on
+        /// `side` of the window: the geometry's serial and the far edge of
+        /// the rows, which stays where it is when no other row moves.
+        fn edge_before(&self, side: Side) -> (u64, f64) {
+            let window = self.window.borrow();
+            let far = match side {
+                Side::Above => window.upper(),
+                Side::Below => window.lower(),
+            };
+            (window.serial(), far)
+        }
+
+        /// A row came (`added`) or went on `side` of the window. When the
+        /// other rows are where they were, their places on the canvas hold:
+        /// the new row gets its place, and the next layout has nothing to
+        /// go through.
+        fn edge_after(&self, before: (u64, f64), side: Side, added: Option<&HistoryListItem>) {
+            let Some(key) = self.place_key.get() else {
+                return;
+            };
+            if self.canvas.get().is_none() {
+                return;
+            }
+            let window = self.window.borrow();
+            let far = match side {
+                Side::Above => window.upper(),
+                Side::Below => window.lower(),
+            };
+            let (first, last) = self.near.get();
+            let len = (window.end() - window.start()) as usize;
+            let near = match (side, added.is_some()) {
+                (Side::Above, true) => Some((first + 1, last + 1)),
+                (Side::Above, false) => (first > 0).then(|| (first - 1, last - 1)),
+                (Side::Below, true) => Some((first, last)),
+                (Side::Below, false) => (last <= len).then_some((first, last)),
+            };
+            let (Some(near), true) = (near, key.0 == before.0 && far == before.1 && first < last) else {
+                // The next layout places every row.
+                self.place_key.set(None);
+                return;
+            };
+            if let Some(item) = added {
+                let index = if side == Side::Above { 0 } else { len - 1 };
+                let top = window.row_top(index);
+                let scale = f64::from(f32::from_bits(key.4));
+                let y = if scale > 0.0 { ((top * scale).round() / scale) as f32 } else { top as f32 };
+                item.imp().placed.set((y, window.height(index) as f32));
+                item.imp().parked.set(false);
+            }
+            self.near.set(near);
+            self.place_key.set(Some((window.serial(), key.1, key.2, key.3, key.4, key.5)));
         }
 
         fn drop_all(&self) {
@@ -1333,13 +1761,6 @@ mod imp {
 
             // Rows are laid out on whole pixels, as the list view did.
             let origin = value.floor();
-            let rows = self.rows.borrow().clone();
-            let heights: Vec<i32> = {
-                let window = self.window.borrow();
-                (0..rows.len()).map(|index| window.height(index)).collect()
-            };
-            let mut top = self.window.borrow().lower();
-            let map_ahead = page * MAP_AHEAD_SCREENS;
             // The device pixel grid, when logical pixels are not on it:
             // the scale, and where the list is on the surface.
             let grid = row_cache()
@@ -1366,6 +1787,60 @@ mod imp {
                     };
                     Some((scale as f32, origin.0, origin.1))
                 });
+            if let Some(canvas) = self.canvas.get() {
+                let (scale, left, list_top) = grid.unwrap_or((0.0, 0.0, 0.0));
+                // The canvas' origin is the origin of the content
+                // coordinates, on a device pixel.
+                let shift = if scale > 0.0 {
+                    let scale = f64::from(scale);
+                    (((f64::from(list_top) - origin) * scale).round() / scale - f64::from(list_top)) as f32
+                } else {
+                    -origin as f32
+                };
+                self.canvas_shift.set(shift);
+                let serial = self.window.borrow().serial();
+                let key: PlaceKey = (serial, lane, x, height, scale.to_bits(), left.to_bits());
+                self.placed_at.set(value);
+                self.layouts.set(self.layouts.get() + 1);
+                let why = match self.place_key.get() {
+                    None => 0,
+                    Some(old) if old.0 != key.0 => 1,
+                    Some(old) if old != key => 2,
+                    Some(_) => 3,
+                };
+                if self.place_key.get() != Some(key) || !self.step_near(canvas, value, page, lane, false) {
+                    let mut reasons = self.place_reasons.get();
+                    reasons[why] += 1;
+                    self.place_reasons.set(reasons);
+                    self.place_key.set(Some(key));
+                    self.place_pending.set(true);
+                    canvas.queue_draw();
+                }
+                let transform = gsk::Transform::new().translate(&graphene::Point::new(0.0, shift));
+                canvas.allocate(width, height, -1, Some(transform));
+                if self.place_pending.get() {
+                    self.place_rows();
+                }
+                let at_edge = {
+                    let window = self.window.borrow();
+                    (window.unrealised_above() > 0 && value <= window.lower() + 0.5)
+                        || (window.unrealised_below() > 0 && value + page >= window.upper() - 0.5)
+                };
+                if at_edge {
+                    self.edge_frames.set(self.edge_frames.get() + 1);
+                }
+                let elapsed = glib::monotonic_time() - started;
+                self.add_stats(|stats| stats.allocate_us += elapsed);
+                self.ensure_tick();
+                return;
+            }
+            let rows = self.rows.borrow().clone();
+            let heights: Vec<i32> = {
+                let window = self.window.borrow();
+                (0..rows.len()).map(|index| window.height(index)).collect()
+            };
+            let mut top = self.window.borrow().lower();
+            let map_ahead = page * MAP_AHEAD_SCREENS;
             let mut allocated = 0;
             for (item, row_height) in rows.iter().zip(heights) {
                 let y = top - origin;
@@ -1534,28 +2009,35 @@ mod imp {
                     waiting = true;
                     continue;
                 }
-                let bounds = content.bounds();
-                if bounds.width() * scale * bounds.height() * scale > mark_max_pixels() {
-                    // Too large as a whole: its parts that are not.
-                    let parts = mark_parts()
-                        .then(|| crate::utils::render_node::mark_parts(&content, scale, mark_max_pixels()))
-                        .flatten();
-                    match parts {
-                        Some(mark) => {
-                            imp.marked.replace(Some(Marked { content, mark }));
-                            item.queue_draw();
-                            self.part_marks.set(self.part_marks.get() + 1);
-                        }
-                        None => imp.plain.set(true),
-                    }
-                    continue;
-                }
-                let mark = gsk::DebugNode::new(&content, CACHE_MARK.into()).upcast();
-                imp.marked.replace(Some(Marked { content, mark }));
-                item.queue_draw();
-                self.marks.set(self.marks.get() + 1);
+                self.mark_item(item, content, scale);
             }
             waiting
+        }
+
+        /// Marks `item`, whose content is `content`: as a whole, by its
+        /// parts when it is too large for one image, or as not to be marked.
+        fn mark_item(&self, item: &HistoryListItem, content: gsk::RenderNode, scale: f32) {
+            let imp = item.imp();
+            let bounds = content.bounds();
+            if bounds.width() * scale * bounds.height() * scale > mark_max_pixels() {
+                // Too large as a whole: its parts that are not.
+                let parts = mark_parts()
+                    .then(|| crate::utils::render_node::mark_parts(&content, scale, mark_max_pixels()))
+                    .flatten();
+                match parts {
+                    Some(mark) => {
+                        imp.marked.replace(Some(Marked { content, mark }));
+                        item.queue_draw();
+                        self.part_marks.set(self.part_marks.get() + 1);
+                    }
+                    None => imp.plain.set(true),
+                }
+                return;
+            }
+            let mark = gsk::DebugNode::new(&content, CACHE_MARK.into()).upcast();
+            imp.marked.replace(Some(Marked { content, mark }));
+            item.queue_draw();
+            self.marks.set(self.marks.get() + 1);
         }
 
         // ---- per-frame work ----
@@ -1631,6 +2113,7 @@ mod imp {
                         // Done a millisecond before the next frame is due;
                         // one row whatever the time, or a slow frame would
                         // leave the list without rows for good.
+                        imp.prepare_near();
                         let left = due - FRAME_MARGIN_US - glib::monotonic_time();
                         imp.maintain(left.clamp(0, budget_between_frames()));
                         glib::ControlFlow::Break
@@ -1842,6 +2325,34 @@ impl HistoryList {
     }
 
     /// Calls `f` for every realised row with the height it was measured at.
+    /// Calls `f` with every row that has a part in the viewport, the y of
+    /// its top there and its height: what [`Self::row_bounds`] gives, for
+    /// all of them in one pass.
+    pub(crate) fn for_each_row_in_view(&self, mut f: impl FnMut(&ui::ChatHistoryRow, f64, f64)) {
+        let imp = self.imp();
+        let in_view: Vec<(HistoryListItem, f64, f64)> = {
+            let window = imp.window.borrow();
+            let value = imp.outer().map_or_else(|| window.value(), |outer| outer.value());
+            let origin = value.floor();
+            let page = window.page();
+            let mut top = window.lower() - origin;
+            imp.rows
+                .borrow()
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| {
+                    let height = f64::from(window.height(index));
+                    let y = top;
+                    top += height;
+                    (y + height > 0.0 && y < page).then(|| (item.clone(), y, height))
+                })
+                .collect()
+        };
+        for (item, y, height) in in_view {
+            f(item.row(), y, height);
+        }
+    }
+
     pub(crate) fn for_each_row_height(&self, mut f: impl FnMut(&ui::ChatHistoryRow, i32)) {
         let imp = self.imp();
         let rows = imp.rows.borrow().clone();
@@ -1891,12 +2402,14 @@ impl HistoryList {
         {
             let (width, height) = (self.width() as f32, self.height() as f32);
             let (mut hit, mut missed, mut parked) = (0, 0, 0);
+            // A row's place is on the canvas when there is one.
+            let shift = if imp.canvas.get().is_some() { imp.canvas_shift.get() } else { 0.0 };
             for item in rows.iter().filter(|item| item.is_child_visible()) {
                 if item.imp().parked.get() {
                     parked += 1;
                 }
                 let (top, row_height) = item.imp().placed.get();
-                let middle = top + row_height / 2.0;
+                let middle = top + shift + row_height / 2.0;
                 if middle < 0.0 || middle >= height {
                     continue;
                 }
@@ -1908,7 +2421,14 @@ impl HistoryList {
                     missed += 1;
                 }
             }
-            let _ = writeln!(out, "taps: rows hit={hit} missed={missed} parked={parked}");
+            let _ = writeln!(
+                out,
+                "taps: rows hit={hit} missed={missed} parked={parked} layouts={} placements={} {:?} canvas_draws={}",
+                imp.layouts.get(),
+                imp.placements.get(),
+                imp.place_reasons.get(),
+                imp.canvas_draws.get()
+            );
         }
         let _ = writeln!(
             out,
