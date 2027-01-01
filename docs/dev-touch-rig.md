@@ -175,6 +175,14 @@ release.
 | `PAPER_PLANE_HISTORY_PREPARE` | on | `0`: a row that comes near the view is mapped and first drawn in a frame, and marked after it has rested; on, between two frames and at once (with the canvas only) |
 | `PP_GTK_PATCHES_OFF=0017` | on | with it: the canvas and scroll bar sliders are moved as any widget, and every ancestor is drawn again in every frame of a scroll |
 | `PP_GTK_LIVE_COUNT` | off | `N`: after every N moves of such widgets, a line `pp-live moved=… no-node=… widget-drawn=… parent-drawn=… not-found=… left-bounds=…` on stderr |
+| `PAPER_PLANE_HISTORY_POOL_OTHER` | on | `0`: the spacer row is dropped when it leaves the window and made anew (each changes the canvas' children: 20–26 ms of style validation on the phone) |
+| `PAPER_PLANE_HISTORY_KEEP` | on | `0`: a row that leaves the band the canvas draws is unmapped, and drawn and imaged anew when the view comes back |
+| `PAPER_PLANE_HISTORY_BAKE` | on | `0`: the image of a marked row is made in the frame that first shows it, and rows are not marked in a fling (needs GTK patch 0019) |
+| `PAPER_PLANE_HISTORY_SETTLE` | on | `0`: the frame after a row was bound validates its styles and lays out from the window down (needs GTK patch 0020) |
+| `PAPER_PLANE_HISTORY_BAND` | on | `0`: one row a turn is made ready between frames, and a frame maps rows a screen ahead itself |
+| `PP_GTK_PATCHES_OFF=0019,0020` | on | with it: no images between frames, no settling of a row |
+| `PAPER_PLANE_HISTORY_FRAME_LOG` | off | `1`: lines `pp-hist t=… layout_us=… placed=… shown=… hidden=… canvas_draws=… canvas_us=… row_draws=kept/lost/new/same row_us=…` for frames in which the history did more than move, `pp-children t=… new\|unparent-other\|unparent-full\|rest\|wake`, and from a bench `pp-work t=… us=… update_us=… layout_us=…` for frames over 4 ms |
+| `PP_GTK_FRAME_SLOW` | off | `US` (with `PP_GTK_FRAME_TIMES`): a line `pp-frame-slow …` with the stages of every frame drawn for longer (GTK patch 0018) |
 | `PAPER_PLANE_HISTORY_AHEAD` | 4 | screens of rows kept realised on each side of the viewport |
 | `PAPER_PLANE_HISTORY_SPARES` | on | `0`: no hidden resting rows and no rows made ahead while the view rests (to measure what they give) |
 | `PAPER_PLANE_HISTORY_COST_LOG` | | a file with one line per realised row: `kind pooled|new create_us bind_us measure_us` |

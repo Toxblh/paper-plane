@@ -215,8 +215,53 @@ Nothing here touches system libraries. Where they are used:
   the parent's clip made the snapshot drop the clip (rows were drawn over
   the header), and an invalidated area one pixel larger than the list
   drew the bars next to it again in every frame (three passes for one).
+- `0018-gpu-slow-frames.patch`: for finding what a slow frame did, not a
+  change of behaviour. `PP_GTK_FRAME_SLOW=US` (with `PP_GTK_FRAME_TIMES`
+  of `0011` on) prints a line for every frame whose drawing took longer:
+  `pp-frame-slow t=… draw_us=… <time passed per stage> on_cpu_us=… ops=…
+  passes=… loads=… images=… image_px=…`, `t` being the monotonic time the
+  frame began at and `images` the images `0008` made in it. The tables of
+  the eighth round in `docs/perf-scroll-frame.md` are made of these lines.
+- `0019-gpu-images-between-frames.patch`: `0008` makes the image of a
+  marked node in the frame that first shows it, which draws the node twice
+  over (1 to 3 ms more on the phone), so the history did not mark rows in
+  a fling at all. A renderer with this patch has the data `pp-bake` on
+  itself, and `gsk_renderer_render_texture` of a debug node named
+  `pp-bake` makes no texture (it returns `NULL`): the marked nodes below
+  its child get their images in a frame of their own that shows nothing
+  and that nobody waits for. The child is a debug node named `pp-row`,
+  which frames draw too: from it the renderer knows the colour state, the
+  scale and where between the device pixels rows lie; on the way down to
+  the marked nodes only containers, clips, debug nodes and translations
+  are followed. Nothing is made when all frames of the renderer are busy;
+  the frame that shows the node makes the image then. Predicted for a
+  fling through a text chat: operations 68 → 38 a frame, p50 4.1 → 3.0 ms,
+  frames over 4 ms 420 → 120 of 850. Measured: operations 35, p50 3.2 ms,
+  frames over 4 ms 312 (what kept them over 4 ms was the layout after a
+  row is bound, see `0020`); in the picture channel 245 → 113. A first
+  version took the place between the pixels from the last marked node a
+  frame had drawn: the parts of a large row lie elsewhere, and a photo
+  came out shifted by a fraction of a pixel (19 % of the colour values of
+  a screenshot differed, by up to 152); with `pp-row` it is 0.1–0.4 %, by
+  at most 2.
+- `0020-widget-settle-between-frames.patch`: a list row that is given its
+  content between two frames asked for a new size, and the next frame
+  validated its styles (1.1 ms on the phone) and measured and laid out
+  every widget from the window down (1.7 ms), for a row that is not shown
+  yet: four frames in ten of a fling. A widget with the data
+  `pp-resize-stop` keeps requests for a new size or layout (its own and
+  those from below) to itself; the action `pp.settle`, which no widget
+  has, validates the styles of the widget and of everything below it at
+  once (`gtk_widget_activate_action` returns true for it, false on a GTK
+  without the patch). The history sets the data on a row, binds it, settles
+  it, measures and allocates it, and takes the data off. Predicted: frames
+  over 4 ms in a text fling 313 → 60. Measured: by the renderer's own clock
+  (layout and drawing) 129 → 20; by the bench (everything between the
+  start of a frame and its end) 313 → 283, p95 7.9 → 5.5 ms, mean 4.0 →
+  3.4 ms: the time before the drawing fell from 3.5 to 1.7 ms, and the
+  frames were still over 4 ms by their drawing.
 
-`0005`–`0010`, `0012`, `0013`, `0015`, `0016` and `0017` each read the environment once: `PP_GTK_PATCHES_OFF` with the
+`0005`–`0010`, `0012`, `0013`, `0015`, `0016`, `0017`, `0019` and `0020` each read the environment once: `PP_GTK_PATCHES_OFF` with the
 patch's number in it (`PP_GTK_PATCHES_OFF="0006 0007"`) gives the old code
 path, for A/B on one build. One exception: the leaked font reference that
 `0006` drops stays dropped, and without the leak GTK reloads fonts more
@@ -252,6 +297,14 @@ suite runs at scale 1, where `0015` does nothing, and has no on-screen
 keyboard for `0013`: for those two it only says that the rest is left
 alone. What `0015` and `0016` do to the chat list was looked at on the
 phone (screenshots after a scroll, see `docs/perf-scroll-frame.md`).
+With `0018`–`0020`: the same result for every one of the 9296 tests with
+`PP_GTK_PATCHES_OFF=0019,0020` and without (8729 pass). A first run had
+four tests crash that pass without the patches (`empty-debug`, GL and
+Vulkan): a debug node without a message, which `0019` compared as a
+string; fixed, and the run repeated. The suite has no node named
+`pp-bake` or `pp-row` and no widget with `pp-resize-stop`, so for what the
+patches do it says nothing; that was compared on the phone (screenshots
+with and without, see the eighth round in `docs/perf-scroll-frame.md`).
 
 Tried and not kept:
 

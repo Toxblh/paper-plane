@@ -1918,6 +1918,8 @@ impl Application {
             let work = run.borrow().work.clone();
             let over_phase = run.borrow().over_phase.clone();
             let began = Rc::new(Cell::new(None::<std::time::Instant>));
+            let began_at = Rc::new(Cell::new(0i64));
+            let log_frames = std::env::var_os("PAPER_PLANE_HISTORY_FRAME_LOG").is_some_and(|value| value != "0");
             // Where the frame was after its update and after its layout.
             let marks = Rc::new(Cell::new((0.0f64, 0.0f64)));
             let since = |began: &Cell<Option<std::time::Instant>>| {
@@ -1936,8 +1938,11 @@ impl Application {
                     }
                 }),
                 clock.connect_before_paint({
-                    let began = began.clone();
-                    move |_| began.set(Some(std::time::Instant::now()))
+                    let (began, began_at) = (began.clone(), began_at.clone());
+                    move |_| {
+                        began.set(Some(std::time::Instant::now()));
+                        began_at.set(glib::monotonic_time());
+                    }
                 }),
                 clock.connect_after_paint(move |_| {
                     if let Some(began) = began.take() {
@@ -1946,6 +1951,18 @@ impl Application {
                         if ms > utils::frame_stats::BUDGET_MS {
                             // Before the drawing, or the drawing.
                             let before = marks.get().1;
+                            // `PAPER_PLANE_HISTORY_FRAME_LOG=1`: when the
+                            // frame began (monotonic, µs), for a profile
+                            // of the frames over the budget alone.
+                            if log_frames {
+                                eprintln!(
+                                    "pp-work t={} us={:.0} update_us={:.0} layout_us={:.0}",
+                                    began_at.get(),
+                                    ms * 1000.0,
+                                    marks.get().0 * 1000.0,
+                                    before * 1000.0
+                                );
+                            }
                             let mut counts = over_phase.get();
                             counts[usize::from(ms - before > before)] += 1;
                             over_phase.set(counts);
@@ -2507,7 +2524,7 @@ fn is_clickable(widget: &gtk::Widget) -> bool {
         || widget.is::<gtk::MenuButton>()
         || matches!(
             widget.type_().name(),
-            "GtkListItemWidget" | "GtkModelButton" | "AdwTabButton" | "GtkColumnViewRowWidget"
+            "GtkListItemWidget" | "GtkModelButton" | "AdwTabButton" | "GtkColumnViewRowWidget" | "PaplSidebarChatCell"
         )
 }
 

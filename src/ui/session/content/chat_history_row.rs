@@ -429,8 +429,12 @@ impl ChatHistoryRow {
         {
             prev.disconnect(handler);
         }
-        let spacer = ChatSpacer::new();
-        self.set_child(Some(&spacer));
+        // A row from the pool that held a spacer before keeps it.
+        let spacer = self.child().and_downcast::<ChatSpacer>().unwrap_or_else(|| {
+            let spacer = ChatSpacer::new();
+            self.set_child(Some(&spacer));
+            spacer
+        });
         self.imp().spacer.replace(Some(spacer));
         self.apply_spacer_slack(item);
         let handler = item.connect_notify_local(

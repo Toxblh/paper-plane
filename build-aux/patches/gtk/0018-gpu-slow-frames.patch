@@ -1,0 +1,102 @@
+diff --git a/gsk/gpu/gskgpuframe.c b/gsk/gpu/gskgpuframe.c
+--- a/gsk/gpu/gskgpuframe.c
++++ b/gsk/gpu/gskgpuframe.c
+@@ -821,8 +821,25 @@
+   gint64 sum_wall[PP_FRAME_TIME_N], sum_cpu[PP_FRAME_TIME_N];
+   gint64 total, total_max;
+   gsize frames, ops, passes, loads;
++  /* PP_GTK_FRAME_SLOW=US: a line for every frame whose drawing took
++   * longer, with its own stages (time passed), operations, passes,
++   * uploads, and the images made for marked nodes with their pixels */
++  gint64 slow;
++  gsize frame_ops, frame_passes, frame_loads, frame_images, frame_image_pixels;
+ } pp_frame_times = { -1, };
+ 
++void pp_frame_times_image (gsize pixels);
++
++void
++pp_frame_times_image (gsize pixels)
++{
++  if (!pp_frame_times.active)
++    return;
++
++  pp_frame_times.frame_images++;
++  pp_frame_times.frame_image_pixels += pixels;
++}
++
+ static gint64
+ pp_frame_times_cpu (void)
+ {
+@@ -841,11 +858,15 @@
+       pp_frame_times.every = every ? MAX (atoi (every), 0) : 0;
+       if (pp_frame_times.every == 1)
+         pp_frame_times.every = 120;
++      every = g_getenv ("PP_GTK_FRAME_SLOW");
++      pp_frame_times.slow = every ? atoi (every) : 0;
+     }
+   if (pp_frame_times.every == 0)
+     return;
+ 
+   pp_frame_times.active = TRUE;
++  pp_frame_times.frame_ops = pp_frame_times.frame_passes = pp_frame_times.frame_loads = 0;
++  pp_frame_times.frame_images = pp_frame_times.frame_image_pixels = 0;
+   memset (pp_frame_times.frame_stage_wall, 0, sizeof (pp_frame_times.frame_stage_wall));
+   memset (pp_frame_times.frame_stage_cpu, 0, sizeof (pp_frame_times.frame_stage_cpu));
+   pp_frame_times.wall = pp_frame_times.frame_wall = g_get_monotonic_time ();
+@@ -879,6 +900,9 @@
+   pp_frame_times.ops += ops;
+   pp_frame_times.passes += passes;
+   pp_frame_times.loads += loads;
++  pp_frame_times.frame_ops += ops;
++  pp_frame_times.frame_passes += passes;
++  pp_frame_times.frame_loads += loads;
+ }
+ 
+ void
+@@ -909,6 +933,26 @@
+   total = g_get_monotonic_time () - pp_frame_times.frame_wall;
+   pp_frame_times.total += total;
+   pp_frame_times.total_max = MAX (pp_frame_times.total_max, total);
++  if (pp_frame_times.slow > 0 && total > pp_frame_times.slow)
++    {
++      line = g_string_new (NULL);
++      g_string_append_printf (line, "pp-frame-slow t=%" G_GINT64_FORMAT " draw_us=%" G_GINT64_FORMAT,
++                              pp_frame_times.frame_wall, total);
++      for (i = 0; i < PP_FRAME_TIME_N; i++)
++        g_string_append_printf (line, " %s=%" G_GINT64_FORMAT, names[i], pp_frame_times.frame_stage_wall[i]);
++      {
++        gint64 on_cpu = 0;
++
++        for (i = 0; i < PP_FRAME_TIME_N; i++)
++          on_cpu += pp_frame_times.frame_stage_cpu[i];
++        g_string_append_printf (line, " on_cpu_us=%" G_GINT64_FORMAT, on_cpu);
++      }
++      g_string_append_printf (line, " ops=%zu passes=%zu loads=%zu images=%zu image_px=%zu",
++                              pp_frame_times.frame_ops, pp_frame_times.frame_passes, pp_frame_times.frame_loads,
++                              pp_frame_times.frame_images, pp_frame_times.frame_image_pixels);
++      g_printerr ("%s\n", line->str);
++      g_string_free (line, TRUE);
++    }
+   pp_frame_times.frames++;
+   if (pp_frame_times.frames < pp_frame_times.every)
+     return;
+diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
+--- a/gsk/gpu/gskgpunodeprocessor.c
++++ b/gsk/gpu/gskgpunodeprocessor.c
+@@ -3659,6 +3659,8 @@
+   gpointer key;
+ } PpCachedNode;
+ 
++void pp_frame_times_image (gsize pixels);
++
+ static gboolean
+ pp_node_cache_enabled (void)
+ {
+@@ -3834,6 +3836,7 @@
+       entry->key = key;
+       ((GskGpuCached *) entry)->pixels = gsk_gpu_image_get_width (image) * gsk_gpu_image_get_height (image);
+       g_hash_table_insert (table, key, entry);
++      pp_frame_times_image (((GskGpuCached *) entry)->pixels);
+       gsk_gpu_cached_use ((GskGpuCached *) entry);
+       pp_node_cache_trim (table, (GskGpuCached *) entry);
+     }

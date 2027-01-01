@@ -167,6 +167,27 @@ fn prepare_rows() -> bool {
 /// the view, the time between two frames does: see `prepare_rows`.
 const PREPARE_AHEAD_SCREENS: f64 = 0.25;
 
+/// How far beyond the view a frame itself maps a row that the time
+/// between frames has not reached, in pixels.
+const FRAME_MAP_AHEAD: f64 = 96.0;
+
+/// How much farther than `PREPARE_AHEAD_SCREENS` rows are made ready once
+/// one has come that near, in viewport heights, the most steps of that in
+/// one turn between frames, and the time one step is given (µs).
+///
+/// `PAPER_PLANE_HISTORY_BAND=0`: one row a turn, and a frame maps and
+/// unmaps rows a screen ahead itself, as before.
+const BAND_FILL_SCREENS: f64 = 0.5;
+const BAND_STEPS: usize = 8;
+const BAND_STEP_US: i64 = 2_500;
+
+fn band_batches() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        prepare_rows() && std::env::var_os("PAPER_PLANE_HISTORY_BAND").is_none_or(|value| value != "0")
+    })
+}
+
 /// How much farther than it is mapped at a row on the canvas is unmapped,
 /// so that a view that turns round does not map and unmap the same row.
 const UNMAP_SLACK: f64 = 96.0;
@@ -243,7 +264,17 @@ type PlaceKey = (u64, i32, i32, i32, u32, u32);
 #[derive(Debug)]
 pub(crate) struct Marked {
     content: gsk::RenderNode,
+    /// The marked nodes, in a node named `ROW`: what the row draws.
     mark: gsk::RenderNode,
+}
+
+impl Marked {
+    fn new(content: gsk::RenderNode, mark: &gsk::RenderNode) -> Self {
+        Self {
+            content,
+            mark: gsk::DebugNode::new(mark, ROW.into()).upcast(),
+        }
+    }
 }
 
 /// Where [`HistoryList::scroll_to`] puts an item.
@@ -332,6 +363,12 @@ mod item_imp {
         /// Off screen, drawn from images, and left where it was last
         /// placed: see `allocate`.
         pub(super) parked: Cell<bool>,
+        /// Out of the band of rows the canvas draws, but still mapped: see
+        /// `keep_rows`.
+        pub(super) kept: Cell<bool>,
+        /// The renderer was asked for the image of `marked` between two
+        /// frames: see `bake_between_frames`.
+        pub(super) baked: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -365,6 +402,7 @@ mod item_imp {
                 return;
             }
             let obj = self.obj();
+            let started = glib::monotonic_time();
             let content = gtk::Snapshot::new();
             obj.snapshot_child(&self.row, &content);
             let Some(node) = content.to_node() else {
@@ -380,17 +418,18 @@ mod item_imp {
                     // The same node as before, not one like it: that is
                     // what the renderer knows its image by.
                     snapshot.append_node(&marked.mark);
-                    super::count_item_draw(obj.upcast_ref(), 0);
+                    super::count_item_draw(obj.upcast_ref(), 0, started);
                     return;
                 }
             }
             let had_mark = self.marked.take().is_some();
+            self.baked.set(false);
             if !self.live.borrow().as_ref().is_some_and(same) {
                 self.live_since.set(glib::monotonic_time());
                 self.plain.set(false);
-                super::count_item_draw(obj.upcast_ref(), if had_mark { 1 } else { 2 });
+                super::count_item_draw(obj.upcast_ref(), if had_mark { 1 } else { 2 }, started);
             } else {
-                super::count_item_draw(obj.upcast_ref(), 3);
+                super::count_item_draw(obj.upcast_ref(), 3, started);
             }
             snapshot.append_node(&node);
             // Holding the node keeps its address from being used again.
@@ -402,14 +441,120 @@ mod item_imp {
     }
 }
 
+/// `PAPER_PLANE_HISTORY_FRAME_LOG=1`: a line on stderr for every frame in
+/// which the history did more than move, `pp-hist t=… layout_us=…
+/// placed=… shown=… hidden=… canvas_us=… row_draws=kept/lost/new/same
+/// row_us=…`; `t` is the monotonic time the layout began at, to be set
+/// against the lines of `PP_GTK_FRAME_SLOW`.
+fn frame_log() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_HISTORY_FRAME_LOG").is_some_and(|value| value != "0"))
+}
+
+/// `PAPER_PLANE_HISTORY_POOL_OTHER=0`: a row that holds neither a message
+/// nor an event (the spacer) is dropped when it leaves the window and made
+/// anew when it comes back, as before. Each of the two changes the list of
+/// the canvas' children, and GTK then walks the style nodes of every row:
+/// 20 to 26 ms on the phone, once per page of messages that lands.
+fn pool_other() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_HISTORY_POOL_OTHER").is_none_or(|value| value != "0"))
+}
+
+/// A row that leaves the band the canvas draws stays mapped, so that it
+/// keeps its render nodes and the renderer its image: unmapping a widget
+/// marks all of it for drawing again, and a view that comes back (people
+/// scroll back and forth all the time) then drew the row anew and made a
+/// new image of it, in the frame that showed it. A kept row costs one
+/// quad when it comes back. Only rows at rest are kept: one that drew
+/// something new in the last `MARK_REST_US` (an animation) is unmapped as
+/// before, and so stops. The renderer's cap on the images holds as it
+/// did. `PAPER_PLANE_HISTORY_KEEP=0` unmaps every row that leaves.
+fn keep_rows() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_HISTORY_KEEP").is_none_or(|value| value != "0"))
+}
+
+/// The image of a marked row is made between two frames, not in the frame
+/// that first shows the row: that frame drew the row into the image and
+/// then the image, 1 to 3 ms more than a frame that only moves, which is
+/// why rows were not marked in a fling at all and a fling drew every row
+/// as it is in every frame. The renderer makes the image when it is asked
+/// for a texture of a node named `BAKE` (GTK patch 0019, which says so
+/// with the data of the same name on the renderer; any other renderer is
+/// not asked). With it rows are marked at any speed.
+/// `PAPER_PLANE_HISTORY_BAKE=0`: images are made in frames, as before.
+fn bake_between_frames() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_HISTORY_BAKE").is_none_or(|value| value != "0"))
+}
+
+const BAKE: &str = "pp-bake";
+
+/// The name of the node around what a marked row draws: by it the
+/// renderer knows where between the device pixels the rows lie, which the
+/// images made between frames have to match.
+const ROW: &str = "pp-row";
+
+/// Rows whose images are made in one go between frames by `mark_rested`.
+const BAKES_PER_TURN: usize = 2;
+
+/// A row that is given its item between two frames is brought up to date
+/// there and then: its styles are validated and it is laid out at the
+/// size it was measured at, and meanwhile what it asks of its parents (a
+/// new size) stays with it. Without this the frame after every such row
+/// validated its styles (1.1 ms on the phone) and measured and laid out
+/// every widget from the window down to the list and the rows near the
+/// view (1.7 ms), for a row that is not even shown yet: four frames in ten
+/// of a fling. Needs GTK patch 0020 (the data `RESIZE_STOP` and the action
+/// `SETTLE`; on any other GTK the action is not known and nothing changes).
+/// `PAPER_PLANE_HISTORY_SETTLE=0`: as before.
+fn settle_rows() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAPER_PLANE_HISTORY_SETTLE").is_none_or(|value| value != "0"))
+}
+
+const RESIZE_STOP: &str = "pp-resize-stop";
+const SETTLE: &str = "pp.settle";
+
+/// For `frame_log`: something that changes the list of the canvas'
+/// children or which of them are visible, which sends GTK through the
+/// style nodes of all of them.
+fn log_children(what: &str) {
+    if frame_log() {
+        eprintln!("pp-children t={} {what}", glib::monotonic_time());
+    }
+}
+
+/// What the history did in one frame, for `frame_log`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FrameLog {
+    t: i64,
+    layout_us: i64,
+    placed: u32,
+    shown: u32,
+    hidden: u32,
+    canvas_draws: u32,
+    canvas_us: i64,
+    row_draws: [u32; 4],
+    row_us: i64,
+}
+
 /// Counts a row's drawing for `debug_state`: with its mark kept, with a
 /// mark lost to new content, new content without a mark, the same content
 /// still without one.
-fn count_item_draw(item: &gtk::Widget, kind: usize) {
+fn count_item_draw(item: &gtk::Widget, kind: usize, started: i64) {
     if let Some(list) = list_of(item) {
-        let mut draws = list.imp().item_draws.get();
+        let imp = list.imp();
+        let mut draws = imp.item_draws.get();
         draws[kind] += 1;
-        list.imp().item_draws.set(draws);
+        imp.item_draws.set(draws);
+        if frame_log() && !imp.ahead.get() {
+            let mut log = imp.frame_log.get();
+            log.row_draws[kind] += 1;
+            log.row_us += glib::monotonic_time() - started;
+            imp.frame_log.set(log);
+        }
     }
 }
 
@@ -497,10 +642,35 @@ impl HistoryListItem {
         &self.imp().row
     }
 
+    /// Whether the canvas draws this row: mapped, and not merely kept.
+    fn in_band(&self) -> bool {
+        self.is_child_visible() && !self.imp().kept.get()
+    }
+
+    /// Takes the row into the band the canvas draws, or out of it. A row
+    /// at rest that goes out stays mapped: see `keep_rows`.
+    fn set_in_band(&self, near: bool) {
+        let imp = self.imp();
+        if near {
+            imp.kept.set(false);
+            if !self.is_child_visible() {
+                self.set_child_visible(true);
+            }
+        } else if self.is_child_visible() && !imp.kept.get() {
+            let drawn = imp.marked.borrow().is_some() || imp.plain.get();
+            if keep_rows() && drawn && glib::monotonic_time() - imp.live_since.get() >= MARK_REST_US {
+                imp.kept.set(true);
+            } else {
+                self.set_child_visible(false);
+            }
+        }
+    }
+
     /// Forgets what the row drew: it is no longer shown.
     fn forget_picture(&self) {
         self.imp().live.take();
         self.imp().marked.take();
+        self.imp().baked.set(false);
         self.imp().plain.set(false);
     }
 }
@@ -546,6 +716,13 @@ mod imp {
         pub(super) pool_timer: RefCell<Option<glib::SourceId>>,
         /// When the view last moved (monotonic, µs).
         pub(super) moved_at: Cell<i64>,
+        /// Images asked for between frames, and what asking took (µs).
+        pub(super) bakes: Cell<(u32, i64)>,
+        /// Rows are being made ready up to `BAND_FILL_SCREENS`; rows that
+        /// came into or left the band so far; when the next frame is due.
+        pub(super) band_fill: Cell<bool>,
+        pub(super) band_steps: Cell<u32>,
+        pub(super) idle_due: Cell<i64>,
         /// The origin of the content coordinates is to be put on the top of
         /// the viewport at the next layout.
         pub(super) rebase: Cell<bool>,
@@ -601,6 +778,10 @@ mod imp {
         pub(super) canvas_cost: Cell<(i64, u32)>,
         /// See `count_item_draw`.
         pub(super) item_draws: Cell<[u32; 4]>,
+        /// See `frame_log`; and whether rows are being made ready between
+        /// two frames, which is not a frame's work.
+        pub(super) frame_log: Cell<FrameLog>,
+        pub(super) ahead: Cell<bool>,
     }
 
     impl Default for HistoryList {
@@ -625,6 +806,10 @@ mod imp {
                 fresh: Default::default(),
                 pool_timer: Default::default(),
                 moved_at: Default::default(),
+                bakes: Default::default(),
+                band_fill: Default::default(),
+                band_steps: Default::default(),
+                idle_due: Default::default(),
                 rebase: Default::default(),
                 rebase_timer: Default::default(),
                 pressed: Default::default(),
@@ -651,6 +836,8 @@ mod imp {
                 layouts: Default::default(),
                 place_reasons: Default::default(),
                 item_draws: Default::default(),
+                frame_log: Default::default(),
+                ahead: Default::default(),
                 canvas_cost: Default::default(),
             }
         }
@@ -875,6 +1062,11 @@ mod imp {
             };
             self.place_pending.set(false);
             self.placements.set(self.placements.get() + 1);
+            if frame_log() {
+                let mut log = self.frame_log.get();
+                log.placed += 1;
+                self.frame_log.set(log);
+            }
             let (scale, left) = (f32::from_bits(scale), f32::from_bits(left));
             let page = f64::from(height);
             let origin = self.placed_at.get().floor();
@@ -896,9 +1088,6 @@ mod imp {
                 top += f64::from(row_height);
                 let y = row_top - origin;
                 let near = y + f64::from(row_height) > -map_ahead && y < page + map_ahead;
-                if item.is_child_visible() != near {
-                    item.set_child_visible(near);
-                }
                 let imp = item.imp();
                 imp.parked.set(false);
                 let y = if scale > 0.0 {
@@ -906,6 +1095,13 @@ mod imp {
                 } else {
                     row_top as f32
                 };
+                // A kept row is not allocated again: it may stay only
+                // where it is, or a press could find it in another's place.
+                if !near && item.is_child_visible() && imp.placed.get() != (y, row_height as f32) {
+                    imp.kept.set(false);
+                    item.set_child_visible(false);
+                }
+                item.set_in_band(near);
                 imp.placed.set((y, row_height as f32));
                 if !near {
                     continue;
@@ -949,16 +1145,41 @@ mod imp {
         /// picture. See `prepare_rows`.
         fn prepare_near(&self) {
             let (Some(canvas), Some(key), Some(outer)) = (self.canvas.get(), self.place_key.get(), self.outer()) else {
+                self.band_fill.set(false);
                 return;
             };
-            if !prepare_rows() || self.place_pending.get() || !self.obj().is_mapped() {
+            if !prepare_rows()
+                || self.place_pending.get()
+                || !self.obj().is_mapped()
+                || key.0 != self.window.borrow().serial()
+            {
+                self.band_fill.set(false);
                 return;
             }
-            if key.0 != self.window.borrow().serial() {
+            // Several rows in one go, and then none for a while: every
+            // row that comes or goes makes the canvas put its picture
+            // together again in the next frame, so one row a turn did
+            // that in most frames of a fling.
+            if self.near_wanted() {
+                self.band_fill.set(true);
+            }
+            if !self.band_fill.get() {
                 return;
             }
-            // What this leaves over is for the next layout.
-            self.step_near(canvas, outer.value(), f64::from(key.3), key.1, true);
+            // What this leaves over is for the next turn, or the layout.
+            self.ahead.set(true);
+            for _ in 0..if band_batches() { BAND_STEPS } else { 1 } {
+                let before = self.band_steps.get();
+                self.step_near(canvas, outer.value(), f64::from(key.3), key.1, true);
+                if self.band_steps.get() == before {
+                    self.band_fill.set(false);
+                    break;
+                }
+                if glib::monotonic_time() > self.idle_due.get() - FRAME_MARGIN_US - BAND_STEP_US {
+                    break;
+                }
+            }
+            self.ahead.set(false);
         }
 
         /// Draws a row that was just mapped, out of any frame: its nodes
@@ -970,7 +1191,8 @@ mod imp {
                 canvas.snapshot_child(item, &scratch);
             };
             draw();
-            if !row_cache() || self.speed.get() > MARK_MAX_SPEED {
+            let renderer = self.baker();
+            if !row_cache() || (self.speed.get() > MARK_MAX_SPEED && renderer.is_none()) {
                 return;
             }
             let scale = self
@@ -987,6 +1209,52 @@ mod imp {
                     draw();
                 }
             }
+            if let Some(renderer) = renderer {
+                self.bake(&renderer, item);
+            }
+        }
+
+        /// The renderer, when it makes images between frames.
+        fn baker(&self) -> Option<gsk::Renderer> {
+            if !bake_between_frames() {
+                return None;
+            }
+            let renderer = self.obj().native()?.renderer()?;
+            // SAFETY: only whether the data is there is looked at.
+            let knows = unsafe { renderer.data::<u8>(BAKE).is_some() };
+            knows.then_some(renderer)
+        }
+
+        /// Has the image of a marked row made now, out of any frame.
+        fn bake(&self, renderer: &gsk::Renderer, item: &HistoryListItem) {
+            let imp = item.imp();
+            let Some(mark) = imp.marked.borrow().as_ref().map(|marked| marked.mark.clone()) else {
+                return;
+            };
+            if imp.baked.replace(true) {
+                return;
+            }
+            let started = glib::monotonic_time();
+            use glib::translate::ToGlibPtr;
+
+            let root = gsk::DebugNode::new(&mark, BAKE.into());
+            // SAFETY: the renderer and the node live through the call. A
+            // renderer with the data `BAKE` makes no texture of such a
+            // node and returns none.
+            unsafe {
+                let texture = gsk::ffi::gsk_renderer_render_texture(
+                    renderer.to_glib_none().0,
+                    root.upcast_ref().to_glib_none().0,
+                    std::ptr::null(),
+                );
+                if !texture.is_null() {
+                    glib::gobject_ffi::g_object_unref(texture.cast());
+                }
+            }
+            let mut bakes = self.bakes.get();
+            bakes.0 += 1;
+            bakes.1 += glib::monotonic_time() - started;
+            self.bakes.set(bakes);
         }
 
         /// Follows the view with the mapped rows, by one row on each edge
@@ -1001,8 +1269,21 @@ mod imp {
             }
             let origin = value.floor();
             // Between frames a row is found before a frame would find it.
-            let unmap_ahead = page * (MAP_AHEAD_SCREENS + PREPARE_AHEAD_SCREENS);
-            let map_ahead = if prepare { unmap_ahead } else { page * MAP_AHEAD_SCREENS };
+            let fill = if band_batches() { BAND_FILL_SCREENS } else { 0.0 };
+            let unmap_ahead = page * (MAP_AHEAD_SCREENS + PREPARE_AHEAD_SCREENS + fill);
+            // A frame maps only what it is about to show (a row costs its
+            // layout and its drawing then, 5 to 25 ms for a long one):
+            // the rest is for the time between frames.
+            let between = band_batches();
+            let map_ahead = if prepare {
+                unmap_ahead
+            } else if between {
+                FRAME_MAP_AHEAD
+            } else {
+                page * MAP_AHEAD_SCREENS
+            };
+            // What a frame cannot do without: the rows in the view.
+            let must = if prepare || !between { map_ahead } else { 0.0 };
             let within = |item: &HistoryListItem, ahead: f64| {
                 let (top, height) = item.imp().placed.get();
                 let y = f64::from(top) - origin;
@@ -1017,25 +1298,29 @@ mod imp {
             if first > 0 && within(&rows[first - 1], map_ahead) {
                 first -= 1;
                 shown[0] = Some(rows[first].clone());
-                enough &= !(first > 0 && within(&rows[first - 1], map_ahead));
+                enough &= !(first > 0 && within(&rows[first - 1], must));
             }
             if last < rows.len() && within(&rows[last], map_ahead) {
                 shown[1] = Some(rows[last].clone());
                 last += 1;
-                enough &= !(last < rows.len() && within(&rows[last], map_ahead));
+                enough &= !(last < rows.len() && within(&rows[last], must));
             }
             // A row that goes changes the canvas' picture as one that comes
             // does: together with one, unless it is far out by now.
             let slack = if shown.iter().any(Option::is_some) { UNMAP_SLACK } else { 4.0 * UNMAP_SLACK };
-            if last - first > 1 && !within(&rows[first], unmap_ahead + slack) {
+            // With rows made ready between frames a frame takes none away.
+            let hide = prepare || !between;
+            if hide && last - first > 1 && !within(&rows[first], unmap_ahead + slack) {
                 hidden[0] = Some(rows[first].clone());
                 first += 1;
             }
-            if last - first > 1 && !within(&rows[last - 1], unmap_ahead + slack) {
+            if hide && last - first > 1 && !within(&rows[last - 1], unmap_ahead + slack) {
                 last -= 1;
                 hidden[1] = Some(rows[last].clone());
             }
             self.near.set((first, last));
+            let changed = shown.iter().chain(hidden.iter()).flatten().count() as u32;
+            self.band_steps.set(self.band_steps.get() + changed);
             // A view that jumped has none of its rows among the mapped.
             let covered = within(&rows[first], 0.0) || within(&rows[last - 1], 0.0) || {
                 let (top, _) = rows[first].imp().placed.get();
@@ -1043,11 +1328,17 @@ mod imp {
                 f64::from(top) <= origin && f64::from(bottom + height) >= origin + page
             };
             drop(rows);
+            if frame_log() && !prepare {
+                let mut log = self.frame_log.get();
+                log.shown += shown.iter().flatten().count() as u32;
+                log.hidden += hidden.iter().flatten().count() as u32;
+                self.frame_log.set(log);
+            }
             for item in shown.into_iter().flatten() {
                 let imp = item.imp();
                 let (y, height) = imp.placed.get();
                 let height = height as i32;
-                item.set_child_visible(true);
+                item.set_in_band(true);
                 if imp.laid_out.replace(Some((lane, height))) != Some((lane, height)) {
                     self.add_stats(|stats| stats.allocated += 1);
                 }
@@ -1059,7 +1350,7 @@ mod imp {
                 }
             }
             for item in hidden.into_iter().flatten() {
-                item.set_child_visible(false);
+                item.set_in_band(false);
                 canvas.queue_draw();
             }
             enough && covered
@@ -1073,7 +1364,7 @@ mod imp {
             let start = glib::monotonic_time();
             let mut rows = 0;
             for item in self.rows.borrow().iter() {
-                if item.is_child_visible() {
+                if item.in_band() {
                     canvas.snapshot_child(item, snapshot);
                     rows += 1;
                 }
@@ -1082,6 +1373,12 @@ mod imp {
             cost.0 += glib::monotonic_time() - start;
             cost.1 += rows;
             self.canvas_cost.set(cost);
+            if frame_log() {
+                let mut log = self.frame_log.get();
+                log.canvas_draws += 1;
+                log.canvas_us += glib::monotonic_time() - start;
+                self.frame_log.set(log);
+            }
         }
 
         pub(super) fn outer(&self) -> Option<gtk::Adjustment> {
@@ -1273,6 +1570,7 @@ mod imp {
             let was_pooled = pooled.is_some();
             let item = pooled.unwrap_or_else(|| {
                 let item = HistoryListItem::new();
+                log_children("new");
                 item.set_child_visible(false);
                 // Always the last child: see the module documentation.
                 item.insert_before(&self.host(), gtk::Widget::NONE);
@@ -1281,12 +1579,26 @@ mod imp {
             item.imp().laid_out.set(None);
             let created = glib::monotonic_time();
 
+            let settle = settle_rows();
+            if settle {
+                // SAFETY: the data is only looked at for being there.
+                unsafe { item.set_data(RESIZE_STOP, true) };
+            }
             // The position first: binding the item looks at its neighbours.
             item.row().set_list_position(position, false);
             item.row().set_item(Some(object));
+            let settled = settle && item.activate_action(SETTLE, None).is_ok();
             let bound = glib::monotonic_time();
 
             let height = self.measure_item(&item);
+            if settled {
+                // Where it goes is not known yet; the size is.
+                item.allocate(self.lane.get().max(1), height, -1, None);
+            }
+            if settle {
+                // SAFETY: set above, as a `bool`.
+                unsafe { item.steal_data::<bool>(RESIZE_STOP) };
+            }
             let measured = glib::monotonic_time();
 
             if let Some(log) = self.cost_log.borrow().as_ref() {
@@ -1314,6 +1626,7 @@ mod imp {
             if item.is_child_visible() {
                 item.set_child_visible(false);
             }
+            item.imp().kept.set(false);
             item.forget_picture();
             item.row().unbind();
             // The classes the history puts on the list's rows.
@@ -1321,7 +1634,8 @@ mod imp {
                 item.remove_css_class(class);
             }
             let kind = item.row().kind();
-            if kind == RowKind::Other {
+            if kind == RowKind::Other && !pool_other() {
+                log_children("unparent-other");
                 item.unparent();
                 return;
             }
@@ -1344,9 +1658,11 @@ mod imp {
             let hidden = resting.entry(kind).or_default();
             if hidden.len() >= room || !spares() {
                 drop(resting);
+                log_children("unparent-full");
                 item.unparent();
                 return;
             }
+            log_children("rest");
             // Behind every other child, so that the order of the hidden
             // rows is the order they are taken in.
             if item.next_sibling().is_some() {
@@ -1367,6 +1683,7 @@ mod imp {
                 return Some(item);
             }
             let item = self.resting.borrow_mut().get_mut(&kind).and_then(VecDeque::pop_front)?;
+            log_children("wake");
             item.set_visible(true);
             Some(item)
         }
@@ -1707,6 +2024,26 @@ mod imp {
 
         fn allocate(&self, width: i32, height: i32) {
             let started = glib::monotonic_time();
+            if frame_log() {
+                let log = self.frame_log.replace(FrameLog { t: started, ..Default::default() });
+                if log.layout_us > 500 || log.placed + log.shown + log.hidden + log.canvas_draws > 0 {
+                    eprintln!(
+                        "pp-hist t={} layout_us={} placed={} shown={} hidden={} canvas_draws={} canvas_us={} row_draws={}/{}/{}/{} row_us={}",
+                        log.t,
+                        log.layout_us,
+                        log.placed,
+                        log.shown,
+                        log.hidden,
+                        log.canvas_draws,
+                        log.canvas_us,
+                        log.row_draws[0],
+                        log.row_draws[1],
+                        log.row_draws[2],
+                        log.row_draws[3],
+                        log.row_us,
+                    );
+                }
+            }
             let lane = width.clamp(1, LANE_WIDTH);
             let x = (width - lane) / 2;
             let page = f64::from(height);
@@ -1868,6 +2205,11 @@ mod imp {
                 }
                 let elapsed = glib::monotonic_time() - started;
                 self.add_stats(|stats| stats.allocate_us += elapsed);
+                if frame_log() {
+                    let mut log = self.frame_log.get();
+                    log.layout_us = elapsed;
+                    self.frame_log.set(log);
+                }
                 self.ensure_tick();
                 return;
             }
@@ -2029,14 +2371,30 @@ mod imp {
             // Not in a fling: a row's image is made in the frame that
             // first shows the marked row, which costs more than drawing
             // the row once, and a fling shows a row for a few frames.
-            if self.speed.get() > MARK_MAX_SPEED && now - self.moved_at.get() < MARK_REST_US {
+            let renderer = self.baker();
+            if renderer.is_none() && self.speed.get() > MARK_MAX_SPEED && now - self.moved_at.get() < MARK_REST_US {
                 return true;
             }
-            let rows = self.rows.borrow();
+            let rows = self.rows.borrow().clone();
             let mut waiting = false;
+            let mut bakes = 0;
             for item in rows.iter() {
                 let imp = item.imp();
-                if !item.is_child_visible() || imp.plain.get() || imp.marked.borrow().is_some() {
+                if !item.in_band() || imp.plain.get() {
+                    continue;
+                }
+                if imp.marked.borrow().is_some() {
+                    // A few at a time: a frame may be due.
+                    if let Some(renderer) = renderer.as_ref()
+                        && !imp.baked.get()
+                    {
+                        if bakes < BAKES_PER_TURN {
+                            self.bake(renderer, item);
+                            bakes += 1;
+                        } else {
+                            waiting = true;
+                        }
+                    }
                     continue;
                 }
                 let Some(content) = imp.live.borrow().clone() else {
@@ -2055,6 +2413,7 @@ mod imp {
         /// parts when it is too large for one image, or as not to be marked.
         fn mark_item(&self, item: &HistoryListItem, content: gsk::RenderNode, scale: f32) {
             let imp = item.imp();
+            imp.baked.set(false);
             let bounds = content.bounds();
             if bounds.width() * scale * bounds.height() * scale > mark_max_pixels() {
                 // Too large as a whole: its parts that are not.
@@ -2063,7 +2422,7 @@ mod imp {
                     .flatten();
                 match parts {
                     Some(mark) => {
-                        imp.marked.replace(Some(Marked { content, mark }));
+                        imp.marked.replace(Some(Marked::new(content, &mark)));
                         item.queue_draw();
                         self.part_marks.set(self.part_marks.get() + 1);
                     }
@@ -2072,7 +2431,7 @@ mod imp {
                 return;
             }
             let mark = gsk::DebugNode::new(&content, CACHE_MARK.into()).upcast();
-            imp.marked.replace(Some(Marked { content, mark }));
+            imp.marked.replace(Some(Marked::new(content, &mark)));
             item.queue_draw();
             self.marks.set(self.marks.get() + 1);
         }
@@ -2115,7 +2474,36 @@ mod imp {
             let busy = window.next_need(value, self.ahead_of(&window)).is_some()
                 || window.next_trim(value, self.keep_of(&window)).is_some();
             drop(window);
-            busy || !self.fresh.borrow().is_empty() || self.spare_wanted().is_some()
+            busy
+                || !self.fresh.borrow().is_empty()
+                || self.spare_wanted().is_some()
+                || self.band_fill.get()
+                || self.near_wanted()
+        }
+
+        /// Whether a row next to the mapped ones has come near enough to
+        /// be made ready between frames: see `prepare_near`.
+        fn near_wanted(&self) -> bool {
+            let (Some(_), Some(key), Some(outer)) = (self.canvas.get(), self.place_key.get(), self.outer()) else {
+                return false;
+            };
+            if !prepare_rows() || self.place_pending.get() {
+                return false;
+            }
+            let (first, last) = self.near.get();
+            let rows = self.rows.borrow();
+            if first >= last || last > rows.len() {
+                return false;
+            }
+            let page = f64::from(key.3);
+            let origin = outer.value().floor();
+            let ahead = page * (MAP_AHEAD_SCREENS + PREPARE_AHEAD_SCREENS);
+            let within = |item: &HistoryListItem| {
+                let (top, height) = item.imp().placed.get();
+                let y = f64::from(top) - origin;
+                y + f64::from(height) > -ahead && y < page + ahead
+            };
+            (first > 0 && within(&rows[first - 1])) || (last < rows.len() && within(&rows[last]))
         }
 
         fn ahead_of(&self, window: &Window) -> f64 {
@@ -2150,6 +2538,7 @@ mod imp {
                         // Done a millisecond before the next frame is due;
                         // one row whatever the time, or a slow frame would
                         // leave the list without rows for good.
+                        imp.idle_due.set(due);
                         imp.prepare_near();
                         let left = due - FRAME_MARGIN_US - glib::monotonic_time();
                         imp.maintain(left.clamp(0, budget_between_frames()));
@@ -2418,10 +2807,12 @@ impl HistoryList {
         let imp = self.imp();
         let rows = imp.rows.borrow();
         let mapped = rows.iter().filter(|item| item.is_child_visible()).count();
+        let kept = rows.iter().filter(|item| item.imp().kept.get()).count();
         let marked = rows.iter().filter(|item| item.imp().marked.borrow().is_some()).count();
         format!(
-            "row_cache: on={} rows_mapped={mapped} marked={marked} marks={} part_marks={}",
+            "row_cache: on={} rows_mapped={mapped} kept={kept} marked={marked} bakes={:?} marks={} part_marks={}",
             row_cache(),
+            imp.bakes.get(),
             imp.marks.get(),
             imp.part_marks.get(),
         )
@@ -2441,7 +2832,7 @@ impl HistoryList {
             let (mut hit, mut missed, mut parked) = (0, 0, 0);
             // A row's place is on the canvas when there is one.
             let shift = if imp.canvas.get().is_some() { imp.canvas_shift.get() } else { 0.0 };
-            for item in rows.iter().filter(|item| item.is_child_visible()) {
+            for item in rows.iter().filter(|item| item.in_band()) {
                 if item.imp().parked.get() {
                     parked += 1;
                 }

@@ -1,0 +1,128 @@
+diff --git a/gtk/gtkcssnode.c b/gtk/gtkcssnode.c
+--- a/gtk/gtkcssnode.c
++++ b/gtk/gtkcssnode.c
+@@ -1502,6 +1502,29 @@
+     }
+ }
+ 
++/* What gtk_css_node_validate() does for the whole tree, for @cssnode and
++ * the nodes below it only, and at once. The nodes above it stay marked:
++ * the next validation of the tree goes down to @cssnode and finds
++ * nothing to do there. */
++void
++gtk_css_node_pp_validate_below (GtkCssNode *cssnode)
++{
++  GtkCountingBloomFilter filter = GTK_COUNTING_BLOOM_FILTER_INIT;
++  GtkCssNode *parent;
++  gint64 timestamp;
++
++  if (!cssnode->invalid)
++    return;
++
++  timestamp = gtk_css_node_get_timestamp (cssnode);
++
++  /* As the walk from the root would have left it */
++  for (parent = cssnode->parent; parent; parent = parent->parent)
++    gtk_css_node_declaration_add_bloom_hashes (parent->decl, &filter);
++
++  gtk_css_node_validate_internal (cssnode, &filter, timestamp);
++}
++
+ GtkStyleProvider *
+ gtk_css_node_get_style_provider (GtkCssNode *cssnode)
+ {
+diff --git a/gtk/gtkcssnodeprivate.h b/gtk/gtkcssnodeprivate.h
+--- a/gtk/gtkcssnodeprivate.h
++++ b/gtk/gtkcssnodeprivate.h
+@@ -150,6 +150,7 @@
+ void                    gtk_css_node_invalidate         (GtkCssNode            *cssnode,
+                                                          GtkCssChange           change);
+ void                    gtk_css_node_validate           (GtkCssNode            *cssnode);
++void                    gtk_css_node_pp_validate_below  (GtkCssNode            *cssnode);
+ 
+ GtkStyleProvider *      gtk_css_node_get_style_provider (GtkCssNode            *cssnode) G_GNUC_PURE;
+ 
+diff --git a/gtk/gtkwidget.c b/gtk/gtkwidget.c
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -3706,6 +3706,40 @@
+   return enabled && g_object_get_qdata (G_OBJECT (widget), quark) != NULL;
+ }
+ 
++/* A widget with the data "pp-resize-stop" keeps what is asked of it and
++ * of the widgets below it to itself: a new size or a new layout is noted
++ * on them and not passed on to its parent, so no ancestor is measured or
++ * laid out again. For a row of a list that is given its content between
++ * two frames while it is not shown: whoever sets the data measures the
++ * widget and allocates it before taking the data off again, which is all
++ * that the request would have led to. PP_GTK_PATCHES_OFF=0020 turns this
++ * off, and the action "pp.settle" with it (see
++ * gtk_widget_activate_action_variant()). */
++static gboolean
++pp_settle_enabled (void)
++{
++  static int enabled = -1;
++
++  if (G_UNLIKELY (enabled < 0))
++    {
++      const char *off = g_getenv ("PP_GTK_PATCHES_OFF");
++      enabled = !(off && strstr (off, "0020"));
++    }
++
++  return enabled;
++}
++
++static gboolean
++pp_resize_stop (GtkWidget *widget)
++{
++  static GQuark quark = 0;
++
++  if (G_UNLIKELY (quark == 0))
++    quark = g_quark_from_static_string ("pp-resize-stop");
++
++  return pp_settle_enabled () && g_object_get_qdata (G_OBJECT (widget), quark) != NULL;
++}
++
+ /**
+  * gtk_widget_queue_allocate:
+  * @widget: a widget
+@@ -3793,7 +3827,7 @@
+         gtk_widget_queue_resize (widgets->data);
+     }
+ 
+-  if (_gtk_widget_get_visible (widget))
++  if (_gtk_widget_get_visible (widget) && !pp_resize_stop (widget))
+     {
+       GtkWidget *parent = _gtk_widget_get_parent (widget);
+       if (parent)
+@@ -11361,7 +11395,7 @@
+ 
+       priv->alloc_needed_on_child = TRUE;
+ 
+-      if (!priv->visible)
++      if (!priv->visible || pp_resize_stop (widget))
+         break;
+ 
+       if (GTK_IS_NATIVE (widget))
+@@ -12219,6 +12253,21 @@
+ {
+   GtkActionMuxer *muxer;
+ 
++  /* Not an action of anyone: the styles of the widget and of the widgets
++   * below it are brought up to date now, where they would be in the next
++   * frame. With the data "pp-resize-stop" on the widget this and a layout
++   * of it make a row ready between two frames; the frame then has
++   * nothing to do for it. */
++  if (name[0] == 'p' && g_str_equal (name, "pp.settle"))
++    {
++      GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
++
++      if (!pp_settle_enabled ())
++        return FALSE;
++      gtk_css_node_pp_validate_below (priv->cssnode);
++      return TRUE;
++    }
++
+   muxer = _gtk_widget_get_action_muxer (widget, FALSE);
+   if (muxer == NULL)
+     return FALSE;
