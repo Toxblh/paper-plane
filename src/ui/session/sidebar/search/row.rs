@@ -18,6 +18,9 @@ mod imp {
         pub(super) item: glib::WeakRef<glib::Object>,
         pub(super) list_item: OnceCell<gtk::ListItem>,
         pub(super) child: RefCell<Option<gtk::Widget>>,
+        /// The place of the list this row is bound to, when the list holds
+        /// places, and the handler that follows what it shows.
+        pub(super) slot: RefCell<Option<(super::super::slot::Slot, glib::SignalHandlerId)>>,
     }
 
     #[glib::object_subclass]
@@ -67,6 +70,9 @@ mod imp {
         }
 
         fn dispose(&self) {
+            if let Some((slot, handler)) = self.slot.take() {
+                slot.disconnect(handler);
+            }
             if let Some(child) = self.child.take() {
                 child.unparent();
             }
@@ -83,7 +89,28 @@ glib::wrapper! {
 }
 
 impl Row {
+    /// What the list gives this row: a result, or a place of the list
+    /// ([`Slot`](super::slot::Slot)), whose result the row then follows.
     pub(crate) fn set_item(&self, item: Option<&glib::Object>) {
+        let imp = self.imp();
+        if let Some((slot, handler)) = imp.slot.take() {
+            slot.disconnect(handler);
+        }
+        match item.and_then(|item| item.downcast_ref::<super::slot::Slot>()) {
+            Some(slot) => {
+                let handler = slot.connect_content_notify(glib::clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |slot| obj.show_item(slot.content().as_ref())
+                ));
+                imp.slot.replace(Some((slot.clone(), handler)));
+                self.show_item(slot.content().as_ref());
+            }
+            None => self.show_item(item),
+        }
+    }
+
+    fn show_item(&self, item: Option<&glib::Object>) {
         if self.item().as_ref() == item {
             return;
         }

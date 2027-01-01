@@ -1,6 +1,7 @@
 //! Widgets that are built once and kept between their uses, instead of
 //! being built for every use: the sheet of the message menu with its rows
-//! and reactions, the settings dialog, the emoji page of the picker.
+//! and reactions, the settings dialog, the emoji page of the picker, the
+//! rows of the search page.
 //!
 //! Building is what an action's first frame pays for: construction from the
 //! template, the first style computation of every node and its first
@@ -32,6 +33,9 @@ pub(crate) enum Kind {
     Preferences,
     /// The emoji page of the picker, built before its first use.
     Picker,
+    /// The rows of the search page: the results of a new search take the
+    /// rows of the last one.
+    SearchRows,
 }
 
 impl Kind {
@@ -46,6 +50,11 @@ impl Kind {
             ),
             Self::Preferences => ("preferences", "keep.preferences.hit", "keep.preferences.miss"),
             Self::Picker => ("picker", "keep.picker.hit", "keep.picker.miss"),
+            Self::SearchRows => (
+                "search-rows",
+                "keep.search-rows.hit",
+                "keep.search-rows.miss",
+            ),
         }
     }
 }

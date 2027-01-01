@@ -3,9 +3,11 @@ mod message_row;
 mod row;
 mod section;
 mod section_row;
+mod slot;
 mod snippet;
 
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
@@ -24,6 +26,7 @@ pub(crate) use self::row::Row;
 pub(crate) use self::section::Section;
 pub(crate) use self::section::SectionType;
 pub(crate) use self::section_row::SectionRow;
+use self::slot::Slot;
 use crate::model;
 use crate::ui;
 use crate::utils;
@@ -142,6 +145,18 @@ mod imp {
         pub(super) stack: TemplateChild<gtk::Stack>,
         #[template_child]
         pub(super) selection: TemplateChild<gtk::NoSelection>,
+        #[template_child]
+        pub(super) results_view: TemplateChild<gtk::ListView>,
+        /// What the list shows, for as long as the page lives: places
+        /// ([`Slot`]) that a new search gives its results to, so the list
+        /// keeps its rows (`ui::kept::Kind::SearchRows`). Not set when that
+        /// is switched off: every search then gives the list a new model.
+        pub(super) shown: OnceCell<gio::ListStore>,
+        /// The search whose results `shown` holds.
+        pub(super) shown_generation: Cell<u64>,
+        /// The pending update of `shown`, and the list and search it is for.
+        pub(super) show_source: RefCell<Option<glib::SourceId>>,
+        pub(super) show_pending: RefCell<Option<(gio::ListStore, u64)>>,
     }
 
     #[glib::object_subclass]
@@ -218,9 +233,18 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             self.obj().setup_filters();
+            if ui::kept::enabled(ui::kept::Kind::SearchRows) {
+                let shown = gio::ListStore::new::<Slot>();
+                self.selection.set_model(Some(&shown));
+                let _ = self.shown.set(shown);
+            }
         }
 
         fn dispose(&self) {
+            if let Some(source) = self.show_source.take() {
+                source.remove();
+            }
+            self.show_pending.replace(None);
             self.dispose_template();
         }
     }
@@ -238,6 +262,13 @@ glib::wrapper! {
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
+
+/// No row of the results is lower than this, in pixels: how many places
+/// fill a view is counted with it.
+const MIN_ROW_HEIGHT: usize = 32;
+/// Places the list is given at once whatever its height (it has none
+/// before the page is first shown).
+const FILL_MIN: usize = 24;
 
 /// How many chats each suggestion section of the empty search page shows.
 const EMPTY_QUERY_SUGGESTIONS: i32 = 8;
@@ -336,24 +367,148 @@ impl Search {
         imp.pager.replace(None);
 
         let list = gio::ListStore::new::<glib::Object>();
-        imp.selection.set_model(Some(&list));
+        if imp.shown.get().is_none() {
+            imp.selection.set_model(Some(&list));
+        }
         list.connect_items_changed(clone!(
             #[weak(rename_to = obj)]
             self,
             move |list, _, _, _| {
-                obj.imp()
-                    .stack
-                    .set_visible_child_name(if list.n_items() > 0 {
-                        "results"
-                    } else {
-                        "empty"
-                    });
+                if obj.is_stale(generation) {
+                    return;
+                }
+                if list.n_items() > 0 {
+                    obj.imp().stack.set_visible_child_name("results");
+                    obj.queue_show_results(list, generation);
+                } else {
+                    obj.show_empty();
+                }
             }
         ));
         // Show the results page prematurely, so that we don't show the empty page
         // before even starting the search.
         imp.stack.set_visible_child_name("results");
         (list, generation)
+    }
+
+    /// Brings the list on screen up to date with the current search's
+    /// `list` once the code that is filling it has let go: a search adds
+    /// its sections and chats one after the other, and the list on screen
+    /// is to change once, before the next frame.
+    fn queue_show_results(&self, list: &gio::ListStore, generation: u64) {
+        let imp = self.imp();
+        if imp.shown.get().is_none() {
+            return;
+        }
+        // The newest search's list is the one to show, whichever search
+        // asked first.
+        imp.show_pending.replace(Some((list.clone(), generation)));
+        if imp.show_source.borrow().is_some() {
+            return;
+        }
+        let source = glib::idle_add_local_full(
+            glib::Priority::HIGH_IDLE,
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    let imp = obj.imp();
+                    imp.show_source.replace(None);
+                    if let Some((list, generation)) = imp.show_pending.take()
+                        && !obj.is_stale(generation)
+                    {
+                        obj.show_results(&list, generation);
+                    }
+                    glib::ControlFlow::Break
+                }
+            ),
+        );
+        imp.show_source.replace(Some(source));
+    }
+
+    /// Makes the list on screen show what `list` holds: the places it has
+    /// get the results to show, and places are added or dropped at the end
+    /// (see [`Slot`]). The rows stay; each one whose result is another now
+    /// takes it up.
+    fn show_results(&self, list: &gio::ListStore, generation: u64) {
+        let imp = self.imp();
+        let Some(shown) = imp.shown.get() else {
+            return;
+        };
+        let _span = utils::frame_log::span("search.show");
+        let new = list.snapshot();
+        let had = shown.n_items() as usize;
+        if had > 0 {
+            ui::kept::hit(ui::kept::Kind::SearchRows);
+        } else {
+            ui::kept::miss(ui::kept::Kind::SearchRows);
+        }
+        for (index, item) in new.iter().enumerate().take(had) {
+            if let Some(slot) = shown.item(index as u32).and_downcast::<Slot>() {
+                slot.set_content(Some(item.clone()));
+            }
+        }
+        if new.len() > had {
+            // A list view that does not fill its view yet makes a row for
+            // every item it is given, all in the call that adds them: 205
+            // rows for the messages found by one letter. Once its rows
+            // reach past the view it makes rows only for what the view
+            // shows. So the list gets enough places to fill the view now
+            // and the others after it has been laid out.
+            let fill = (imp.results_view.height().max(0) as usize / MIN_ROW_HEIGHT + 4).max(FILL_MIN);
+            let upto = if had >= fill {
+                new.len()
+            } else {
+                new.len().min(fill)
+            };
+            let slots: Vec<Slot> = new[had..upto].iter().map(Slot::new).collect();
+            shown.extend_from_slice(&slots);
+            if upto < new.len() {
+                self.show_rest_after_layout(list, generation);
+            }
+        } else if new.len() < had {
+            shown.splice(new.len() as u32, (had - new.len()) as u32, &[] as &[Slot]);
+        }
+        if imp.shown_generation.replace(generation) != generation && !new.is_empty() {
+            // A new search starts at its first result, as a new model did.
+            imp.results_view
+                .scroll_to(0, gtk::ListScrollFlags::NONE, None);
+        }
+    }
+
+    /// Calls [`Self::show_results`] again once the list has been laid out
+    /// with the places it has: in the frame after the next one (a tick runs
+    /// before its frame's layout).
+    fn show_rest_after_layout(&self, list: &gio::ListStore, generation: u64) {
+        let frames = Cell::new(0u8);
+        self.add_tick_callback(clone!(
+            #[strong]
+            list,
+            move |obj, _| {
+                frames.set(frames.get() + 1);
+                if frames.get() < 2 {
+                    return glib::ControlFlow::Continue;
+                }
+                if !obj.is_stale(generation) {
+                    obj.show_results(&list, generation);
+                }
+                glib::ControlFlow::Break
+            }
+        ));
+    }
+
+    /// Shows the "nothing found" page. The results of an earlier search
+    /// leave the list with it: the next search shows the list again before
+    /// it has anything.
+    fn show_empty(&self) {
+        let imp = self.imp();
+        imp.stack.set_visible_child_name("empty");
+        imp.show_pending.replace(None);
+        if let Some(shown) = imp.shown.get() {
+            shown.remove_all();
+        }
     }
 
     #[template_callback]
@@ -378,7 +533,7 @@ impl Search {
             // recently found chats that the chat search returned.
             if query.is_empty() {
                 if list.n_items() == 0 {
-                    imp.stack.set_visible_child_name("empty");
+                    self.show_empty();
                 }
                 return;
             }
@@ -405,7 +560,7 @@ impl Search {
         self.load_more_messages().await;
 
         if !self.is_stale(generation) && list.n_items() == 0 {
-            imp.stack.set_visible_child_name("empty");
+            self.show_empty();
         }
     }
 
@@ -664,7 +819,7 @@ impl Search {
         self.load_more_messages().await;
 
         if !self.is_stale(generation) && list.n_items() == 0 {
-            self.imp().stack.set_visible_child_name("empty");
+            self.show_empty();
         }
     }
 
@@ -801,6 +956,14 @@ impl Search {
     async fn list_activate(&self, position: u32) {
         let Some(item) = self.imp().selection.item(position) else {
             return;
+        };
+        // The list holds places when it keeps its rows.
+        let item = match item.downcast::<Slot>() {
+            Ok(slot) => match slot.content() {
+                Some(content) => content,
+                None => return,
+            },
+            Err(item) => item,
         };
         let Some(session) = self.session() else {
             return;
