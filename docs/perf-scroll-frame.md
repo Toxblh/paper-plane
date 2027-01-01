@@ -786,3 +786,122 @@ tracker take touch only.
 - Live reordering, resting pages and the emoji line shift in the chat
   list.
 
+## Tenth round: the actions inside a chat
+
+Same measure, same place (phone, headless, beside the user's instance).
+The phone was rebooted by other work five times during this round; the
+runs cut by that were repeated and only whole runs are used below.
+
+### Counted before coding
+
+`PAPER_PLANE_HISTORY_FRAME_LOG=1` now also prints what the model did
+(`pp-model … changed at= removed= added=` and `pp-model … seed at=
+window=a..b of n`) and every row made ready (`pp-row … pooled= create_us=
+bind_us= measure_us= height= content=`).
+
+| action | what the frames were made of |
+|---|---|
+| send | the message is appended after the window's end, `scroll_to_end` finds the last row not realised and starts a new window: all ten rows on screen are dropped and bound again (69 ms), and once more when the message gets its final id (22 ms) |
+| open another chat | the model first holds one message (a window of one row), then 16–23 arrive and a second window is started at the end: 7–10 rows bound in that frame, layout 76 ms |
+| open a chat, first time | as above, and 87 rows created, and the wallpaper composed (83 ms) |
+| open the chat that was open before | no row is bound; the frame is the page's styles and the first drawing of the rows (12–14 ms) |
+| typing | **the ninth round's "40 frames of 4.4 ms" was not typing**: the demo chat used has an animated row (a dice), which draws the canvas every frame with or without a keystroke (`canvas_draws=140 row_draws=0/0/140/0`). Typing a letter gives 2 frames (14.8 and 11.3 ms) |
+| a row | pooled and bound again 1–4 ms; the new row of a sent message 7.8–10.6 ms bind and 2.6–3.2 ms measure; a dice 20–23 ms bind; a contact 9–15 ms measure; some text rows 16–21 ms measure; a row made with no pooled widget 17–27 ms; `set_chat` 8.3 ms |
+| twice, in open and back | a frame with 92 ms in the renderer's commands on the CPU: `gsk_vulkan_pipeline_get` into the driver, a pipeline compiled at its first use |
+| back, open | frames with 8.5–13.3 ms waiting for a frame of the renderer and 2–3.7 ms of work: every renderer frame busy with a bake made between frames |
+
+### Levers: predicted and measured
+
+| lever | predicted | measured |
+|---|---|---|
+| A position a few rows past the window's end extends the window, the rows on screen stay (`PAPER_PLANE_HISTORY_EXTEND`) | send 58–80 → 10–14 ms | **42–71 → 6–25 ms**, frames over 16.7 ms 2 → 0–1. Missed where the new row's own bind (8–10 ms) and measure land in the frame |
+| A new window shows one row in its first frame, the rest comes between frames; frames bind nothing for up to 0.6 s (`PAPER_PLANE_HISTORY_OPEN_FILL`) | open another chat 37–90 → under 20 ms, open later 45–49 → under 20 | another chat 32–86 → 9–20; later 45–49 → 9–12; first time 221–264 → 155–173. Frames over 4 ms: not fewer (7–12 per open) |
+| The bake keeps one renderer frame free; what the bake has seen is kept per renderer, not globally (`0019`) | frames of 11–17 ms that wait for a renderer frame → under 5 ms | **not shown**: back is 15–21 ms with `0019,0025` off and on; open later 22–24 off, 9–12 on in one run each. The wait was not counted again |
+| The image cache keeps a running total in place of a scan of all entries at every eviction (`0025`) | no frame changes; the scan was under 0.1 ms at the cache's size | nothing measurable, kept for the scan's growth with the cache |
+| A style change stops where no style can tell (`0023`, from the navigation work) | Mac: nodes visited back 9.4k–13.9k → 0.5k–1k | phone, worst frame: back 28–40 → 15–21 ms (before drawing 20–31 → 4–15); search close 24–26 → 9–13; open a built chat 26–36 → 19–24; search open later 29–31 → 19–22; frames over 16.7 ms in back 2–3 → 0–1 |
+| A list keeps released rows (`0024`, from the navigation work) | Mac: rows made per letter 31–96 → 0 | phone, worst frame: a letter after the first 68–70 → 28–31 ms, the next letter 41–43 → 24–27; the first letter ever 84 → 78 (rows are made once) |
+
+### Actions, ninth round → now
+
+Worst frame in ms, three rounds in one run, everything on.
+
+| action | ninth round | now | over 16.7 ms | over 4 ms | what the worst frame still does |
+|---|---|---|---|---|---|
+| open a chat, first time | 188–263 | 155–173 | 2 | 11 | creates the rows' widgets (87), composes the wallpaper (83 ms) |
+| open a chat, later | 23–54 | 9–12 | 0 | 7–9 | `set_chat` 8 ms, one row |
+| open the chat that was open | 26–32 | 19–24 | 2 | 11–14 | 4 ms before drawing, then the first drawing of the rows; a second frame of the same size |
+| open another chat | 42–93 | 9–20 | 0–2 | 12 | one row bound; a dice or contact row when it is the one |
+| send a message | 45–115 | 6–25 | 0–1 | 2–6 | the new row's bind and measure |
+| back | 30–39 | 15–21 (38 once, the first) | 0–1 | 7–15 | drawing the list page again |
+| search open, first / later | 62–66 / 19–20 | 50 / 19–22 | 2 / 1 | 4–7 | the page built / 15 ms of styles |
+| search, first letter / later | 57 / 29–30 | 78 / 28–31 | 3 / 2–3 | 3–4 | the results' rows bound in one frame; the first is worse than in the ninth round (57) and is so with `0023`, `0024` off as well |
+| search close | 23–37 | 9–13 | 0 | 11–16 | |
+| typing a letter | 2 frames, 11–15 | not changed | | | |
+| incoming message while reading | | not measured | | | the demo account sends none by itself; it takes the append path of a send |
+
+The count of frames over 4 ms per action did not go down anywhere. The
+target "no frame over 4 ms in an open" is not met: what the levers do is
+take the row work out of the frames, and what is left is the page's
+styles, `set_chat`, and drawing rows for the first time.
+
+### Not done, with estimates
+
+- Rows settled in a pool with css names of their own, first screens of
+  the chats in the list prepared and baked in idle, heights kept by
+  (message, width, version): not started. From the counts: takes the one
+  bound row (1–4 ms, 20 for a dice) and the first drawing (12–14 ms) out
+  of an open; leaves `set_chat` and the page styles (8 + 4 ms).
+- The new row of a send prepared before it is placed: 8–13 ms of the
+  6–25.
+- Wallpaper composed once and kept (83 ms of the first open); row
+  widgets created at start-up in idle (the rest of it).
+- Pipelines compiled at start-up in idle (the 92 ms frames).
+- The animated row: 4.0–4.4 ms per frame for as long as it is on screen.
+- Fling leftovers (rows placed anew, glyphs new to the atlas): not
+  touched.
+- `PaplMessageGiveaway` "Allocation height too small": not seen in this
+  round's sessions (0 criticals in 5 runs that open the three demo
+  chats); demo chat 5 was not opened. Warnings "Allocating size to
+  PaplHistoryListItem / PaplHistoryCanvas / PaplSidebarCanvas without
+  calling gtk_widget_measure()" appear 5–9 times a session, with `0023`,
+  `0024` on and off: open.
+
+From the second opinion, taken: the cache's running total (`0025`), the
+seen state per renderer and one renderer frame kept free (`0019`). Not
+taken, open: images of a chat's last viewport kept for the open
+transition (same thing as the prepared first screens above; the cheap
+test is a bake of the current rows at `set_chat`, which the counts say
+saves 12–14 ms of an open); rows as display lists (no count supports it
+yet: a pooled text row binds in 1–4 ms, of which styles are the smaller
+part); the composer composited apart and the bubble prepared while
+typing (the send's remaining 8–13 ms); glyph keys recorded and replayed
+(7–11 ms frames, 2–4 per finger run); submit and present off the main
+thread (would move about 0.9 ms of the 2.0 ms p50; a large change to
+GSK, not estimated further); main-thread occupancy and missed refreshes
+as the measure: the tables here give frames over 16.7 ms, which is the
+missed refreshes at 60 Hz.
+
+### Checked
+
+- `check.sh test` (982 pass) and `check.sh clippy`.
+- GTK's suite, 9296 tests: reworked `0019` and the cache total on and
+  off, `0023` on and off, `0024` on and off: 0 changed each time (108 not
+  passing in both).
+- `PP_GTK_STYLE_CHECK=1` on the phone through: tap on a chat cell, send,
+  type, tap on a poll option, scroll, profile open and close, back, menu
+  of a cell and its closing, another chat, search open, two letters,
+  close, a built chat, back. About 1100 validations checked; the only nodes
+  that differ are `revealer.top-bar` (one property, 2–6 nodes a
+  validation), which differ in the old code too.
+- Screenshots with `PAPER_PLANE_HISTORY_EXTEND=0
+  PAPER_PLANE_HISTORY_OPEN_FILL=0` and without, three chats at three
+  places and after two sends: values differ by at most 2, except a 7 px
+  column at the right edge after the sends (the scroll bar fading, at
+  most 6). Taps 9 hit, 0 missed both ways. Taken before `0023`–`0025`
+  were in the build; not repeated with them.
+- Scroll scenarios on the new build: picture fling 64–66 frames over 4 ms,
+  text fling 59–68, over 16.7 ms 0–1; chat list first pass 0 over 16.7.
+  Text finger gave 4–42 frames over 4 ms in identical runs, so nothing
+  is read from it.
+- Not checked: the real screen and a finger; `0023`–`0025` in the scroll
+  scenarios; an incoming message.

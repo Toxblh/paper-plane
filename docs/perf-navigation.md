@@ -46,8 +46,9 @@ a state change of the window about 800.
 
 ## 0023: a change stops where nothing can tell
 
-`build-aux/patches-proposed/gtk/0023-css-changes-stop-where-nothing-can-tell.patch`.
-Proposed, not in the build: it has not run on the phone.
+`build-aux/patches/gtk/0023-css-changes-stop-where-nothing-can-tell.patch`.
+In the build since the tenth round of `docs/perf-scroll-frame.md`, which has
+the phone's numbers, GTK's suite and the style check for it and for 0024.
 
 Each node keeps the union of the change flags of the styles below it. A
 change is marked on the node alone and handed down during validation, and it
@@ -110,7 +111,7 @@ Two things were tried in the app, and neither reaches the bound alone:
    queries, and each row that goes is destroyed.
 
 The rest needs GTK:
-`build-aux/patches-proposed/gtk/0024-list-keep-released-rows.patch` keeps up
+`build-aux/patches/gtk/0024-list-keep-released-rows.patch` keeps up
 to 48 released row widgets, hidden, and gives them to the next rows. With it
 and the places, rows made per letter:
 
